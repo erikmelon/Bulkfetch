@@ -1,0 +1,148 @@
+// Loads the image behind a tab. The tab's URL is used exactly as it is:
+// signed CDN links (Instagram's oh/oe parameters) break if anything changes.
+//
+// 1. Plain fetch from the extension (host permission, no cookies).
+// 2. If that does not give image bytes, run a small script inside the tab:
+//    it reports the tab's own content type and, for an image, fetches the
+//    bytes there, where the page's cookies and HTTP cache apply.
+
+import { extensionFor, isImageMime, normalizeMime, resolveType } from './imagetype.js';
+
+const FETCH_TIMEOUT_MS = 30_000;
+
+/**
+ * @typedef {{status: 'ready', blob: Blob, mime: string, ext: string, source: 'direct'|'tab'}
+ *         | {status: 'not-image', mime: string, reason: string}
+ *         | {status: 'error', reason: string}} LoadResult
+ */
+
+/** @returns {Promise<LoadResult>} */
+export async function loadTabImage(tab) {
+  const url = tab.url || tab.pendingUrl || '';
+  if (!url) return { status: 'error', reason: 'The tab has no address yet.' };
+
+  const scheme = url.slice(0, url.indexOf(':') + 1).toLowerCase();
+  if (!['http:', 'https:', 'data:', 'blob:', 'file:'].includes(scheme)) {
+    return { status: 'not-image', mime: '', reason: 'Browser page, not an image' };
+  }
+
+  const direct = await fetchDirect(url);
+  if (direct.status === 'ready') return direct;
+
+  const probe = await probeInTab(tab.id);
+  if (probe) {
+    if (isImageMime(probe.contentType)) {
+      if (probe.dataUrl) {
+        const blob = await (await fetch(probe.dataUrl)).blob();
+        const head = new Uint8Array(await blob.slice(0, 1024).arrayBuffer());
+        const type = resolveType(head, probe.mime || probe.contentType);
+        if (type.isImage) return ready(blob, type.mime, 'tab');
+      }
+      return { status: 'error', reason: describeFailure(url, direct, probe) };
+    }
+    // The tab shows something other than an image. An HTTP error status
+    // means a broken or expired image link rather than a normal page.
+    if (direct.httpStatus >= 400) return { status: 'error', reason: describeFailure(url, direct, probe) };
+    return notImage(normalizeMime(probe.contentType) || direct.mime);
+  }
+
+  if (direct.status === 'not-image') return notImage(direct.mime);
+  return { status: 'error', reason: describeFailure(url, direct, null) };
+}
+
+function ready(blob, mime, source) {
+  // Re-type the blob so it carries the real type, not the header's.
+  const typed = blob.type === mime ? blob : new Blob([blob], { type: mime });
+  return { status: 'ready', blob: typed, mime, ext: extensionFor(mime), source };
+}
+
+function notImage(mime) {
+  return { status: 'not-image', mime: mime || '', reason: mime ? `Not an image (${mime})` : 'Not an image' };
+}
+
+async function fetchDirect(url) {
+  let res;
+  try {
+    res = await fetch(url, { credentials: 'omit', signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
+  } catch (err) {
+    const reason = err?.name === 'TimeoutError' ? 'timed out' : (err?.message || String(err));
+    return { status: 'error', httpStatus: 0, reason };
+  }
+  if (!res.ok) {
+    return { status: 'error', httpStatus: res.status, reason: `HTTP ${res.status}${res.statusText ? ' ' + res.statusText : ''}` };
+  }
+  let blob;
+  try {
+    blob = await res.blob();
+  } catch (err) {
+    return { status: 'error', httpStatus: res.status, reason: `download interrupted (${err?.message || err})` };
+  }
+  const head = new Uint8Array(await blob.slice(0, 1024).arrayBuffer());
+  const type = resolveType(head, res.headers.get('content-type'));
+  if (type.isImage) return ready(blob, type.mime, 'direct');
+  return { status: 'not-image', httpStatus: res.status, mime: normalizeMime(res.headers.get('content-type')) };
+}
+
+/**
+ * Runs inside the tab. Must be self-contained: it is serialized and injected.
+ * Returns the document's content type and, for an image, its bytes as a data URL.
+ */
+async function tabSideProbe() {
+  const out = { contentType: document.contentType || '' };
+  if (!/^image\//i.test(out.contentType)) return out;
+  try {
+    // force-cache: reuse the bytes the tab already shows, even if the link has since expired.
+    const res = await fetch(location.href, { credentials: 'include', cache: 'force-cache' });
+    out.httpStatus = res.status;
+    out.mime = res.headers.get('content-type') || '';
+    if (res.ok) {
+      const blob = await res.blob();
+      out.dataUrl = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result);
+        reader.onerror = () => reject(reader.error);
+        reader.readAsDataURL(blob);
+      });
+    }
+  } catch (err) {
+    out.error = String((err && err.message) || err);
+  }
+  return out;
+}
+
+async function probeInTab(tabId) {
+  if (typeof tabId !== 'number') return null;
+  try {
+    const [injection] = await chrome.scripting.executeScript({ target: { tabId }, func: tabSideProbe });
+    return injection?.result ?? null;
+  } catch {
+    // Discarded or not-yet-loaded tab, an error page, or a page extensions may not script.
+    return null;
+  }
+}
+
+/** Instagram and Facebook CDN links carry their expiry as a hex Unix time in `oe`. */
+export function signedLinkExpiry(url) {
+  try {
+    const oe = new URL(url).searchParams.get('oe');
+    if (!oe || !/^[0-9a-f]{6,10}$/i.test(oe)) return null;
+    return new Date(Number.parseInt(oe, 16) * 1000);
+  } catch {
+    return null;
+  }
+}
+
+function describeFailure(url, direct, probe) {
+  const parts = [];
+  if (direct?.reason) parts.push(direct.reason);
+  if (probe?.httpStatus >= 400 && probe.httpStatus !== direct?.httpStatus) parts.push(`in tab: HTTP ${probe.httpStatus}`);
+  if (probe?.error) parts.push(`in tab: ${probe.error}`);
+  let reason = parts.join('; ') || 'could not load the image';
+  const expiry = signedLinkExpiry(url);
+  if (expiry && expiry.getTime() < Date.now()) {
+    reason = `Link expired ${expiry.toLocaleString()} (${reason})`;
+  } else if (direct?.httpStatus === 403 || direct?.httpStatus === 410) {
+    reason += ' — the link may have expired';
+  }
+  return reason.charAt(0).toUpperCase() + reason.slice(1);
+}

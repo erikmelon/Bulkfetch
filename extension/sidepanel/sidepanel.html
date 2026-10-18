@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Tab Image Downloader</title>
+  <link rel="stylesheet" href="sidepanel.css">
+  <script type="module" src="sidepanel.js"></script>
+</head>
+<body>
+  <header class="top">
+    <h1>Tab Image Downloader</h1>
+    <p class="counts" id="counts" aria-live="polite"></p>
+  </header>
+
+  <section class="source" id="source" hidden>
+    <label class="switch">
+      <input type="checkbox" id="use-all">
+      <span class="switch-track" aria-hidden="true"></span>
+      <span id="use-all-label">Use all tabs in this window</span>
+    </label>
+    <p class="hint" id="source-hint">Only one tab is selected. ⌘-click tabs in the tab strip to pick several.</p>
+  </section>
+
+  <section class="grid-section" aria-labelledby="grid-heading">
+    <div class="section-head">
+      <h2 id="grid-heading">Images <span class="muted">in save order</span></h2>
+      <div class="grid-tools">
+        <button type="button" class="link" id="toggle-all">Untick all</button>
+        <button type="button" class="link" id="reset-order" hidden>Reset order</button>
+      </div>
+    </div>
+    <p class="hint">Drag tiles to reorder (or focus a tile and press ⌥ + arrow keys). Untick to skip.</p>
+    <ol class="grid" id="grid" aria-describedby="grid-heading"></ol>
+    <div class="empty" id="empty" hidden>
+      <p><strong>No tabs selected.</strong></p>
+      <p>⌘-click the image tabs in the tab strip. They appear here in tab order.</p>
+    </div>
+  </section>
+
+  <section class="naming" aria-labelledby="naming-heading">
+    <h2 id="naming-heading">File names</h2>
+    <div class="fields">
+      <label class="field field-prefix">
+        <span>Prefix</span>
+        <input type="text" id="prefix" autocomplete="off" spellcheck="false" maxlength="120" placeholder="House">
+      </label>
+      <label class="field">
+        <span>Separator</span>
+        <select id="separator"></select>
+      </label>
+      <fieldset class="field">
+        <legend>Start at</legend>
+        <div class="segmented" id="start">
+          <label><input type="radio" name="start" value="0"><span>0</span></label>
+          <label><input type="radio" name="start" value="1"><span>1</span></label>
+        </div>
+      </fieldset>
+      <fieldset class="field">
+        <legend>Digits</legend>
+        <div class="segmented" id="digits">
+          <label><input type="radio" name="digits" value="1"><span>1</span></label>
+          <label><input type="radio" name="digits" value="2"><span>2</span></label>
+          <label><input type="radio" name="digits" value="3"><span>3</span></label>
+        </div>
+      </fieldset>
+    </div>
+    <p class="preview" id="name-preview" aria-live="polite"></p>
+    <p class="warn" id="name-warning" hidden></p>
+  </section>
+
+  <section class="folder" aria-labelledby="folder-heading">
+    <h2 id="folder-heading">Folder</h2>
+    <div class="folder-row">
+      <div class="folder-name" id="folder-name">No folder chosen</div>
+      <button type="button" class="secondary" id="choose-folder">Choose…</button>
+    </div>
+    <p class="hint" id="folder-hint"></p>
+  </section>
+
+  <footer class="actions">
+    <div class="progress" id="progress" hidden>
+      <div class="progress-bar"><div class="progress-fill" id="progress-fill"></div></div>
+      <p class="progress-text" id="progress-text" aria-live="polite"></p>
+    </div>
+    <button type="button" class="primary" id="download" disabled>Download</button>
+  </footer>
+
+  <dialog id="conflict-dialog" aria-labelledby="conflict-title">
+    <form method="dialog">
+      <h2 id="conflict-title">Some files already exist</h2>
+      <p id="conflict-text"></p>
+      <ul class="conflict-list" id="conflict-list"></ul>
+      <div class="dialog-buttons stacked">
+        <button value="overwrite" class="secondary">Overwrite them</button>
+        <button value="skip" class="secondary">Skip those images</button>
+        <button value="continue" class="primary" id="conflict-continue">Continue numbering</button>
+        <button value="cancel" class="link">Cancel</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="summary-dialog" aria-labelledby="summary-title">
+    <form method="dialog">
+      <h2 id="summary-title"></h2>
+      <p id="summary-text"></p>
+      <ul class="summary-list" id="summary-list"></ul>
+      <div class="dialog-buttons">
+        <button value="close" class="primary">Done</button>
+      </div>
+    </form>
+  </dialog>
+
+  <template id="tile-template">
+    <li class="tile" draggable="true" tabindex="0">
+      <div class="thumb">
+        <img alt="" decoding="async" draggable="false">
+        <span class="state-icon" aria-hidden="true"></span>
+        <span class="num"></span>
+      </div>
+      <label class="check">
+        <input type="checkbox" checked>
+        <span class="visually-hidden">Include this image</span>
+      </label>
+      <div class="meta">
+        <span class="fname"></span>
+        <span class="info"></span>
+      </div>
+      <button type="button" class="retry link" hidden>Retry</button>
+    </li>
+  </template>
+</body>
+</html>

@@ -1,0 +1,8 @@
+{
+  "name": "tab-image-downloader-e2e",
+  "private": true,
+  "type": "module",
+  "description": "End-to-end test for the extension; not part of the extension itself.",
+  "scripts": { "test": "node e2e.mjs" },
+  "dependencies": { "puppeteer-core": "^24.0.0" }
+}
