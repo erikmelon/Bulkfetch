@@ -13,7 +13,25 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const EXT = process.argv[2] || path.resolve(HERE, '../../extension');
 const PROFILE = path.join(HERE, 'profile');
 const SHOTS = path.join(HERE, 'shots');
-const CHROME = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+// Which Chrome to test: CHROME_PATH if set, else the first installed channel.
+const CHROME_CANDIDATES = [
+  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+  '/Applications/Google Chrome Beta.app/Contents/MacOS/Google Chrome Beta',
+  '/Applications/Google Chrome Dev.app/Contents/MacOS/Google Chrome Dev',
+  '/Applications/Google Chrome Canary.app/Contents/MacOS/Google Chrome Canary',
+];
+const CHROME = process.env.CHROME_PATH || await firstExisting(CHROME_CANDIDATES);
+if (!CHROME) {
+  console.error('No Chrome found. Set CHROME_PATH to the Chrome executable, e.g.\n' +
+    '  CHROME_PATH="/Applications/Google Chrome Beta.app/Contents/MacOS/Google Chrome Beta" node e2e.mjs');
+  process.exit(2);
+}
+async function firstExisting(paths) {
+  for (const p of paths) {
+    try { await fs.access(p); return p; } catch { /* not installed */ }
+  }
+  return null;
+}
 const sha = (buf) => crypto.createHash('sha256').update(buf).digest('hex');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -143,6 +161,7 @@ async function highlight(sw, windowId, indices) {
 await fs.rm(PROFILE, { recursive: true, force: true });
 await fs.mkdir(SHOTS, { recursive: true });
 let { browser, sw, extId } = await launch();
+console.log(`Testing ${await browser.version()} (${CHROME})`);
 try {
   // Cookie for the "private" image, which only loads with the page's cookies.
   const login = await browser.newPage();
@@ -193,6 +212,35 @@ try {
   check('"use all tabs" toggle hidden when several tabs are selected', !(await vis('#source')));
   check('empty-state message hidden when tiles exist', !(await vis('#empty')));
   check('no tile left faded', (await panel.$$('#grid .tile.dragging')).length === 0);
+
+  // --- The real side panel, opened by clicking the toolbar icon (the checks
+  // above and below use the ?windowId= test page in a normal window instead).
+  const ext = (await browser.extensions()).get(extId);
+  const firstTab = (await browser.pages()).find((p) => p.url() === ig(1));
+  const realPanelUrl = `chrome-extension://${extId}/sidepanel/sidepanel.html`;
+  await firstTab.triggerExtensionAction(ext);
+  const realTarget = await browser.waitForTarget((tg) => tg.url() === realPanelUrl, { timeout: 10000 }).catch(() => null);
+  // asPage(): Puppeteer may classify the side panel target as non-page, so page() can be null.
+  const real = realTarget && await realTarget.asPage();
+  check('toolbar icon opens the real side panel', !!real, realTarget ? realTarget.type() : 'no target');
+  if (real) {
+    await real.waitForSelector('#grid .tile', { timeout: 10000 }).catch(() => {});
+    const rt = await waitSettled(real, 12);
+    check('real side panel shows the selected tabs of its window', rt.length === 12 && rt[0].url === ig(1) && rt[11].status === 'error', `${rt.length} tiles`);
+    check('real side panel finds the remembered folder', (await real.$eval('#folder-name', (e) => e.textContent)) === 'Houses');
+    const closed = new Promise((resolve) => {
+      const timer = setTimeout(() => { browser.off('targetdestroyed', onGone); resolve(false); }, 10000);
+      function onGone(tg) {
+        if (tg !== realTarget) return;
+        clearTimeout(timer);
+        browser.off('targetdestroyed', onGone);
+        resolve(true);
+      }
+      browser.on('targetdestroyed', onGone);
+    });
+    await firstTab.triggerExtensionAction(ext);
+    check('clicking the icon again closes the side panel', await closed);
+  }
   await panel.screenshot({ path: path.join(SHOTS, '1-grid.png'), fullPage: true });
   await panel.setViewport({ width: 380, height: 760 });
   await panel.screenshot({ path: path.join(SHOTS, '1b-viewport.png') });
@@ -244,7 +292,7 @@ try {
   await highlight(sw, windowId, [12, 13, 14]);
   t = await waitSettled(panel, 3);
   check('grid refreshes when the tab selection changes', t.length === 3 && t[0].url.includes('/cdn/garden'), t.map((x) => x.status).join(','));
-  await panel.click('#prefix', { clickCount: 3 });
+  await panel.click('#prefix', { count: 3 });
   await panel.type('#prefix', 'Garden');
   t = await tiles(panel);
   check('WebP saved as .webp (also when the server says image/jpeg)', t[0].fname === 'Garden_01.webp' && t[1].fname === 'Garden_02.webp', t.map((x) => x.fname).join(', '));
@@ -268,7 +316,7 @@ try {
   // Unticking skips a tile and renumbers.
   await highlight(sw, windowId, [0, 1, 2]);
   await waitSettled(panel, 3);
-  await panel.click('#prefix', { clickCount: 3 });
+  await panel.click('#prefix', { count: 3 });
   await panel.type('#prefix', 'House');
   await panel.click('#grid .tile:nth-child(2) .check input');
   t = await tiles(panel);

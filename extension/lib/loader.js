@@ -9,6 +9,7 @@
 import { extensionFor, isImageMime, normalizeMime, resolveType } from './imagetype.js';
 
 const FETCH_TIMEOUT_MS = 30_000;
+const PROBE_TIMEOUT_MS = FETCH_TIMEOUT_MS; // the in-tab fetch may be just as slow
 
 /**
  * @typedef {{status: 'ready', blob: Blob, mime: string, ext: string, source: 'direct'|'tab'}
@@ -113,12 +114,27 @@ async function tabSideProbe() {
 async function probeInTab(tabId) {
   if (typeof tabId !== 'number') return null;
   try {
-    const [injection] = await chrome.scripting.executeScript({ target: { tabId }, func: tabSideProbe });
+    // Chrome can freeze background tabs; an injection into one may not return
+    // until the tab is unfrozen. Give up after a while so the tile can't stay
+    // "loading" forever. The user can press Retry.
+    const [injection] = await withTimeout(
+      chrome.scripting.executeScript({ target: { tabId }, func: tabSideProbe }),
+      PROBE_TIMEOUT_MS,
+    );
     return injection?.result ?? null;
   } catch {
-    // Discarded or not-yet-loaded tab, an error page, or a page extensions may not script.
+    // Discarded, frozen or not-yet-loaded tab, an error page, or a page extensions may not script.
     return null;
   }
+}
+
+/** Resolves like `promise`, or rejects with a TimeoutError after `ms`. */
+export function withTimeout(promise, ms) {
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new DOMException(`timed out after ${ms} ms`, 'TimeoutError')), ms);
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
 }
 
 /** Instagram and Facebook CDN links carry their expiry as a hex Unix time in `oe`. */

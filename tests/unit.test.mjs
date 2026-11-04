@@ -6,7 +6,7 @@ import {
   resolvePlan, highestNumber, numberInName,
 } from '../extension/lib/naming.js';
 import { sniffImageType, extensionFor, resolveType } from '../extension/lib/imagetype.js';
-import { signedLinkExpiry } from '../extension/lib/loader.js';
+import { signedLinkExpiry, withTimeout } from '../extension/lib/loader.js';
 
 const S = normalizeSettings({ prefix: 'House', separator: '_', start: 1, digits: 2 });
 const jpgs = (n) => Array.from({ length: n }, () => ({ ext: 'jpg' }));
@@ -67,4 +67,10 @@ test('Instagram oe parameter is read as an expiry time', () => {
   const d = signedLinkExpiry('https://scontent-arn2-1.cdninstagram.com/v/t51/849891050_n.jpg?stp=x&oh=00_abc&oe=6AD90C99');
   assert.equal(d.getTime(), 0x6AD90C99 * 1000);
   assert.equal(signedLinkExpiry('https://example.com/a.jpg'), null);
+});
+
+test('withTimeout passes results through and gives up on a promise that never settles', async () => {
+  assert.equal(await withTimeout(Promise.resolve(7), 1000), 7);
+  await assert.rejects(withTimeout(Promise.reject(new Error('boom')), 1000), /boom/);
+  await assert.rejects(withTimeout(new Promise(() => {}), 20), (err) => err.name === 'TimeoutError');
 });

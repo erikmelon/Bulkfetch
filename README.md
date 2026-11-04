@@ -59,7 +59,19 @@ tools/make_icons.py      regenerates the icons (needs Pillow)
 ## Tests
 
 - **Unit tests** (naming, conflict handling, type detection): `node --test tests/unit.test.mjs`
-- **End-to-end:** in `tests/e2e`, run `npm install`, then `python3 make_fixtures.py`, then `node e2e.mjs`. This starts a local image server and launches your installed Google Chrome headless, with a throwaway profile and the extension loaded. It checks every acceptance test in the brief and 28 checks pass. It uses Instagram-style signed URLs that return 403 if any parameter changes. The macOS folder dialog can't be automated, so the test uses an origin-private folder in its place. The drag test sends synthetic drag events.
+- **End-to-end:** needs Node 22.12 or later. In `tests/e2e`, run `npm install`, then `python3 make_fixtures.py`, then `node e2e.mjs`.
+  - The test starts a local image server. It launches Chrome headless, with a throwaway profile and the extension loaded.
+  - **Which Chrome:** the first one installed among Google Chrome, Chrome Beta, Chrome Dev and Chrome Canary in `/Applications`. To test a different one, set `CHROME_PATH`, for example:
+
+    ```bash
+    CHROME_PATH="/Applications/Google Chrome Beta.app/Contents/MacOS/Google Chrome Beta" node e2e.mjs
+    ```
+
+    The first line of output shows the version tested.
+  - **What it checks:** every acceptance test in the brief, in 32 checks. Most use the panel page opened in a normal window. Four open the real side panel from the toolbar icon.
+  - **How it tests:** it uses Instagram-style signed URLs that return 403 if any parameter changes. The macOS folder dialog can't be automated, so an origin-private folder stands in for it. The drag test sends synthetic drag events.
+  - **Last run:** 2026-11-04 on Chrome Beta 158.0.8127.2. All 32 passed.
+  - If `npm install` fails with `EACCES`, your npm cache contains files owned by root. Use `npm install --cache "$TMPDIR/npmcache"`.
 
 **Not covered by the automated tests:** the real folder dialog, the permission prompt after a restart, real Instagram links, and dragging with a real mouse. Check these by hand once.
 
