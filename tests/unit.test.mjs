@@ -74,3 +74,107 @@ test('withTimeout passes results through and gives up on a promise that never se
   await assert.rejects(withTimeout(Promise.reject(new Error('boom')), 1000), /boom/);
   await assert.rejects(withTimeout(new Promise(() => {}), 20), (err) => err.name === 'TimeoutError');
 });
+
+// ------------------------------------------------------------ VSCO
+import {
+  parseGalleryUrl, originalUrl, thumbUrl, extFromUrl, mediaIdFromHref, parseStateText,
+  readGalleryState, readApiPage, itemsFromDomLinks, addNew,
+} from '../extension/lib/vsco.js';
+
+// Trimmed from the real testaccount88 page (2026-12-04), plus one video.
+const VSCO_STATE = 'window.__PRELOADED_STATE__ = {"companionApp":{"appName":""},"rudderStack":{"dataStorage":undefined,"note":"undefined in a string stays"},'
+  + '"entities":{"images":{'
+  + '"690d409d9131a7adc1e970bf":{"id":"690d409d9131a7adc1e970bf","isVideo":false,"width":1366,"height":2048,"responsiveUrl":"im.vsco.co/aws-us-west-2/180240/201136361/690d409d9131a7adc1e970bf/vsco_110625.jpg"},'
+  + '"690d408d9131a7adc1e970be":{"id":"690d408d9131a7adc1e970be","isVideo":false,"width":1366,"height":2048,"responsiveUrl":"im.vsco.co/aws-us-west-2/180240/201136361/690d408d9131a7adc1e970be/vsco_110625.jpg"},'
+  + '"673bd9b510ac28001503f203":{"id":"673bd9b510ac28001503f203","isVideo":false,"width":4072,"height":6108,"responsiveUrl":"im.vsco.co/aws-us-west-2/180240/201136361/673bd9b510ac28001503f203/DSCF3046_DxO.jpg"}},'
+  + '"videos":{"aaaa":{"id":"aaaa","isVideo":true}}},'
+  + '"medias":{"byId":{},"bySiteId":{"201136361":{"medias":[{"type":"image","image":"690d409d9131a7adc1e970bf"},{"type":"video","video":"aaaa"},'
+  + '{"type":"image","image":"690d408d9131a7adc1e970be"},{"type":"image","image":"673bd9b510ac28001503f203"}],"nextCursor":"","reqStatus":2,"errorMsg":""}}},'
+  + '"sites":{"siteByUsername":{"testaccount88":{"error":"","site":{"id":201136361,"name":"Test"}}}}};';
+
+test('VSCO gallery URLs are recognised, other pages are not', () => {
+  assert.equal(parseGalleryUrl('https://vsco.co/testaccount88/gallery'), 'testaccount88');
+  assert.equal(parseGalleryUrl('https://www.vsco.co/some.user_1/gallery/'), 'some.user_1');
+  assert.equal(parseGalleryUrl('https://vsco.co/testaccount88/media/690d409d9131a7adc1e970bf'), null);
+  assert.equal(parseGalleryUrl('https://vsco.co/testaccount88'), null);
+  assert.equal(parseGalleryUrl('https://vsco.co/feed/gallery'), null);
+  assert.equal(parseGalleryUrl('https://evil.example/vsco.co/x/gallery'), null);
+  assert.equal(parseGalleryUrl('chrome://newtab/'), null);
+});
+
+test('VSCO URLs: original without ?w=, thumbnail, extension, media id', () => {
+  const r = 'im.vsco.co/aws-us-west-2/180240/201136361/690d409d/vsco_110625.jpg';
+  assert.equal(originalUrl(r), `https://${r}`);
+  assert.equal(originalUrl(`https://${r}?w=480`), `https://${r}`);
+  assert.equal(originalUrl(`//${r}?w=480&dpr=2`), `https://${r}`);
+  assert.equal(thumbUrl(r), `https://${r}?w=480`);
+  assert.equal(extFromUrl(`https://${r}`), 'jpg');
+  assert.equal(extFromUrl('https://im.vsco.co/a/b/IMG_1.PNG'), 'png');
+  assert.equal(extFromUrl('https://im.vsco.co/a/b/photo.jpeg'), 'jpg');
+  assert.equal(extFromUrl('https://im.vsco.co/a/b/noext'), 'jpg');
+  assert.equal(mediaIdFromHref('/testaccount88/media/690d409d9131a7adc1e970bf'), '690d409d9131a7adc1e970bf');
+});
+
+test('VSCO state script (not strict JSON) is parsed in gallery order, videos marked', () => {
+  const state = parseStateText(VSCO_STATE);
+  assert.ok(state);
+  assert.equal(state.rudderStack.dataStorage, null);
+  assert.equal(state.rudderStack.note, 'undefined in a string stays');
+  const g = readGalleryState(state, 'TestAccount88');
+  assert.equal(g.status, 'ok');
+  assert.equal(g.siteId, '201136361');
+  assert.equal(g.nextCursor, '');
+  assert.deepEqual(g.items.map((i) => [i.mediaId, i.kind]), [
+    ['690d409d9131a7adc1e970bf', 'image'], ['aaaa', 'video'],
+    ['690d408d9131a7adc1e970be', 'image'], ['673bd9b510ac28001503f203', 'image']]);
+  const first = g.items[0];
+  assert.equal(first.originalUrl, 'https://im.vsco.co/aws-us-west-2/180240/201136361/690d409d9131a7adc1e970bf/vsco_110625.jpg');
+  assert.equal(first.fileName, 'vsco_110625.jpg');
+  assert.deepEqual([first.width, first.height, first.ext], [1366, 2048, 'jpg']);
+});
+
+test('VSCO: same file name, different media id, both kept; repeats dropped', () => {
+  const g = readGalleryState(parseStateText(VSCO_STATE), 'testaccount88');
+  const seen = new Map();
+  assert.equal(addNew(seen, g.items).length, 4);
+  assert.equal(addNew(seen, g.items).length, 0);
+  assert.equal([...seen.values()].filter((i) => i.fileName === 'vsco_110625.jpg').length, 2);
+});
+
+test('VSCO: missing state, unknown account and broken text are told apart', () => {
+  assert.equal(parseStateText('<html>no state</html>'), null);
+  assert.equal(parseStateText('window.__PRELOADED_STATE__ = {"a":'), null);
+  assert.equal(readGalleryState(null, 'x').status, 'missing');
+  assert.equal(readGalleryState({ companionApp: {} }, 'x').status, 'missing');
+  const gone = { medias: { bySiteId: {} }, entities: {}, sites: { siteByUsername: { nobody: { error: 'Not found', site: null } } } };
+  assert.equal(readGalleryState(gone, 'nobody').status, 'not-found');
+  const hidden = { medias: { bySiteId: {} }, entities: {}, sites: { siteByUsername: { hid: { error: '', site: { id: 5 } } } } };
+  assert.equal(readGalleryState(hidden, 'hid').status, 'unavailable');
+  const empty = { medias: { bySiteId: { 5: { medias: [], nextCursor: '' } } }, entities: { images: {} }, sites: { siteByUsername: { e: { error: '', site: { id: 5 } } } } };
+  const g = readGalleryState(empty, 'e');
+  assert.equal(g.status, 'ok');
+  assert.equal(g.items.length, 0);
+});
+
+test('VSCO API page and page-link fallback give the same item shape', () => {
+  const page = readApiPage({
+    media: [
+      { type: 'image', image: { _id: 'b1', responsive_url: 'im.vsco.co/x/1/b1/vsco_1.jpg', is_video: false, width: 2048, height: 2048 } },
+      { type: 'video', video: { _id: 'v1', is_video: true } },
+    ],
+    next_cursor: 'abc',
+  });
+  assert.equal(page.nextCursor, 'abc');
+  assert.deepEqual(page.items.map((i) => [i.mediaId, i.kind, i.width]), [['b1', 'image', 2048], ['v1', 'video', 0]]);
+  assert.equal(readApiPage({ media: [] }).nextCursor, '');
+  // Page links come column by column; the result is row by row.
+  const dom = itemsFromDomLinks([
+    { href: '/u/media/a', src: 'https://im.vsco.co/x/a/1.jpg?w=480', top: 475, left: 939 },
+    { href: '/u/media/e', src: 'https://im.vsco.co/x/e/5.jpg?w=480', top: 915, left: 939 },
+    { href: '/u/media/b', src: 'https://im.vsco.co/x/b/2.jpg?w=480', top: 478, left: 1241 },
+    { href: '/u/media/c', src: '', top: 475, left: 1542 },
+    { href: '/u/media/d', src: 'data:image/gif;base64,R0lGOD', top: 475, left: 1844 },
+  ]);
+  assert.deepEqual(dom.map((i) => i.mediaId), ['a', 'b', 'e']);
+  assert.equal(dom[0].originalUrl, 'https://im.vsco.co/x/a/1.jpg');
+});

@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Tab Image Downloader",
-  "version": "1.0.1",
+  "version": "1.1.0",
   "description": "Save the images open in your selected tabs into a folder you choose, with sequential names like House_01.jpg.",
   "minimum_chrome_version": "116",
   "permissions": ["tabs", "sidePanel", "scripting", "storage"],
