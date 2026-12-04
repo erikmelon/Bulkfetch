@@ -6,6 +6,7 @@
 - No new permissions. `scripting`, `tabs` and the existing host access already cover vsco.co and VSCO's image servers. Originals are fetched by the panel and written with the existing folder writer, so `downloads` isn't needed.
 - Internally, grid entries are keyed by string (`tab:<id>`, `vsco:<mediaId>`) instead of tab id.
 - **Tests:** 6 new unit tests (13 in total). A new offline end-to-end test against a local fake of vsco.co (33 checks). A live test against the real site, run by hand (`vsco-live.mjs`). Verified on Chrome Beta 160.0.8195.7: 13 unit tests, 32 existing end-to-end checks and 33 offline VSCO checks pass.
+- **Live check:** testaccount88 collected and saved all 5 photos at full size. On 2026-12-05 a live run on a large gallery collected all 66 photos across several pages, with no errors and no HTTP 403. Not checked against real examples: VSCO video items and private accounts.
 
 ## 1.0.1 — 2026-11-04
 
