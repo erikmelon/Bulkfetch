@@ -22,6 +22,20 @@
     <p class="hint" id="source-hint">Only one tab is selected. ⌘-click tabs in the tab strip to pick several.</p>
   </section>
 
+  <section class="vsco" id="vsco" hidden aria-labelledby="vsco-title">
+    <div class="section-head">
+      <h2 id="vsco-title">VSCO gallery</h2>
+      <button type="button" class="link" id="vsco-exit" hidden>Back to tabs</button>
+    </div>
+    <p class="hint" id="vsco-hint">Collect every photo in this gallery at full size, newest first.</p>
+    <div class="vsco-row">
+      <button type="button" class="secondary" id="vsco-collect">Collect all photos</button>
+      <button type="button" class="secondary" id="vsco-cancel" hidden>Stop</button>
+    </div>
+    <p class="vsco-status" id="vsco-status" aria-live="polite" hidden></p>
+    <p class="warn" id="vsco-note" hidden></p>
+  </section>
+
   <section class="grid-section" aria-labelledby="grid-heading">
     <div class="section-head">
       <h2 id="grid-heading">Images <span class="muted">in save order</span></h2>

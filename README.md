@@ -9,7 +9,21 @@ A Chrome extension (Manifest V3) that saves the image from each selected tab int
 3. Click **Load unpacked** and choose the `extension` folder in this project.
 4. Optional: pin the extension from the puzzle-piece menu so its icon stays in the toolbar.
 
-No build step is needed. The extension has no dependencies, makes no calls to any server, and does no analytics.
+No build step is needed. The extension has no dependencies and does no analytics. It only contacts the sites of the tabs you select (and, in VSCO mode, vsco.co and VSCO's image servers).
+
+## VSCO gallery mode
+
+When the one selected tab is a VSCO profile gallery (`https://vsco.co/<username>/gallery`), the panel shows a **VSCO gallery** section with **Collect all photos from @username**.
+
+- **Collecting** reads every photo in the gallery, newest first, as the page shows them. Progress shows as "Collected 120 / ?". **Stop** ends early and keeps what was found.
+- **The grid** then shows the whole gallery as tiles. Ticking, reordering, the name settings, the folder and the existing-file prompt work as for tabs. Tiles show VSCO's small 480 px versions. The full-size originals are downloaded only when you press **Download**, one at a time with a short pause.
+- **Names** default to `<username>_01.jpg`, `<username>_02.jpg`, … You can change the prefix as usual. The username prefix is only a suggestion for this gallery: your own saved prefix comes back when you leave VSCO mode. The file extension comes from VSCO's file name.
+- **Videos** are skipped and counted ("3 videos skipped").
+- **Back to tabs**, selecting other tabs, or opening another account's gallery leaves VSCO mode.
+
+How it works: the gallery page holds the first photos in a `__PRELOADED_STATE__` script. The page deletes the global itself after it loads, so the extension reads the script's text. Later pages come from VSCO's own `/api/3.0/medias/profile` endpoint, which needs the site's cookies, so it is called from inside the VSCO tab (400 ms between pages). The original file is the image URL without its `?w=` size parameter. Photos are told apart by media ID, because many share a file name such as `vsco_110625.jpg`.
+
+If VSCO's page changes and the photo list can't be found, or the endpoint stops answering, the extension says so and falls back to scrolling the VSCO tab and reading the photo links on the page. An unknown account, a hidden gallery, an empty gallery and a refused request (for example HTTP 403) each get their own message.
 
 ## Use
 
@@ -50,15 +64,17 @@ extension/               ← load this folder in chrome://extensions
   lib/imagetype.js       detects the real image type from the bytes
   lib/loader.js          fetches a tab's image (directly, then from inside the tab)
   lib/folder.js          folder picker, IndexedDB handle storage, writing files
+  lib/vsco.js            VSCO gallery: URL detection, reading the page state and API pages
+  lib/vsco-tab.js        the small scripts that run inside the VSCO tab
   icons/
 tests/unit.test.mjs      node --test tests/unit.test.mjs
-tests/e2e/               end-to-end test in real Chrome (see below)
+tests/e2e/               end-to-end tests in real Chrome (see below)
 tools/make_icons.py      regenerates the icons (needs Pillow)
 ```
 
 ## Tests
 
-- **Unit tests** (naming, conflict handling, type detection): `node --test tests/unit.test.mjs`
+- **Unit tests** (naming, conflict handling, type detection, VSCO parsing): `node --test tests/unit.test.mjs`
 - **End-to-end:** needs Node 22.12 or later. In `tests/e2e`, run `npm install`, then `python3 make_fixtures.py`, then `node e2e.mjs`.
   - The test starts a local image server. It launches Chrome headless, with a throwaway profile and the extension loaded.
   - **Which Chrome:** the first one installed among Google Chrome, Chrome Beta, Chrome Dev and Chrome Canary in `/Applications`. To test a different one, set `CHROME_PATH`, for example:
@@ -71,9 +87,11 @@ tools/make_icons.py      regenerates the icons (needs Pillow)
   - **What it checks:** every acceptance test in the brief, in 32 checks. Most use the panel page opened in a normal window. Four open the real side panel from the toolbar icon.
   - **How it tests:** it uses Instagram-style signed URLs that return 403 if any parameter changes. The macOS folder dialog can't be automated, so an origin-private folder stands in for it. The drag test sends synthetic drag events.
   - **Last run:** 2026-11-04 on Chrome Beta 158.0.8127.2. All 32 passed.
+- **VSCO, offline:** `node vsco-offline.mjs` in `tests/e2e`. It serves a fake vsco.co and im.vsco.co over local HTTPS, and Chrome is pointed at it with `--host-resolver-rules`, so nothing reaches VSCO. 33 checks cover a 3-page gallery with videos and a repeated photo, cookie-protected API pages, pauses between requests, originals rather than thumbnails, ticking and reordering, the prefix suggestion, leaving VSCO mode, the page-scroll fallback (structure changed, and API failing mid-way), and unknown and empty accounts.
+- **VSCO, live:** `node vsco-live.mjs [largeGalleryUser]` in `tests/e2e` runs against the real vsco.co in a visible Chrome window. It collects testaccount88 and checks that the saved files are full size. It collects all pages of a large gallery (default @rafaelsotomayorfoto) and saves 2 files. In a headless test run VSCO answered HTTP 403, so this one is run by hand and has not been run yet.
   - If `npm install` fails with `EACCES`, your npm cache contains files owned by root. Use `npm install --cache "$TMPDIR/npmcache"`.
 
-**Not covered by the automated tests:** the real folder dialog, the permission prompt after a restart, real Instagram links, and dragging with a real mouse. Check these by hand once.
+**Not covered by the automated tests:** the real folder dialog, the permission prompt after a restart, real Instagram links, dragging with a real mouse, and the real vsco.co (run `vsco-live.mjs`). Check these by hand once.
 
 ## Known limitations
 
@@ -85,4 +103,6 @@ tools/make_icons.py      regenerates the icons (needs Pillow)
 - **No preview for some formats.** Chrome can't display HEIC or TIFF images. They are still saved, but without a preview or pixel size.
 - **Memory.** Loaded images are kept in memory while the panel is open, so they aren't downloaded twice. Selecting hundreds of very large images at once uses a lot of memory.
 - **Number width.** If there are more images than the digits setting allows (for example 12 images with 1 digit), the larger numbers get extra digits and a warning is shown. Finder may then sort them out of order.
+- **VSCO videos** are not downloaded yet, only counted. **Private VSCO content** is not supported: VSCO mode reads what the gallery shows to anyone.
+- **VSCO rate limits.** Very large galleries take a while (14 photos per page, 400 ms apart). If VSCO starts refusing requests, the rest is collected by scrolling the page.
 - Picking images out of normal web pages, opening tabs automatically, and converting formats are out of scope for v1, as the brief says.
