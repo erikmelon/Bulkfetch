@@ -3,9 +3,9 @@
 // - testaccount88 (5 photos): collect, save all, check the saved files are
 //   full size (not 480 px wide).
 // - a large public gallery: collect every page, save only 2 files.
-// - "page structure changed": the state script is stripped from the gallery
-//   HTML (CDP response rewrite), so the panel must fall back to scrolling.
 // - an account that doesn't exist.
+// The page-scroll fallback is covered by vsco-offline.mjs, not here: it
+// would mean tampering with the real site's pages.
 import puppeteer from 'puppeteer-core';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -134,38 +134,32 @@ try {
   const stored = await panel.evaluate(async () => (await chrome.storage.local.get('settings')).settings?.prefix);
   check('the VSCO prefix was never saved as the user\'s prefix', stored === undefined || stored === 'House', String(stored));
 
-  // ---------------------------------------------------------------- structure changed -> page fallback
-  const cdp = await vscoPage.createCDPSession();
-  await cdp.send('Fetch.enable', { patterns: [{ urlPattern: '*vsco.co/testaccount88/gallery*', requestStage: 'Response' }] });
-  cdp.on('Fetch.requestPaused', async (e) => {
-    try {
-      const { body, base64Encoded } = await cdp.send('Fetch.getResponseBody', { requestId: e.requestId });
-      const html = (base64Encoded ? Buffer.from(body, 'base64').toString('utf8') : body).replace(/__PRELOADED_STATE__/g, '__RENAMED_STATE__');
-      await cdp.send('Fetch.fulfillRequest', {
-        requestId: e.requestId, responseCode: e.responseStatusCode || 200,
-        responseHeaders: (e.responseHeaders || []).filter((h) => !/^(content-length|content-encoding)$/i.test(h.name)),
-        body: Buffer.from(html).toString('base64'),
-      });
-    } catch {
-      await cdp.send('Fetch.continueRequest', { requestId: e.requestId }).catch(() => {});
-    }
-  });
-  await vscoPage.reload();
-  await vscoPage.waitForNetworkIdle({ idleTime: 1000, timeout: 30000 }).catch(() => {});
+  // ---------------------------------------------------------------- large gallery
+  await vscoPage.goto(gallery(LARGE), { waitUntil: 'networkidle2', timeout: 30000 }).catch(() => {});
   await sleep(800);
-  // Without its state the real VSCO app may leave /gallery; then VSCO mode is (rightly) not offered.
-  const offeredAfterStrip = await panel.waitForSelector('#vsco:not([hidden]) #vsco-collect:not([hidden])', { timeout: 10000 }).then(() => true, () => false);
-  if (!offeredAfterStrip) {
-    check('fallback (live): stripped page still on /gallery', false,
-      `tab is now ${vscoPage.url()}, title "${await vscoPage.title().catch(() => '?')}" — the offline test covers this fallback instead`);
-  } else {
-    r = await collect();
-    check('fallback: page structure change is reported', /structure has changed/.test(r.note), r.note);
-    check('fallback: 5 photos found by scrolling the page', r.tiles.length === 5, `${r.tiles.length} — ${r.status}`);
-    check('fallback: same row-by-row order as the state', r.tiles[0]?.key === 'vsco:690d409d9131a7adc1e970bf' && r.tiles[4]?.key === 'vsco:673bd9b510ac28001503f203', r.tiles.map((t) => t.key.slice(5, 13)).join(','));
-    check('fallback: tiles have thumbnails', r.tiles.every((t) => /vsco\.co\/.+\?w=480$/.test(t.src)));
+  await panel.waitForSelector('#vsco:not([hidden])', { timeout: 10000 });
+  const t0 = Date.now();
+  r = await collect(20 * 60000);
+  const ids = r.tiles.map((t) => t.key);
+  check(`${LARGE}: more than one page collected`, r.tiles.length > 14, `${r.tiles.length} photos in ${Math.round((Date.now() - t0) / 1000)} s — ${r.status}`);
+  if (r.tiles.length) {
+    check(`${LARGE}: no duplicates`, new Set(ids).size === ids.length);
+    check(`${LARGE}: page API used (no fallback note)`, !r.note, r.note);
+    await panel.screenshot({ path: path.join(SHOTS, 'vsco-2-large.png') });
   }
-  await cdp.send('Fetch.disable');
+  if (r.tiles.length >= 2) {
+    await panel.click('#toggle-all'); // untick all
+    await panel.click('#grid .tile:nth-child(1) .check input');
+    await panel.click('#grid .tile:nth-child(2) .check input');
+    const firstTwo = r.tiles.slice(0, 2).map((t) => t.info);
+    summary = await download();
+    files = await readFolder();
+    const fresh = Object.entries(files).filter(([n]) => n.startsWith(`${LARGE}_`));
+    check(`${LARGE}: just 2 files saved`, fresh.length === 2 && /Saved 2/.test(summary), JSON.stringify(fresh));
+    check(`${LARGE}: saved at full size`, fresh.length === 2 && fresh.every(([, d]) => !d.startsWith('480x')), `${JSON.stringify(fresh)} vs tiles ${firstTwo.join(' / ')}`);
+  } else {
+    console.log(`SKIP  ${LARGE}: download (fewer than 2 photos collected)`);
+  }
   await panel.click('#vsco-exit').catch(() => {});
   await sleep(300);
 
@@ -180,27 +174,6 @@ try {
   } else {
     check('unknown account: gallery URL changed (VSCO redirected away), so VSCO mode is not offered', true, vscoPage.url());
   }
-
-  // ---------------------------------------------------------------- large gallery
-  await vscoPage.goto(gallery(LARGE), { waitUntil: 'networkidle2', timeout: 30000 }).catch(() => {});
-  await sleep(800);
-  await panel.waitForSelector('#vsco:not([hidden])', { timeout: 10000 });
-  const t0 = Date.now();
-  r = await collect(20 * 60000);
-  const ids = r.tiles.map((t) => t.key);
-  check(`${LARGE}: more than one page collected`, r.tiles.length > 14, `${r.tiles.length} photos in ${Math.round((Date.now() - t0) / 1000)} s — ${r.status}`);
-  check(`${LARGE}: no duplicates`, new Set(ids).size === ids.length);
-  check(`${LARGE}: page API used (no fallback note)`, !r.note, r.note);
-  await panel.screenshot({ path: path.join(SHOTS, 'vsco-2-large.png') });
-  await panel.click('#toggle-all'); // untick all
-  await panel.click('#grid .tile:nth-child(1) .check input');
-  await panel.click('#grid .tile:nth-child(2) .check input');
-  const firstTwo = r.tiles.slice(0, 2).map((t) => t.info);
-  summary = await download();
-  files = await readFolder();
-  const fresh = Object.entries(files).filter(([n]) => n.startsWith(`${LARGE}_`));
-  check(`${LARGE}: just 2 files saved`, fresh.length === 2 && /Saved 2/.test(summary), JSON.stringify(fresh));
-  check(`${LARGE}: saved at full size`, fresh.every(([, d]) => !d.startsWith('480x')), `${JSON.stringify(fresh)} vs tiles ${firstTwo.join(' / ')}`);
 } finally {
   await browser.close();
 }
