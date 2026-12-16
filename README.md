@@ -15,9 +15,9 @@ No build step is needed. The extension has no dependencies and does no analytics
 
 While the panel is open, **Alt+click** (⌥-click on a Mac) an image on a page to add it to the panel. Alt+click it again to remove it. This skips opening each image in its own tab.
 
-- **Which image:** the one under the pointer, even when the site covers it with an invisible layer (Instagram does), or when it is a CSS background.
-- **Which size:** the largest the page offers. The collector loads every size listed in `srcset` and `<picture>` and measures it. For VSCO it also tries the original (the URL without `?w=`). The URL is kept exactly as the page gave it, so signed Instagram and Facebook links keep working. On Instagram, Facebook and VSCO this gives the same sizes as the "Search by Image" extension's "Open image" choice (checked with `tools/collect-probe.js`).
-- **The page doesn't see the click.** An Alt+click doesn't follow links or count as a double-click, so collecting an Instagram post never likes it. Normal clicks work as usual.
+- **Which image:** the one under the pointer, even when the site covers it with an invisible layer, or when it is a CSS background.
+- **Which size:** the largest the page offers. The collector loads every size listed in `srcset` and `<picture>` and measures it. Where an image host serves its original when the URL's size parameter is removed, it tries that too. The URL is otherwise kept exactly as the page gave it, so signed links keep working. `tools/collect-probe.js` shows every size a page offers, to check a site by hand.
+- **The page doesn't see the click.** An Alt+click doesn't follow links or count as a double-click, so collecting a photo never likes it. Normal clicks work as usual.
 - **Badges** on the page show each image's number in the save order, or – when it is unticked in the panel.
 - **The grid** shows the collected images in the order you clicked them. Ticking, reordering, the name settings, the folder and the existing-file prompt work as for tabs. **Clear and go back to tabs** ends collect mode.
 - Collecting works in the active tab of the panel's window. Switching tabs keeps the collection and moves the collector to the new tab. Closing the panel removes it from every page.
@@ -110,7 +110,7 @@ tools/collect-probe.js   console script: lists every size a page offers for an A
   - **Last run:** 2026-12-16 on Chrome 159.0.8154.59 (Windows). All 26 passed.
 - On Windows, the end-to-end tests need `CHROME_PATH` (except `collect-offline.mjs`, which finds Chrome in its usual place).
 
-**Not covered by the automated tests:** collect mode on the real Instagram, Facebook and VSCO, the real folder dialog, the permission prompt after a restart, real Instagram links, dragging with a real mouse, and the real vsco.co (run `vsco-live.mjs`). Check these by hand once.
+**Not covered by the automated tests:** collect mode on real sites, the real folder dialog, the permission prompt after a restart, real Instagram links, dragging with a real mouse, and the real vsco.co (run `vsco-live.mjs`). Check these by hand once.
 
 ## Known limitations
 

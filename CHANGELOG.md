@@ -3,9 +3,9 @@
 ## 1.2.0 — 2026-12-16
 
 - **Collect mode.** While the panel is open, Alt+click (⌥-click on a Mac) an image on any page to add it to the grid, and Alt+click it again to remove it. No need to open each image in its own tab first. Ticking, reordering, naming, the folder and the existing-file prompt work as for tabs. **Clear and go back to tabs** ends it.
-  - The image is found even under an invisible layer that covers it (as on Instagram), and inside CSS backgrounds.
-  - The largest size the page offers (`srcset`, `<picture>`) is saved, measured by loading each one. A one-off check on Instagram, Facebook and VSCO found the same sizes as the "Search by Image" extension. VSCO thumbnails get their original (the URL without `?w=`). Signed links are never changed.
-  - The page never receives the Alt+click, so it can't follow a link or treat two Alt+clicks as a double-click (an Instagram like). Normal clicks work as usual.
+  - The image is found even under an invisible layer that covers it, and inside CSS backgrounds.
+  - The largest size the page offers (`srcset`, `<picture>`) is saved, measured by loading each one. Where an image host serves its original when the URL's size parameter is removed, that is tried too. Signed links are never changed.
+  - The page never receives the Alt+click, so it can't follow a link or treat two Alt+clicks as a double-click (a like). Normal clicks work as usual.
   - Each collected image gets a numbered badge on the page, matching its number in the panel (– when unticked).
   - Collecting runs in the active tab of the panel's window and stops when the panel closes. Switching tabs keeps the collection.
 - No new permissions. The in-page part is injected with the existing `scripting` permission and host access.
