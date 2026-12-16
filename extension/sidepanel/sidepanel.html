@@ -22,6 +22,14 @@
     <p class="hint" id="source-hint">Only one tab is selected. ⌘-click tabs in the tab strip to pick several.</p>
   </section>
 
+  <section class="picks" id="picks" hidden aria-labelledby="picks-title">
+    <div class="section-head">
+      <h2 id="picks-title">Collected from pages</h2>
+      <button type="button" class="link" id="picks-clear">Clear and go back to tabs</button>
+    </div>
+    <p class="hint"><span class="alt-click">Alt+click</span> an image on a page to add it, and again to remove it. The largest size the page offers is saved. Collecting works in the active tab while this panel is open.</p>
+  </section>
+
   <section class="vsco" id="vsco" hidden aria-labelledby="vsco-title">
     <div class="section-head">
       <h2 id="vsco-title">VSCO gallery</h2>
@@ -49,6 +57,7 @@
     <div class="empty" id="empty" hidden>
       <p><strong>No tabs selected.</strong></p>
       <p>⌘-click the image tabs in the tab strip. They appear here in tab order.</p>
+      <p>Or <span class="alt-click">Alt+click</span> images on any page to collect them here, without opening them in tabs.</p>
     </div>
   </section>
 

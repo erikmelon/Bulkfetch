@@ -1,6 +1,6 @@
 # Tab Image Downloader
 
-A Chrome extension (Manifest V3) that saves the image from each selected tab into a folder you choose, named in sequence: `House_01.jpg`, `House_02.jpg`, …
+A Chrome extension (Manifest V3) that saves the image from each selected tab into a folder you choose, named in sequence: `House_01.jpg`, `House_02.jpg`, … Or, without opening any tabs, Alt+click the images you want on a page (collect mode).
 
 ## Install
 
@@ -10,6 +10,18 @@ A Chrome extension (Manifest V3) that saves the image from each selected tab int
 4. Optional: pin the extension from the puzzle-piece menu so its icon stays in the toolbar.
 
 No build step is needed. The extension has no dependencies and does no analytics. It only contacts the sites of the tabs you select (and, in VSCO mode, vsco.co and VSCO's image servers).
+
+## Collect mode
+
+While the panel is open, **Alt+click** (⌥-click on a Mac) an image on a page to add it to the panel. Alt+click it again to remove it. This skips opening each image in its own tab.
+
+- **Which image:** the one under the pointer, even when the site covers it with an invisible layer (Instagram does), or when it is a CSS background.
+- **Which size:** the largest the page offers. The collector loads every size listed in `srcset` and `<picture>` and measures it. For VSCO it also tries the original (the URL without `?w=`). The URL is kept exactly as the page gave it, so signed Instagram and Facebook links keep working. On Instagram, Facebook and VSCO this gives the same sizes as the "Search by Image" extension's "Open image" choice (checked with `tools/collect-probe.js`).
+- **The page doesn't see the click.** An Alt+click doesn't follow links or count as a double-click, so collecting an Instagram post never likes it. Normal clicks work as usual.
+- **Badges** on the page show each image's number in the save order, or – when it is unticked in the panel.
+- **The grid** shows the collected images in the order you clicked them. Ticking, reordering, the name settings, the folder and the existing-file prompt work as for tabs. **Clear and go back to tabs** ends collect mode.
+- Collecting works in the active tab of the panel's window. Switching tabs keeps the collection and moves the collector to the new tab. Closing the panel removes it from every page.
+- The image is downloaded by the panel: directly, then with the browser's cookies, then from inside the page it came from.
 
 ## VSCO gallery mode
 
@@ -66,15 +78,17 @@ extension/               ← load this folder in chrome://extensions
   lib/folder.js          folder picker, IndexedDB handle storage, writing files
   lib/vsco.js            VSCO gallery: URL detection, reading the page state and API pages
   lib/vsco-tab.js        the small scripts that run inside the VSCO tab
+  content/collect.js     collect mode: runs in the page while the panel is open (Alt+click, badges)
   icons/
 tests/unit.test.mjs      node --test tests/unit.test.mjs
 tests/e2e/               end-to-end tests in real Chrome (see below)
 tools/make_icons.py      regenerates the icons (needs Pillow)
+tools/collect-probe.js   console script: lists every size a page offers for an Alt+clicked image
 ```
 
 ## Tests
 
-- **Unit tests** (naming, conflict handling, type detection, VSCO parsing): `node --test tests/unit.test.mjs`
+- **Unit tests** (naming, conflict handling, type detection, VSCO parsing, collect-mode helpers): `node --test tests/unit.test.mjs`
 - **End-to-end:** needs Node 22.12 or later. In `tests/e2e`, run `npm install`, then `python3 make_fixtures.py`, then `node e2e.mjs`.
   - The test starts a local image server. It launches Chrome headless, with a throwaway profile and the extension loaded.
   - **Which Chrome:** the first one installed among Google Chrome, Chrome Beta, Chrome Dev and Chrome Canary in `/Applications`. To test a different one, set `CHROME_PATH`, for example:
@@ -92,7 +106,11 @@ tools/make_icons.py      regenerates the icons (needs Pillow)
   - **Last runs:** testaccount88 passed in full (all 5 photos at full size: 4× 1366×2048, 1× 4072×6108). On 2026-12-05 a live run on a large gallery collected all 66 photos across several pages, with no errors and no HTTP 403.
   - If `npm install` fails with `EACCES`, your npm cache contains files owned by root. Use `npm install --cache "$TMPDIR/npmcache"`.
 
-**Not covered by the automated tests:** the real folder dialog, the permission prompt after a restart, real Instagram links, dragging with a real mouse, and the real vsco.co (run `vsco-live.mjs`). Check these by hand once.
+- **Collect mode, offline:** `node collect-offline.mjs` in `tests/e2e` (needs only `npm install`; Chrome draws its own test images). Pages on localhost with images on 127.0.0.1, so the images are cross-site. 26 checks: a photo under an invisible layer with several `srcset` sizes, a CSS background, a photo inside a link, removing with a second Alt+click, a double Alt+click that must not "like", badges and their numbers, normal clicks still reaching the page, switching tabs, saving the full-size bytes, clearing, and the collector leaving the page when the panel closes.
+  - **Last run:** 2026-12-16 on Chrome 159.0.8154.59 (Windows). All 26 passed.
+- On Windows, the end-to-end tests need `CHROME_PATH` (except `collect-offline.mjs`, which finds Chrome in its usual place).
+
+**Not covered by the automated tests:** collect mode on the real Instagram, Facebook and VSCO, the real folder dialog, the permission prompt after a restart, real Instagram links, dragging with a real mouse, and the real vsco.co (run `vsco-live.mjs`). Check these by hand once.
 
 ## Known limitations
 
@@ -104,6 +122,7 @@ tools/make_icons.py      regenerates the icons (needs Pillow)
 - **No preview for some formats.** Chrome can't display HEIC or TIFF images. They are still saved, but without a preview or pixel size.
 - **Memory.** Loaded images are kept in memory while the panel is open, so they aren't downloaded twice. Selecting hundreds of very large images at once uses a lot of memory.
 - **Number width.** If there are more images than the digits setting allows (for example 12 images with 1 digit), the larger numbers get extra digits and a warning is shown. Finder may then sort them out of order.
+- **Collect mode** saves the largest size a page *offers*. If a site only ever shows a smaller copy, that is what you get. Videos and images drawn in a `<canvas>` can't be collected. Pages extensions may not run on (`chrome://`, the Chrome Web Store) don't collect.
 - **VSCO videos** are not downloaded yet, only counted. **Private VSCO content** is not supported: VSCO mode reads what the gallery shows to anyone.
 - **VSCO rate limits.** Very large galleries take a while (14 photos per page, 400 ms apart). If VSCO starts refusing requests, the rest is collected by scrolling the page.
 - Picking images out of normal web pages, opening tabs automatically, and converting formats are out of scope for v1, as the brief says.

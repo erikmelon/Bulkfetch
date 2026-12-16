@@ -100,6 +100,7 @@ button:disabled { cursor: default; }
 
 /* VSCO gallery */
 .vsco { display: grid; gap: 8px; background: var(--accent-soft); }
+.picks { display: grid; gap: 6px; background: var(--accent-soft); }
 .vsco-row { display: flex; gap: 8px; flex-wrap: wrap; }
 .vsco-status { font-weight: 550; }
 .vsco-status.error { color: var(--danger); }
