@@ -51,6 +51,33 @@ export async function loadTabImage(tab) {
   return { status: 'error', reason: describeFailure(url, direct, null) };
 }
 
+/**
+ * Loads an image URL collected from a page (collect mode). The URL is used
+ * exactly as the page gave it.
+ * 1. Plain fetch from the extension, without cookies.
+ * 2. The same with the browser's cookies for that site.
+ * 3. A fetch from inside the page it was collected from, with the page's
+ *    cookies, referrer and cache. Cross-site images only load this way if
+ *    their server allows it (CORS).
+ * @returns {Promise<LoadResult>}
+ */
+export async function loadImageUrl(url, tabId) {
+  const direct = await fetchDirect(url);
+  if (direct.status === 'ready') return direct;
+  const withCookies = await fetchDirect(url, 'include');
+  if (withCookies.status === 'ready') return withCookies;
+  const inTab = await fetchInTab(tabId, url);
+  if (inTab?.dataUrl) {
+    const blob = await (await fetch(inTab.dataUrl)).blob();
+    const head = new Uint8Array(await blob.slice(0, 1024).arrayBuffer());
+    const type = resolveType(head, inTab.mime);
+    if (type.isImage) return ready(blob, type.mime, 'tab');
+    return notImage(type.mime);
+  }
+  if (direct.status === 'not-image') return notImage(direct.mime);
+  return { status: 'error', reason: describeFailure(url, direct, inTab) };
+}
+
 function ready(blob, mime, source) {
   // Re-type the blob so it carries the real type, not the header's.
   const typed = blob.type === mime ? blob : new Blob([blob], { type: mime });
@@ -61,10 +88,10 @@ function notImage(mime) {
   return { status: 'not-image', mime: mime || '', reason: mime ? `Not an image (${mime})` : 'Not an image' };
 }
 
-async function fetchDirect(url) {
+async function fetchDirect(url, credentials = 'omit') {
   let res;
   try {
-    res = await fetch(url, { credentials: 'omit', signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
+    res = await fetch(url, { credentials, signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
   } catch (err) {
     const reason = err?.name === 'TimeoutError' ? 'timed out' : (err?.message || String(err));
     return { status: 'error', httpStatus: 0, reason };
@@ -109,6 +136,42 @@ async function tabSideProbe() {
     out.error = String((err && err.message) || err);
   }
   return out;
+}
+
+/** Runs inside the page an image was collected from. Must be self-contained. */
+async function tabSideFetch(url) {
+  const out = {};
+  try {
+    const res = await fetch(url, { credentials: 'include', cache: 'force-cache' });
+    out.httpStatus = res.status;
+    out.mime = res.headers.get('content-type') || '';
+    if (res.ok) {
+      const blob = await res.blob();
+      out.dataUrl = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result);
+        reader.onerror = () => reject(reader.error);
+        reader.readAsDataURL(blob);
+      });
+    }
+  } catch (err) {
+    out.error = String((err && err.message) || err);
+  }
+  return out;
+}
+
+async function fetchInTab(tabId, url) {
+  if (typeof tabId !== 'number') return null;
+  try {
+    const [injection] = await withTimeout(
+      chrome.scripting.executeScript({ target: { tabId }, func: tabSideFetch, args: [url] }),
+      PROBE_TIMEOUT_MS,
+    );
+    return injection?.result ?? null;
+  } catch {
+    // The tab was closed, navigated to a page extensions may not script, or is frozen.
+    return null;
+  }
 }
 
 async function probeInTab(tabId) {

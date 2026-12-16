@@ -178,3 +178,42 @@ test('VSCO API page and page-link fallback give the same item shape', () => {
   assert.deepEqual(dom.map((i) => i.mediaId), ['a', 'b', 'e']);
   assert.equal(dom[0].originalUrl, 'https://im.vsco.co/x/a/1.jpg');
 });
+
+// ------------------------------------------------------------ collect mode (content/collect.js)
+import { readFileSync } from 'node:fs';
+import vm from 'node:vm';
+
+// The collector is a classic script for injection; outside an extension it
+// only exposes its pure helpers.
+const collectCtx = { URL };
+vm.runInNewContext(readFileSync(new URL('../extension/content/collect.js', import.meta.url), 'utf8'), collectCtx);
+const { parseSrcset, originalVariants, chooseLargest } = collectCtx.TidCollectTest;
+const plain = (x) => JSON.parse(JSON.stringify(x));
+
+test('collect: srcset is split at URL starts, also without spaces and with commas in URLs', () => {
+  assert.deepEqual(plain(parseSrcset('https://cdn.x/a.jpg?a=1,2&oh=z 1080w,https://cdn.x/b.jpg 750w', 'https://x.com/')), [
+    { url: 'https://cdn.x/a.jpg?a=1,2&oh=z', descriptor: '1080w' },
+    { url: 'https://cdn.x/b.jpg', descriptor: '750w' },
+  ]);
+  assert.deepEqual(plain(parseSrcset('/p/a.jpg 1x, /p/b.jpg 2x', 'https://site.test/page')).map((c) => c.url),
+    ['https://site.test/p/a.jpg', 'https://site.test/p/b.jpg']);
+  assert.deepEqual(plain(parseSrcset('', 'https://x.com/')), []);
+});
+
+test('collect: VSCO thumbnails get their original, other URLs nothing', () => {
+  assert.deepEqual(plain(originalVariants('https://im.vsco.co/1/abc/vsco_1.jpg?w=480&dpr=2')), ['https://im.vsco.co/1/abc/vsco_1.jpg']);
+  assert.deepEqual(plain(originalVariants('https://im.vsco.co/1/abc/vsco_1.jpg')), []);
+  // Signed Meta links must never be changed.
+  assert.deepEqual(plain(originalVariants('https://scontent.cdninstagram.com/v/a.jpg?oh=1&oe=2')), []);
+});
+
+test('collect: the largest measured candidate wins; the shown one if none could be measured', () => {
+  const pick = (cs) => chooseLargest(cs)?.url;
+  assert.equal(pick([
+    { url: 'a', width: 750, height: 957, shown: true },
+    { url: 'b', width: 864, height: 1102 },
+    { url: 'c', width: 0, height: 0 },
+  ]), 'b');
+  assert.equal(pick([{ url: 'a', width: 0, height: 0 }, { url: 'b', width: 0, height: 0, shown: true }]), 'b');
+  assert.equal(pick([]), undefined);
+});
