@@ -63,6 +63,7 @@ When it finishes, a summary shows how many images were saved, how many failed, a
 - **Fetching.** The extension first fetches the image directly. If that fails, it runs a small script inside the tab and fetches the image there, where the page's cookies and Chrome's cache apply. This also recovers an image that a tab still shows after its link has expired, when Chrome has it cached.
 - **Expired Instagram links** are recognised from the `oe` parameter, and the error tile shows when the link expired.
 - **Saving** uses the File System Access API (`showDirectoryPicker`). The folder handle is kept in IndexedDB. Naming settings are kept in `chrome.storage.local`.
+- **Files downloaded at save time** (such as VSCO originals) are streamed into the folder piece by piece instead of being held in memory whole. Before anything is written, the first bytes are checked. For a large file, the progress line shows the megabytes saved and asks you to keep the panel open: closing it stops the save. A download that breaks off, or stalls for 60 seconds, fails without leaving a partial file, and a file it would have replaced keeps its old content.
 - The UI is in Chrome's side panel, because a popup would close when the folder dialog opens.
 
 ## Project layout
@@ -76,6 +77,7 @@ extension/               ← load this folder in chrome://extensions
   lib/imagetype.js       detects the real image type from the bytes
   lib/loader.js          fetches a tab's image (directly, then from inside the tab)
   lib/folder.js          folder picker, IndexedDB handle storage, writing files
+  lib/stream.js          helpers for streamed saves: type check on the first bytes, stall timeout
   lib/vsco.js            VSCO gallery: URL detection, reading the page state and API pages
   lib/vsco-tab.js        the small scripts that run inside the VSCO tab
   content/collect.js     collect mode: runs in the page while the panel is open (Alt+click, badges)
@@ -88,7 +90,7 @@ tools/collect-probe.js   console script: lists every size a page offers for an A
 
 ## Tests
 
-- **Unit tests** (naming, conflict handling, type detection, VSCO parsing, collect-mode helpers): `node --test tests/unit.test.mjs`
+- **Unit tests** (naming, conflict handling, type detection, VSCO parsing, collect-mode helpers, streamed saves): `node --test tests/unit.test.mjs`
 - **End-to-end:** needs Node 22.12 or later. In `tests/e2e`, run `npm install`, then `python3 make_fixtures.py`, then `node e2e.mjs`.
   - The test starts a local image server. It launches Chrome headless, with a throwaway profile and the extension loaded.
   - **Which Chrome:** the first one installed among Google Chrome, Chrome Beta, Chrome Dev and Chrome Canary in `/Applications`. To test a different one, set `CHROME_PATH`, for example:
@@ -101,7 +103,8 @@ tools/collect-probe.js   console script: lists every size a page offers for an A
   - **What it checks:** every acceptance test in the brief, in 32 checks. Most use the panel page opened in a normal window. Four open the real side panel from the toolbar icon.
   - **How it tests:** it uses Instagram-style signed URLs that return 403 if any parameter changes. The macOS folder dialog can't be automated, so an origin-private folder stands in for it. The drag test sends synthetic drag events.
   - **Last run:** 2026-11-04 on Chrome Beta 158.0.8127.2. All 32 passed.
-- **VSCO, offline:** `node vsco-offline.mjs` in `tests/e2e`. It serves a fake vsco.co and im.vsco.co over local HTTPS, and Chrome is pointed at it with `--host-resolver-rules`, so nothing reaches VSCO. 33 checks cover a 3-page gallery with videos and a repeated photo, cookie-protected API pages, pauses between requests, originals rather than thumbnails, ticking and reordering, the prefix suggestion, leaving VSCO mode, the page-scroll fallback (structure changed, and API failing mid-way), and unknown and empty accounts.
+- **VSCO, offline:** `node vsco-offline.mjs` in `tests/e2e`. It serves a fake vsco.co and im.vsco.co over local HTTPS, and Chrome is pointed at it with `--host-resolver-rules`, so nothing reaches VSCO. 41 checks cover a 3-page gallery with videos and a repeated photo, cookie-protected API pages, pauses between requests, originals rather than thumbnails, ticking and reordering, the prefix suggestion, leaving VSCO mode, the page-scroll fallback (structure changed, and API failing mid-way), unknown and empty accounts, and streamed saves (a slow 40 MB original with progress, a download cut off mid-way, and an original that turns out to be a web page).
+  - **Last run:** 2026-12-20 on Chrome 159.0.8154.113 (Windows). All 41 passed.
 - **VSCO, live:** `node vsco-live.mjs [largeGalleryUser]` in `tests/e2e` runs against the real vsco.co in a visible Chrome window. It collects testaccount88 and checks that the saved files are full size. It collects all pages of a large gallery (default @rafaelsotomayorfoto) and saves 2 files. In a headless test run VSCO answered HTTP 403, so this one is run by hand.
   - **Last runs:** testaccount88 passed in full (all 5 photos at full size: 4× 1366×2048, 1× 4072×6108). On 2026-12-05 a live run on a large gallery collected all 66 photos across several pages, with no errors and no HTTP 403.
   - If `npm install` fails with `EACCES`, your npm cache contains files owned by root. Use `npm install --cache "$TMPDIR/npmcache"`.

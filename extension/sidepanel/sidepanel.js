@@ -7,6 +7,7 @@ import { resolveType } from '../lib/imagetype.js';
 import * as folder from '../lib/folder.js';
 import * as vsco from '../lib/vsco.js';
 import * as vscoTab from '../lib/vsco-tab.js';
+import { peekBytes, idleAbort, bodySize, sizeProgress } from '../lib/stream.js';
 
 const MAX_PARALLEL_LOADS = 4;
 // VSCO mode: pauses so the site isn't hammered, and limits for the page-scroll fallback.
@@ -14,7 +15,11 @@ const VSCO_PAGE_DELAY_MS = 400;
 const VSCO_DOWNLOAD_DELAY_MS = 250;
 const VSCO_DOM_QUIET_ROUNDS = 3;
 const VSCO_DOM_MAX_ROUNDS = 400;
-const ORIGINAL_TIMEOUT_MS = 60_000;
+// A file fetched at save time fails if no bytes arrive for this long.
+const STALL_TIMEOUT_MS = 60_000;
+// From this size the progress line says to keep the panel open.
+const LARGE_FILE_BYTES = 8 * 1024 * 1024;
+const PROGRESS_PAINT_MS = 150;
 // Types Chrome cannot display. They are still saved, just without a preview.
 const NO_PREVIEW_TYPES = new Set(['image/heic', 'image/heif', 'image/tiff', 'image/jxl']);
 const COLLECT_SCRIPT = 'content/collect.js';
@@ -654,19 +659,27 @@ function askConflict(conflicts, existingNames, folderName) {
   });
 }
 
-/** Downloads a full-size file (VSCO originals). Throws with a readable message. */
-async function fetchOriginal(url) {
+/**
+ * Starts downloading a full-size file (VSCO originals) and checks from its
+ * first bytes that it is an image. Nothing is held in memory beyond that: the
+ * caller streams the body into the folder. Throws with a readable message.
+ * @returns {Promise<{ stream: ReadableStream<Uint8Array>, total: number }>}
+ */
+async function openOriginal(url, signal) {
   let res;
   try {
-    res = await fetch(url, { credentials: 'omit', signal: AbortSignal.timeout(ORIGINAL_TIMEOUT_MS) });
+    res = await fetch(url, { credentials: 'omit', signal });
   } catch (err) {
     throw new Error(err?.name === 'TimeoutError' ? 'Downloading the original timed out' : `Could not download the original (${err?.message || err})`);
   }
   if (!res.ok) throw new Error(`Could not download the original (HTTP ${res.status})`);
-  const blob = await res.blob();
-  const head = new Uint8Array(await blob.slice(0, 1024).arrayBuffer());
-  if (!resolveType(head, res.headers.get('content-type')).isImage) throw new Error('The original file is not an image');
-  return blob;
+  if (!res.body) throw new Error('The original file is empty');
+  const { head, stream } = await peekBytes(res.body, 1024);
+  if (!resolveType(head, res.headers.get('content-type')).isImage) {
+    stream.cancel().catch(() => {});
+    throw new Error('The original file is not an image');
+  }
+  return { stream, total: bodySize(res) };
 }
 
 function describeWriteError(err) {
@@ -675,6 +688,7 @@ function describeWriteError(err) {
     case 'NotFoundError': return 'The folder was moved or deleted';
     case 'QuotaExceededError': return 'Not enough disk space';
     case 'InvalidModificationError': return 'The file is in use or locked';
+    case 'TimeoutError': return `The download stalled (no data for ${STALL_TIMEOUT_MS / 1000} s)`;
     default: return err?.message || String(err);
   }
 }
@@ -794,19 +808,38 @@ async function onDownload() {
         skippedExisting++;
         continue;
       }
-      showProgress(i, plan.length, `Saving ${i + 1} of ${plan.length} — ${name}`);
+      const label = `Saving ${i + 1} of ${plan.length} — ${name}`;
+      showProgress(i, plan.length, label);
+      let idle = null;
       try {
-        let blob = item.blob;
-        if (!blob) {
-          // VSCO: the original is fetched only now, one at a time with a short pause.
+        let data = item.blob;
+        let total = 0;
+        if (!data) {
+          // Fetched only now, one at a time with a short pause, and streamed
+          // into the file so a large one never sits in memory whole.
           if (fetched++) await sleep(VSCO_DOWNLOAD_DELAY_MS);
-          blob = await fetchOriginal(item.remoteUrl);
+          idle = idleAbort(STALL_TIMEOUT_MS);
+          ({ stream: data, total } = await openOriginal(item.remoteUrl, idle.signal));
         }
-        await folder.writeFile(dir, name, blob);
+        let painted = 0;
+        await folder.writeFile(dir, name, data, {
+          total,
+          onProgress: (written, size) => {
+            idle?.touch();
+            const now = performance.now();
+            if (now - painted < PROGRESS_PAINT_MS) return;
+            painted = now;
+            const large = Math.max(written, size) >= LARGE_FILE_BYTES;
+            showProgress(i + (size ? Math.min(written / size, 1) : 0), plan.length,
+              `${label} (${sizeProgress(written, size)})${large ? '. Keep this panel open until it finishes.' : ''}`);
+          },
+        });
         saved++;
       } catch (err) {
         console.error('Write failed', name, err);
         failures.push({ label: `${name} (${tabLabel(item)})`, reason: describeWriteError(err) });
+      } finally {
+        idle?.done();
       }
     }
     showProgress(plan.length, plan.length,

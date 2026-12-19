@@ -395,7 +395,7 @@ gallery-dl -D "D:\Pictures\House" -f "House_07.{extension}" "https://vsco.co/<us
 2. Offer **C** as a "copy yt-dlp command" item for videos A can't resolve.
 3. Skip **B** unless C proves to be used often.
 
-## 7. Live probe results (pending)
+## 7. Live probe results
 
 **Observed** with `tools/video-probe.js` in the user's logged-in Chrome 159 on 2026-12-16. - **Run 1, Instagram:** three videos, one in the home feed and two on post pages.
 - **Run 2, Facebook:** three videos.

@@ -1,6 +1,8 @@
 // The target folder: chosen with the File System Access API, remembered
 // between sessions by storing the directory handle in IndexedDB.
 
+import { bodySize } from './stream.js';
+
 const DB_NAME = 'tab-image-downloader';
 const STORE = 'handles';
 const KEY = 'lastFolder';
@@ -92,15 +94,56 @@ export async function listFileNames(handle) {
   return names;
 }
 
-/** Writes a blob to `name` in the folder, replacing any existing file. */
-export async function writeFile(dirHandle, name, blob) {
-  const fileHandle = await dirHandle.getFileHandle(name, { create: true });
-  const writable = await fileHandle.createWritable();
+/**
+ * Writes `data` to `name` in the folder, replacing any existing file.
+ *
+ * A Blob is written in one go. A Response or ReadableStream is piped into the
+ * file chunk by chunk, so a large video never has to fit in memory.
+ * Chrome only replaces the file when the write finishes; if it fails, an old
+ * file keeps its content and a file this call created is removed.
+ *
+ * @param {FileSystemDirectoryHandle} dirHandle
+ * @param {string} name
+ * @param {Blob|Response|ReadableStream<Uint8Array>} data
+ * @param {{ onProgress?: (written: number, total: number) => void, total?: number }} [options]
+ *   onProgress is called after each streamed chunk; total is 0 when unknown.
+ */
+export async function writeFile(dirHandle, name, data, { onProgress, total } = {}) {
+  let existed = true;
   try {
-    await writable.write(blob);
-    await writable.close();
+    await dirHandle.getFileHandle(name);
   } catch (err) {
-    try { await writable.abort(); } catch { /* already closed */ }
+    if (err?.name === 'NotFoundError') existed = false;
+  }
+  const fileHandle = await dirHandle.getFileHandle(name, { create: true });
+  let writable;
+  try {
+    writable = await fileHandle.createWritable();
+    if (data instanceof Blob) {
+      await writable.write(data);
+      await writable.close();
+    } else {
+      const isResponse = data instanceof Response;
+      const source = isResponse ? (data.body ?? new Blob([]).stream()) : data;
+      await source.pipeThrough(counter(total ?? (isResponse ? bodySize(data) : 0), onProgress)).pipeTo(writable);
+    }
+  } catch (err) {
+    try { await writable?.abort(); } catch { /* pipeTo already aborted it */ }
+    if (!existed) {
+      try { await dirHandle.removeEntry(name); } catch { /* best effort */ }
+    }
     throw err;
   }
+}
+
+/** Passes chunks through unchanged and reports the running byte count. */
+function counter(total, onProgress) {
+  let written = 0;
+  return new TransformStream({
+    transform(chunk, c) {
+      c.enqueue(chunk);
+      written += chunk.byteLength;
+      onProgress?.(written, total);
+    },
+  });
 }

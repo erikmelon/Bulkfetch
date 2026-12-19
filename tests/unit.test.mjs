@@ -217,3 +217,161 @@ test('collect: the largest measured candidate wins; the shown one if none could 
   assert.equal(pick([{ url: 'a', width: 0, height: 0 }, { url: 'b', width: 0, height: 0, shown: true }]), 'b');
   assert.equal(pick([]), undefined);
 });
+
+// ------------------------------------------------------------ streamed saves
+import { writeFile } from '../extension/lib/folder.js';
+import { peekBytes, idleAbort } from '../extension/lib/stream.js';
+
+const bytesOf = (n, seed = 0) => Uint8Array.from({ length: n }, (_, i) => (i + seed) % 251);
+const concat = (parts) => {
+  const out = new Uint8Array(parts.reduce((s, p) => s + p.length, 0));
+  let at = 0;
+  for (const p of parts) { out.set(p, at); at += p.length; }
+  return out;
+};
+/** A stream of `data` in `size`-byte chunks; errors instead of chunk number `failAt` if given. */
+function chunked(data, size, { failAt = -1 } = {}) {
+  let i = 0;
+  let pos = 0;
+  const state = { cancelled: false };
+  const stream = new ReadableStream({
+    pull(c) {
+      if (i++ === failAt) return c.error(new TypeError('network error'));
+      if (pos >= data.length) return c.close();
+      c.enqueue(data.slice(pos, pos += size));
+    },
+    cancel() { state.cancelled = true; },
+  }, { highWaterMark: 0 });
+  return Object.assign(stream, { state });
+}
+
+/**
+ * A stand-in for FileSystemDirectoryHandle. Like Chrome, a file's new content
+ * only replaces the old one when the writable is closed; abort keeps the old.
+ */
+function fakeDir(initial = {}, { failAfterBytes = Infinity } = {}) {
+  const files = new Map(Object.entries(initial));
+  return {
+    files,
+    async getFileHandle(name, { create = false } = {}) {
+      if (!files.has(name)) {
+        if (!create) throw new DOMException('not found', 'NotFoundError');
+        files.set(name, new Uint8Array());
+      }
+      return {
+        async createWritable() {
+          const parts = [];
+          let written = 0;
+          const w = new WritableStream({
+            async write(chunk) {
+              const b = chunk instanceof Blob ? new Uint8Array(await chunk.arrayBuffer()) : new Uint8Array(chunk);
+              written += b.length;
+              if (written > failAfterBytes) throw new DOMException('disk full', 'QuotaExceededError');
+              parts.push(b);
+            },
+            close() { files.set(name, concat(parts)); },
+          });
+          // FileSystemWritableFileStream also has write() on the stream itself.
+          w.write = async (data) => {
+            const writer = w.getWriter();
+            try { await writer.write(data); } finally { writer.releaseLock(); }
+          };
+          return w;
+        },
+      };
+    },
+    async removeEntry(name) { files.delete(name); },
+  };
+}
+
+test('writeFile: a Blob is written as before', async () => {
+  const dir = fakeDir();
+  await writeFile(dir, 'a.jpg', new Blob([bytesOf(10)]));
+  assert.deepEqual(dir.files.get('a.jpg'), bytesOf(10));
+});
+
+test('writeFile: a Response is streamed in chunks, with progress against Content-Length', async () => {
+  const data = bytesOf(10_000);
+  const dir = fakeDir();
+  const seen = [];
+  const res = new Response(chunked(data, 1024), { headers: { 'content-length': '10000' } });
+  await writeFile(dir, 'v.mp4', res, { onProgress: (done, total) => seen.push([done, total]) });
+  assert.deepEqual(dir.files.get('v.mp4'), data);
+  assert.equal(seen.length, 10);
+  assert.deepEqual(seen[0], [1024, 10000]);
+  assert.deepEqual(seen.at(-1), [10000, 10000]);
+});
+
+test('writeFile: total is unknown (0) for compressed or unsized bodies; a ReadableStream takes an explicit total', async () => {
+  const dir = fakeDir();
+  let last;
+  await writeFile(dir, 'a.bin', new Response(chunked(bytesOf(50), 20), { headers: { 'content-length': '30', 'content-encoding': 'gzip' } }),
+    { onProgress: (...a) => { last = a; } });
+  assert.deepEqual(last, [50, 0]);
+  await writeFile(dir, 'b.bin', new Response(chunked(bytesOf(50), 20)), { onProgress: (...a) => { last = a; } });
+  assert.deepEqual(last, [50, 0]);
+  await writeFile(dir, 'c.bin', chunked(bytesOf(50), 20), { total: 50, onProgress: (...a) => { last = a; } });
+  assert.deepEqual(last, [50, 50]);
+  assert.deepEqual(dir.files.get('c.bin'), bytesOf(50));
+});
+
+test('writeFile: a download that breaks off leaves no new file and keeps an old one', async () => {
+  const dir = fakeDir({ 'old.mp4': bytesOf(5, 9) });
+  await assert.rejects(writeFile(dir, 'new.mp4', chunked(bytesOf(5000), 1000, { failAt: 3 })), /network error/);
+  assert.equal(dir.files.has('new.mp4'), false);
+  await assert.rejects(writeFile(dir, 'old.mp4', chunked(bytesOf(5000), 1000, { failAt: 3 })), /network error/);
+  assert.deepEqual(dir.files.get('old.mp4'), bytesOf(5, 9));
+});
+
+test('writeFile: a failing disk stops the download and reports the disk error', async () => {
+  const dir = fakeDir({}, { failAfterBytes: 2500 });
+  const src = chunked(bytesOf(10_000), 1000);
+  await assert.rejects(writeFile(dir, 'v.mp4', src), (err) => err.name === 'QuotaExceededError');
+  assert.equal(src.state.cancelled, true);
+  assert.equal(dir.files.has('v.mp4'), false);
+  // The Blob path cleans up the same way.
+  await assert.rejects(writeFile(dir, 'b.jpg', new Blob([bytesOf(3000)])), (err) => err.name === 'QuotaExceededError');
+  assert.equal(dir.files.has('b.jpg'), false);
+});
+
+test('peekBytes: reads the first bytes across chunks and gives back the whole stream', async () => {
+  const data = bytesOf(5000);
+  const { head, stream } = await peekBytes(chunked(data, 300), 1024);
+  assert.ok(head.length >= 1024);
+  assert.deepEqual(head, data.slice(0, head.length));
+  assert.deepEqual(new Uint8Array(await new Response(stream).arrayBuffer()), data);
+
+  const short = await peekBytes(chunked(bytesOf(10), 4), 1024);
+  assert.deepEqual(short.head, bytesOf(10));
+  assert.deepEqual(new Uint8Array(await new Response(short.stream).arrayBuffer()), bytesOf(10));
+});
+
+test('peekBytes: cancelling the returned stream cancels the source', async () => {
+  const src = chunked(bytesOf(5000), 300);
+  const { stream } = await peekBytes(src, 100);
+  await stream.cancel();
+  assert.equal(src.state.cancelled, true);
+});
+
+test('idleAbort: aborts only after a quiet spell; touch() resets it, done() stops it', async () => {
+  const quiet = idleAbort(30);
+  await sleepMs(60);
+  assert.equal(quiet.signal.aborted, true);
+  assert.equal(quiet.signal.reason.name, 'TimeoutError');
+
+  const busy = idleAbort(40);
+  for (let i = 0; i < 4; i++) { await sleepMs(20); busy.touch(); }
+  assert.equal(busy.signal.aborted, false);
+  busy.done();
+  await sleepMs(60);
+  assert.equal(busy.signal.aborted, false);
+});
+
+function sleepMs(ms) { return new Promise((r) => setTimeout(r, ms)); }
+
+test('sizeProgress: MB with one decimal, "of" only when the total is known', async () => {
+  const { sizeProgress } = await import('../extension/lib/stream.js');
+  assert.equal(sizeProgress(12_900_000, 48_000_000), '12.3 of 45.8 MB');
+  assert.equal(sizeProgress(5 * 1024 * 1024, 0), '5.0 MB');
+  assert.equal(sizeProgress(0, 1024 * 1024), '0.0 of 1.0 MB');
+});
