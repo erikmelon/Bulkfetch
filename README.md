@@ -1,6 +1,6 @@
 # Tab Image Downloader
 
-A Chrome extension (Manifest V3) that saves the image from each selected tab into a folder you choose, named in sequence: `House_01.jpg`, `House_02.jpg`, … Or, without opening any tabs, Alt+click the images you want on a page (collect mode).
+A Chrome extension (Manifest V3) that saves the image (or video file) from each selected tab into a folder you choose, named in sequence: `House_01.jpg`, `House_02.mp4`, … Or, without opening any tabs, Alt+click the images you want on a page (collect mode).
 
 ## Install
 
@@ -49,7 +49,8 @@ If only one tab is selected, the panel offers **Use all tabs in this window**.
 
 Tiles:
 
-- **Greyed out:** the tab isn't an image (for example a normal web page). It is skipped.
+- **Video:** the tab shows a video file (MP4, MOV, WebM, MKV and other containers). The tile shows a frame from it, with its size, length and file size. It is numbered with the images and keeps its own extension (`House_02.mp4` between `House_01.jpg` and `House_03.jpg`). The video is only downloaded when you press **Download**, straight into the folder.
+- **Greyed out:** the tab isn't an image or a video (for example a normal web page). It is skipped.
 - **Red:** the image couldn't be loaded (for example an expired link). It is skipped, the reason is shown, and it is listed in the summary. **Retry** tries again.
 
 If file names already exist in the folder, you're asked to **overwrite** them, **skip** those images, or **continue numbering** after the highest existing number (`House_11.jpg` …).
@@ -58,7 +59,7 @@ When it finishes, a summary shows how many images were saved, how many failed, a
 
 ## How it works
 
-- **Image detection.** A tab counts as an image based on its real content, never its URL ending. The extension reads the file's first bytes and uses the `Content-Type` header only as a fallback. The extension comes from the actual type, so a WebP served as `image/jpeg` is still saved as `.webp`. Formats are never converted. The bytes are written exactly as downloaded.
+- **Image and video detection.** A tab counts as an image or a video based on its real content, never its URL ending. The extension reads the file's first bytes and uses the `Content-Type` header only as a fallback. The extension comes from the actual type, so a WebP served as `image/jpeg` is still saved as `.webp`, and a video gets its real container's extension. For a video, only the first bytes are read when the tab is shown; the download is then cancelled. If a video file needs the site's cookies, the extension sends them. Formats are never converted. The bytes are written exactly as downloaded.
 - **URLs are used exactly as they are.** Signed links (Instagram's `oh`/`oe` parameters) are never changed.
 - **Fetching.** The extension first fetches the image directly. If that fails, it runs a small script inside the tab and fetches the image there, where the page's cookies and Chrome's cache apply. This also recovers an image that a tab still shows after its link has expired, when Chrome has it cached.
 - **Expired Instagram links** are recognised from the `oe` parameter, and the error tile shows when the link expired.
@@ -90,7 +91,7 @@ tools/collect-probe.js   console script: lists every size a page offers for an A
 
 ## Tests
 
-- **Unit tests** (naming, conflict handling, type detection, VSCO parsing, collect-mode helpers, streamed saves): `node --test tests/unit.test.mjs`
+- **Unit tests** (naming, conflict handling, image and video type detection, VSCO parsing, collect-mode helpers, streamed saves): `node --test tests/unit.test.mjs`
 - **End-to-end:** needs Node 22.12 or later. In `tests/e2e`, run `npm install`, then `python3 make_fixtures.py`, then `node e2e.mjs`.
   - The test starts a local image server. It launches Chrome headless, with a throwaway profile and the extension loaded.
   - **Which Chrome:** the first one installed among Google Chrome, Chrome Beta, Chrome Dev and Chrome Canary in `/Applications`. To test a different one, set `CHROME_PATH`, for example:
@@ -111,6 +112,8 @@ tools/collect-probe.js   console script: lists every size a page offers for an A
 
 - **Collect mode, offline:** `node collect-offline.mjs` in `tests/e2e` (needs only `npm install`; Chrome draws its own test images). Pages on localhost with images on 127.0.0.1, so the images are cross-site. 26 checks: a photo under an invisible layer with several `srcset` sizes, a CSS background, a photo inside a link, removing with a second Alt+click, a double Alt+click that must not "like", badges and their numbers, normal clicks still reaching the page, switching tabs, saving the full-size bytes, clearing, and the collector leaving the page when the panel closes.
   - **Last run:** 2026-12-16 on Chrome 159.0.8154.59 (Windows). All 26 passed.
+- **Video tabs, offline:** `node video-tabs-offline.mjs` in `tests/e2e` (needs only `npm install`). Chrome records its own MP4 and WebM clips, and a local server serves them with Range support. 19 checks: video tiles with a frame, size, length and container next to an image and a normal page, that loading a video tab cancels the download after the first bytes, names in one sequence, counts and button text for images, videos and a mix, byte-for-byte saves (also a 20 MB file with progress, and a video that needs cookies), and a link that stops giving a video. Its Chrome profile lives in the system temp folder.
+  - **Last run:** 2026-12-20 on Chrome 159.0.8154.113 (Windows). All 19 passed.
 - On Windows, the end-to-end tests need `CHROME_PATH` (except `collect-offline.mjs`, which finds Chrome in its usual place).
 
 **Not covered by the automated tests:** collect mode on real sites, the real folder dialog, the permission prompt after a restart, real Instagram links, dragging with a real mouse, and the real vsco.co (run `vsco-live.mjs`). Check these by hand once.
@@ -125,6 +128,7 @@ tools/collect-probe.js   console script: lists every size a page offers for an A
 - **No preview for some formats.** Chrome can't display HEIC or TIFF images. They are still saved, but without a preview or pixel size.
 - **Memory.** Loaded images are kept in memory while the panel is open, so they aren't downloaded twice. Selecting hundreds of very large images at once uses a lot of memory.
 - **Number width.** If there are more images than the digits setting allows (for example 12 images with 1 digit), the larger numbers get extra digits and a warning is shown. Finder may then sort them out of order.
+- **Videos in tabs** are saved only when the tab shows the video file itself. A video played inside a web page (a post, a reel, a player) isn't a video tab: that tab counts as a normal page. Streamed videos (HLS, DASH) aren't saved. Chrome can't show some formats (for example some MOV or MKV files): those are still saved, but without a frame.
 - **Collect mode** saves the largest size a page *offers*. If a site only ever shows a smaller copy, that is what you get. Videos and images drawn in a `<canvas>` can't be collected. Pages extensions may not run on (`chrome://`, the Chrome Web Store) don't collect.
 - **VSCO videos** are not downloaded yet, only counted. **Private VSCO content** is not supported: VSCO mode reads what the gallery shows to anyone.
 - **VSCO rate limits.** Very large galleries take a while (14 photos per page, 400 ms apart). If VSCO starts refusing requests, the rest is collected by scrolling the page.

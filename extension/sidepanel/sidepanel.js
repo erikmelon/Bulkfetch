@@ -1,6 +1,6 @@
 import {
   DEFAULT_SETTINGS, SEPARATORS, normalizeSettings, sanitizePrefix,
-  planNames, findConflicts, resolvePlan, highestNumber, fileNameFor,
+  planNames, findConflicts, resolvePlan, highestNumber, fileNameFor, formatDuration, formatSize, itemNoun,
 } from '../lib/naming.js';
 import { loadTabImage, loadImageUrl } from '../lib/loader.js';
 import { resolveType } from '../lib/imagetype.js';
@@ -74,7 +74,12 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
  * @property {string} key 'tab:<id>' for a tab, 'vsco:<mediaId>' for a VSCO photo, 'pick:<url>' for a collected image
  * @property {number} [tabId] the tab (tabs mode only)
  * @property {string} [previewUrl] thumbnail shown when there is no blob yet (VSCO)
- * @property {string} [remoteUrl] original file, fetched only when saving (VSCO)
+ * @property {string} [remoteUrl] file fetched only when saving (VSCO originals, videos)
+ * @property {'image'|'video'} [kind]
+ * @property {RequestCredentials} [credentials] for fetching a video when saving
+ * @property {number} [size] bytes, when known (videos)
+ * @property {number} [duration] seconds (videos)
+ * @property {boolean} [noPreview] the video can be saved but Chrome can't show it
  * @property {() => Promise<any>} [load] loads the image again (collected images)
  * @property {string} url
  * @property {string} title
@@ -153,7 +158,11 @@ function pumpQueue() {
 
 function clearImage(entry) {
   if (entry.objectUrl) URL.revokeObjectURL(entry.objectUrl);
-  Object.assign(entry, { blob: null, mime: '', ext: '', width: 0, height: 0, objectUrl: '', reason: '' });
+  if (entry.kind === 'video') entry.remoteUrl = '';
+  Object.assign(entry, {
+    blob: null, mime: '', ext: '', width: 0, height: 0, objectUrl: '', reason: '',
+    kind: 'image', credentials: 'omit', size: 0, duration: 0, noPreview: false,
+  });
 }
 
 function startLoad(entry, load) {
@@ -183,6 +192,15 @@ async function applyResult(entry, result) {
     entry.status = result.status;
     entry.mime = result.mime || '';
     entry.reason = result.reason;
+    return;
+  }
+  if (result.kind === 'video') {
+    // Nothing is downloaded yet. The tile's <video> shows the first frame and
+    // reads the size and duration (see createEntry); saving streams the file.
+    Object.assign(entry, {
+      status: 'ready', kind: 'video', mime: result.mime, ext: result.ext, size: result.size,
+      remoteUrl: result.remoteUrl, credentials: result.credentials,
+    });
     return;
   }
   const objectUrl = URL.createObjectURL(result.blob);
@@ -303,6 +321,17 @@ function createEntry(key, tabId) {
   el.dataset.key = key;
   /** @type {Entry} */
   const entry = { key, tabId, url: '', title: '', status: 'loading', included: true, el };
+  const video = el.querySelector('video');
+  video.addEventListener('loadedmetadata', () => {
+    if (entry.kind !== 'video') return;
+    Object.assign(entry, { width: video.videoWidth, height: video.videoHeight, duration: video.duration, noPreview: false });
+    updateTile(entry);
+  });
+  video.addEventListener('error', () => {
+    if (entry.kind !== 'video' || !video.getAttribute('src')) return;
+    entry.noPreview = true;
+    updateTile(entry);
+  });
   el.querySelector('input[type=checkbox]').addEventListener('change', (e) => {
     entry.included = e.target.checked;
     updateTile(entry);
@@ -344,6 +373,14 @@ function updateTile(entry) {
   el.classList.toggle('excluded', !entry.included && entry.status === 'ready');
   el.draggable = !state.busy;
 
+  el.classList.toggle('video', entry.kind === 'video' && entry.status === 'ready');
+  const video = el.querySelector('video');
+  const videoSrc = entry.kind === 'video' && entry.status === 'ready' && !entry.noPreview ? `${entry.remoteUrl}#t=0.1` : '';
+  if (video.getAttribute('src') !== (videoSrc || null)) {
+    if (videoSrc) video.src = videoSrc;
+    else { video.removeAttribute('src'); video.load(); }
+  }
+
   const img = el.querySelector('img');
   const src = entry.objectUrl || entry.previewUrl;
   if (src) {
@@ -358,7 +395,14 @@ function updateTile(entry) {
   checkbox.disabled = state.busy;
 
   const info = el.querySelector('.info');
-  if (entry.status === 'ready') {
+  if (entry.status === 'ready' && entry.kind === 'video') {
+    const type = entry.ext.toUpperCase();
+    const parts = entry.width ? [`${entry.width} × ${entry.height}`] : [];
+    if (formatDuration(entry.duration)) parts.push(formatDuration(entry.duration));
+    if (entry.size) parts.push(formatSize(entry.size));
+    parts.push(entry.noPreview ? `${type} video · no preview` : type);
+    info.textContent = parts.join(' · ');
+  } else if (entry.status === 'ready') {
     const type = entry.ext.toUpperCase();
     info.textContent = entry.width ? `${entry.width} × ${entry.height} · ${type}` : `${type} · no preview`;
   } else if (entry.status === 'loading') {
@@ -412,7 +456,12 @@ function updateDerived() {
   } else if (shown.length) {
     parts.push(`${shown.length} tab${shown.length === 1 ? '' : 's'}`);
   }
-  if (state.mode === 'tabs' && count('ready')) parts.push(`${count('ready')} image${count('ready') === 1 ? '' : 's'}`);
+  if (state.mode === 'tabs') {
+    const videos = shown.filter((e) => e.status === 'ready' && e.kind === 'video').length;
+    const images = count('ready') - videos;
+    if (images) parts.push(`${images} image${images === 1 ? '' : 's'}`);
+    if (videos) parts.push(`${videos} video${videos === 1 ? '' : 's'}`);
+  }
   if (count('loading')) parts.push(`${count('loading')} loading`);
   if (count('not-image')) parts.push(`${count('not-image')} not an image`);
   if (count('error')) parts.push(`${count('error')} can’t load`);
@@ -449,7 +498,8 @@ function updateDerived() {
   const pendingIncluded = shown.filter((e) => e.included && e.status === 'loading').length;
   const total = items.length + pendingIncluded;
   els.download.disabled = state.busy || total === 0 || !!state.vsco?.collecting;
-  els.download.textContent = total ? `Download ${total} image${total === 1 ? '' : 's'}` : 'Download';
+  const noun = itemNoun(items);
+  els.download.textContent = total ? `Download ${total} ${noun}${total === 1 ? '' : 's'}` : 'Download';
 
   sendLabels(nameOf);
 }
@@ -660,24 +710,27 @@ function askConflict(conflicts, existingNames, folderName) {
 }
 
 /**
- * Starts downloading a full-size file (VSCO originals) and checks from its
- * first bytes that it is an image. Nothing is held in memory beyond that: the
- * caller streams the body into the folder. Throws with a readable message.
+ * Starts downloading a file that is fetched only when saving (VSCO originals,
+ * videos) and checks from its first bytes that it is still the expected kind.
+ * Nothing is held in memory beyond that: the caller streams the body into the
+ * folder. Throws with a readable message.
+ * @param {{ kind: 'image'|'video', credentials?: RequestCredentials, signal: AbortSignal }} options
  * @returns {Promise<{ stream: ReadableStream<Uint8Array>, total: number }>}
  */
-async function openOriginal(url, signal) {
+async function openRemote(url, { kind, credentials = 'omit', signal }) {
+  const what = kind === 'video' ? 'the video' : 'the original';
   let res;
   try {
-    res = await fetch(url, { credentials: 'omit', signal });
+    res = await fetch(url, { credentials, signal });
   } catch (err) {
-    throw new Error(err?.name === 'TimeoutError' ? 'Downloading the original timed out' : `Could not download the original (${err?.message || err})`);
+    throw new Error(err?.name === 'TimeoutError' ? `Downloading ${what} timed out` : `Could not download ${what} (${err?.message || err})`);
   }
-  if (!res.ok) throw new Error(`Could not download the original (HTTP ${res.status})`);
-  if (!res.body) throw new Error('The original file is empty');
+  if (!res.ok) throw new Error(`Could not download ${what} (HTTP ${res.status})`);
+  if (!res.body) throw new Error(`The file for ${what} is empty`);
   const { head, stream } = await peekBytes(res.body, 1024);
-  if (!resolveType(head, res.headers.get('content-type')).isImage) {
+  if (resolveType(head, res.headers.get('content-type')).kind !== kind) {
     stream.cancel().catch(() => {});
-    throw new Error('The original file is not an image');
+    throw new Error(kind === 'video' ? 'The link no longer gives a video' : 'The original file is not an image');
   }
   return { stream, total: bodySize(res) };
 }
@@ -698,13 +751,13 @@ function tabLabel(entry) {
   return t.length > 90 ? `${t.slice(0, 87)}…` : t;
 }
 
-function showSummary({ saved, attempted, failures, skippedExisting, notImages, videos = 0, folderName, cancelledMessage }) {
+function showSummary({ saved, attempted, failures, skippedExisting, notImages, videos = 0, noun = 'image', folderName, cancelledMessage }) {
   if (cancelledMessage) {
     els.summaryTitle.textContent = 'Nothing saved';
     els.summaryText.textContent = cancelledMessage;
   } else {
     els.summaryTitle.textContent = failures.length === 0 && saved > 0
-      ? `Saved ${saved} image${saved === 1 ? '' : 's'}`
+      ? `Saved ${saved} ${noun}${saved === 1 ? '' : 's'}`
       : `Saved ${saved} · Failed ${failures.length}`;
     const lines = [`${saved} of ${attempted} saved into “${folderName}”.`];
     if (failures.length) lines.push(`${failures.length} failed.`);
@@ -762,13 +815,16 @@ async function onDownload() {
     // Snapshot, so closing a tab mid-download cannot pull the bytes away.
     const items = shown
       .filter((e) => e.included && e.status === 'ready')
-      .map((e) => ({ blob: e.blob, remoteUrl: e.remoteUrl, ext: e.ext, title: e.title, url: e.url }));
+      .map((e) => ({
+        blob: e.blob, remoteUrl: e.remoteUrl, kind: e.kind === 'video' ? 'video' : 'image', credentials: e.credentials,
+        ext: e.ext, title: e.title, url: e.url,
+      }));
     const failures = shown
       .filter((e) => e.included && e.status === 'error')
       .map((e) => ({ label: tabLabel(e), reason: e.reason || 'Could not load the image' }));
     const notImages = shown.filter((e) => e.status === 'not-image').length;
     const videos = state.mode === 'vsco' ? state.vsco.videos : 0;
-    const summaryBase = { saved: 0, attempted: items.length + failures.length, failures, skippedExisting: 0, notImages, videos, folderName: dir.name };
+    const summaryBase = { saved: 0, attempted: items.length + failures.length, failures, skippedExisting: 0, notImages, videos, noun: itemNoun(items), folderName: dir.name };
 
     if (!items.length) {
       els.progress.hidden = true;
@@ -819,7 +875,7 @@ async function onDownload() {
           // into the file so a large one never sits in memory whole.
           if (fetched++) await sleep(VSCO_DOWNLOAD_DELAY_MS);
           idle = idleAbort(STALL_TIMEOUT_MS);
-          ({ stream: data, total } = await openOriginal(item.remoteUrl, idle.signal));
+          ({ stream: data, total } = await openRemote(item.remoteUrl, { kind: item.kind, credentials: item.credentials, signal: idle.signal }));
         }
         let painted = 0;
         await folder.writeFile(dir, name, data, {

@@ -57,7 +57,7 @@ test('image types come from bytes, not from the URL or a wrong header', () => {
   // A WebP served as image/jpeg is saved as .webp.
   const t = resolveType(str('RIFF\0\0\0\0WEBPVP8 '), 'image/jpeg');
   assert.equal(extensionFor(t.mime), 'webp');
-  assert.deepEqual(resolveType(str('<html>'), 'text/html; charset=utf-8'), { mime: 'text/html', isImage: false, sniffed: false });
+  assert.deepEqual(resolveType(str('<html>'), 'text/html; charset=utf-8'), { mime: 'text/html', kind: null, isImage: false, sniffed: false });
   assert.equal(extensionFor('image/jpeg'), 'jpg');
   assert.equal(extensionFor('image/svg+xml'), 'svg');
   assert.equal(extensionFor('image/x-portable-pixmap'), 'porta');
@@ -374,4 +374,108 @@ test('sizeProgress: MB with one decimal, "of" only when the total is known', asy
   assert.equal(sizeProgress(12_900_000, 48_000_000), '12.3 of 45.8 MB');
   assert.equal(sizeProgress(5 * 1024 * 1024, 0), '5.0 MB');
   assert.equal(sizeProgress(0, 1024 * 1024), '0.0 of 1.0 MB');
+});
+
+// ------------------------------------------------------------ videos in tabs
+import { sniffVideoType } from '../extension/lib/imagetype.js';
+import { loadTabImage } from '../extension/lib/loader.js';
+import { formatDuration, formatSize, itemNoun } from '../extension/lib/naming.js';
+import http from 'node:http';
+
+const enc = (s) => new TextEncoder().encode(s);
+const box = (size, ...parts) => new Uint8Array([0, 0, 0, size, ...parts.flatMap((p) => [...(typeof p === 'string' ? enc(p) : p)])]);
+const ebml = (doctype) => new Uint8Array([0x1a, 0x45, 0xdf, 0xa3, 0x9f, 0x42, 0x86, 0x81, 0x01, 0x42, 0x82, 0x84, ...enc(doctype), 0x42, 0x87]);
+
+test('video containers are recognised from their first bytes', () => {
+  assert.equal(sniffVideoType(box(0x20, 'ftypisom', [0, 0, 2, 0], 'isomiso2avc1mp41')), 'video/mp4');
+  assert.equal(sniffVideoType(box(0x18, 'ftypmp42', [0, 0, 0, 0], 'mp42isom')), 'video/mp4');
+  assert.equal(sniffVideoType(box(0x18, 'ftypdash', [0, 0, 0, 0], 'iso6mp41')), 'video/mp4');
+  assert.equal(sniffVideoType(box(0x14, 'ftypqt  ', [0, 0, 2, 0], 'qt  ')), 'video/quicktime');
+  assert.equal(sniffVideoType(box(0x14, 'ftyp3gp4', [0, 0, 0, 0], '3gp4')), 'video/3gpp');
+  assert.equal(sniffVideoType(ebml('webm')), 'video/webm');
+  assert.equal(sniffVideoType(ebml('matroska')), 'video/x-matroska');
+  assert.equal(sniffVideoType(enc('RIFF\0\0\0\0AVI LIST')), 'video/x-msvideo');
+  // Not videos: audio-only MP4, HEIC/AVIF images, a web page.
+  assert.equal(sniffVideoType(box(0x14, 'ftypM4A ', [0, 0, 0, 0], 'M4A ')), null);
+  assert.equal(sniffVideoType(box(0x18, 'ftypheic', [0, 0, 0, 0], 'mif1heic')), null);
+  assert.equal(sniffVideoType(box(0x1c, 'ftypavif', [0, 0, 0, 0], 'avifmif1miaf')), null);
+  assert.equal(sniffVideoType(enc('<!doctype html>')), null);
+});
+
+test('resolveType tells images and videos apart; the bytes win over the header', () => {
+  const mp4 = box(0x18, 'ftypisom', [0, 0, 2, 0], 'isommp41');
+  assert.deepEqual(resolveType(mp4, 'image/jpeg'), { mime: 'video/mp4', kind: 'video', isImage: false, sniffed: true });
+  assert.deepEqual(resolveType(enc('????'), 'video/webm'), { mime: 'video/webm', kind: 'video', isImage: false, sniffed: false });
+  assert.equal(resolveType(new Uint8Array([0xff, 0xd8, 0xff, 0xe0]), 'video/mp4').kind, 'image');
+  assert.equal(resolveType(enc('<html>'), 'text/html').kind, null);
+  assert.equal(resolveType(box(0x14, 'ftypM4A ', [0, 0, 0, 0], 'M4A '), 'audio/mp4').kind, null);
+});
+
+test('video extensions come from the container', () => {
+  assert.equal(extensionFor('video/mp4'), 'mp4');
+  assert.equal(extensionFor('video/quicktime'), 'mov');
+  assert.equal(extensionFor('video/webm'), 'webm');
+  assert.equal(extensionFor('video/x-matroska'), 'mkv');
+  assert.equal(extensionFor('video/3gpp'), '3gp');
+  assert.equal(extensionFor('video/x-msvideo'), 'avi');
+  assert.equal(extensionFor('video/x-flv'), 'flv');
+});
+
+test('formatSize: KB below 1 MB, then MB and GB', () => {
+  assert.equal(formatSize(11_913), '12 KB');
+  assert.equal(formatSize(500), '1 KB');
+  assert.equal(formatSize(20 * 1024 * 1024 + 1000), '20.0 MB');
+  assert.equal(formatSize(3.5 * 1024 ** 3), '3.50 GB');
+  assert.equal(formatSize(0), '');
+});
+
+test('formatDuration and itemNoun', () => {
+  assert.equal(formatDuration(42.4), '0:42');
+  assert.equal(formatDuration(65), '1:05');
+  assert.equal(formatDuration(3723), '1:02:03');
+  assert.equal(formatDuration(NaN), '');
+  assert.equal(formatDuration(Infinity), '');
+  assert.equal(itemNoun([{ kind: 'image' }, {}]), 'image');
+  assert.equal(itemNoun([{ kind: 'video' }]), 'video');
+  assert.equal(itemNoun([{ kind: 'video' }, { kind: 'image' }]), 'file');
+  assert.equal(itemNoun([]), 'image');
+});
+
+test('a tab showing a video becomes a video item without downloading the whole file', async () => {
+  const SIZE = 8 * 1024 * 1024;
+  const head = box(0x18, 'ftypisom', [0, 0, 2, 0], 'isommp41');
+  let sent = 0;
+  let closedEarly = false;
+  const server = http.createServer((req, res) => {
+    res.writeHead(200, { 'content-type': 'video/mp4', 'content-length': SIZE });
+    res.on('close', () => { closedEarly = sent < SIZE; });
+    res.write(head);
+    sent = head.length;
+    const chunk = Buffer.alloc(64 * 1024);
+    const pump = () => {
+      while (sent < SIZE && !res.destroyed) {
+        sent += chunk.length;
+        if (!res.write(chunk)) return res.once('drain', pump);
+      }
+      if (!res.destroyed) res.end();
+    };
+    setTimeout(pump, 50);
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const url = `http://127.0.0.1:${server.address().port}/clip.mp4?sig=abc`;
+  try {
+    const result = await loadTabImage({ id: 1, url });
+    assert.equal(result.status, 'ready');
+    assert.equal(result.kind, 'video');
+    assert.equal(result.mime, 'video/mp4');
+    assert.equal(result.ext, 'mp4');
+    assert.equal(result.size, SIZE);
+    assert.equal(result.remoteUrl, url);
+    assert.equal(result.blob, undefined);
+    await sleepMs(200);
+    assert.equal(closedEarly, true);
+  } finally {
+    server.closeAllConnections();
+    server.close();
+  }
 });

@@ -1,18 +1,24 @@
-// Loads the image behind a tab. The tab's URL is used exactly as it is:
+// Loads the image (or video) behind a tab. The tab's URL is used exactly as it is:
 // signed CDN links (Instagram's oh/oe parameters) break if anything changes.
 //
 // 1. Plain fetch from the extension (host permission, no cookies).
 // 2. If that does not give image bytes, run a small script inside the tab:
 //    it reports the tab's own content type and, for an image, fetches the
 //    bytes there, where the page's cookies and HTTP cache apply.
+//
+// A video is not downloaded here: its first bytes identify it, the download
+// is cancelled, and the panel streams the file into the folder when saving.
 
-import { extensionFor, isImageMime, normalizeMime, resolveType } from './imagetype.js';
+import { extensionFor, isImageMime, isVideoMime, normalizeMime, resolveType } from './imagetype.js';
+import { peekBytes, bodySize } from './stream.js';
 
 const FETCH_TIMEOUT_MS = 30_000;
 const PROBE_TIMEOUT_MS = FETCH_TIMEOUT_MS; // the in-tab fetch may be just as slow
 
 /**
- * @typedef {{status: 'ready', blob: Blob, mime: string, ext: string, source: 'direct'|'tab'}
+ * @typedef {{status: 'ready', kind: 'image', blob: Blob, mime: string, ext: string, source: 'direct'|'tab'}
+ *         | {status: 'ready', kind: 'video', mime: string, ext: string, size: number, remoteUrl: string,
+ *            credentials: RequestCredentials, source: 'direct'}
  *         | {status: 'not-image', mime: string, reason: string}
  *         | {status: 'error', reason: string}} LoadResult
  */
@@ -32,6 +38,12 @@ export async function loadTabImage(tab) {
 
   const probe = await probeInTab(tab.id);
   if (probe) {
+    if (isVideoMime(probe.contentType)) {
+      // A video tab whose file needs the site's cookies.
+      const withCookies = await fetchDirect(url, 'include');
+      if (withCookies.status === 'ready') return withCookies;
+      return { status: 'error', reason: describeFailure(url, direct, probe) };
+    }
     if (isImageMime(probe.contentType)) {
       if (probe.dataUrl) {
         const blob = await (await fetch(probe.dataUrl)).blob();
@@ -81,7 +93,7 @@ export async function loadImageUrl(url, tabId) {
 function ready(blob, mime, source) {
   // Re-type the blob so it carries the real type, not the header's.
   const typed = blob.type === mime ? blob : new Blob([blob], { type: mime });
-  return { status: 'ready', blob: typed, mime, ext: extensionFor(mime), source };
+  return { status: 'ready', kind: 'image', blob: typed, mime, ext: extensionFor(mime), source };
 }
 
 function notImage(mime) {
@@ -99,16 +111,32 @@ async function fetchDirect(url, credentials = 'omit') {
   if (!res.ok) {
     return { status: 'error', httpStatus: res.status, reason: `HTTP ${res.status}${res.statusText ? ' ' + res.statusText : ''}` };
   }
+  const interrupted = (err) => ({ status: 'error', httpStatus: res.status, reason: `download interrupted (${err?.message || err})` });
+  let peeked;
+  try {
+    peeked = await peekBytes(res.body ?? new Blob([]).stream(), 1024);
+  } catch (err) {
+    return interrupted(err);
+  }
+  const type = resolveType(peeked.head, res.headers.get('content-type'));
+  if (type.kind === 'video') {
+    peeked.stream.cancel().catch(() => {});
+    return {
+      status: 'ready', kind: 'video', mime: type.mime, ext: extensionFor(type.mime),
+      size: bodySize(res), remoteUrl: url, credentials, source: 'direct',
+    };
+  }
+  if (!type.isImage) {
+    peeked.stream.cancel().catch(() => {});
+    return { status: 'not-image', httpStatus: res.status, mime: normalizeMime(res.headers.get('content-type')) };
+  }
   let blob;
   try {
-    blob = await res.blob();
+    blob = await new Response(peeked.stream).blob();
   } catch (err) {
-    return { status: 'error', httpStatus: res.status, reason: `download interrupted (${err?.message || err})` };
+    return interrupted(err);
   }
-  const head = new Uint8Array(await blob.slice(0, 1024).arrayBuffer());
-  const type = resolveType(head, res.headers.get('content-type'));
-  if (type.isImage) return ready(blob, type.mime, 'direct');
-  return { status: 'not-image', httpStatus: res.status, mime: normalizeMime(res.headers.get('content-type')) };
+  return ready(blob, type.mime, 'direct');
 }
 
 /**

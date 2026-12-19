@@ -113,3 +113,28 @@ export function resolvePlan(items, settings, existingNames, choice) {
     action: choice === 'skip' && existing.has(name.toLowerCase()) ? 'skip' : 'write',
   }));
 }
+
+/** "0:42", "1:05", "1:02:03"; '' when the duration is unknown. */
+export function formatDuration(seconds) {
+  if (!Number.isFinite(seconds) || seconds < 0) return '';
+  const t = Math.round(seconds);
+  const h = Math.floor(t / 3600);
+  const m = Math.floor((t % 3600) / 60);
+  const s = String(t % 60).padStart(2, '0');
+  return h ? `${h}:${String(m).padStart(2, '0')}:${s}` : `${m}:${s}`;
+}
+
+/** 'image', 'video' or 'file' (a mix), for counts like "Download 3 videos". */
+export function itemNoun(items) {
+  const videos = items.filter((x) => x.kind === 'video').length;
+  if (!videos) return 'image';
+  return videos === items.length ? 'video' : 'file';
+}
+
+/** "12 KB", "20.0 MB", "3.50 GB"; '' when unknown (0). */
+export function formatSize(bytes) {
+  if (!(bytes > 0)) return '';
+  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  if (bytes < 1024 ** 3) return `${(bytes / 1024 ** 2).toFixed(1)} MB`;
+  return `${(bytes / 1024 ** 3).toFixed(2)} GB`;
+}

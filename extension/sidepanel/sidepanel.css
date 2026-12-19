@@ -158,6 +158,8 @@ button:disabled { cursor: default; }
 }
 .thumb img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; display: block; }
 .thumb img:not([src]) { display: none; }
+.thumb video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; display: block; pointer-events: none; }
+.thumb video:not([src]) { display: none; }
 
 .num {
   position: absolute; left: 6px; bottom: 6px;
@@ -192,7 +194,7 @@ button:disabled { cursor: default; }
 .state-icon { position: absolute; font-size: 26px; line-height: 1; }
 
 /* Tile states */
-.tile.excluded .thumb img { opacity: 0.35; filter: grayscale(1); }
+.tile.excluded .thumb img, .tile.excluded .thumb video { opacity: 0.35; filter: grayscale(1); }
 .tile.excluded .fname { color: var(--muted); text-decoration: line-through; }
 
 .tile.loading .thumb::after {
