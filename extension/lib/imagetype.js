@@ -1,4 +1,4 @@
-// Image type detection. The real type is read from the file's first bytes
+// Image and video type detection. The real type is read from the file's first bytes
 // ("magic numbers"); the Content-Type header is only a fallback. URL endings
 // are never used, because signed CDN URLs hide them behind query strings.
 
@@ -20,6 +20,17 @@ const EXTENSIONS = {
   'image/svg+xml': 'svg',
   'image/x-icon': 'ico',
   'image/vnd.microsoft.icon': 'ico',
+  'video/mp4': 'mp4',
+  'video/x-m4v': 'm4v',
+  'video/quicktime': 'mov',
+  'video/webm': 'webm',
+  'video/x-matroska': 'mkv',
+  'video/3gpp': '3gp',
+  'video/3gpp2': '3g2',
+  'video/x-msvideo': 'avi',
+  'video/mpeg': 'mpg',
+  'video/mp2t': 'ts',
+  'video/ogg': 'ogv',
 };
 
 /** "image/JPEG; charset=binary" -> "image/jpeg". Returns '' for empty input. */
@@ -31,12 +42,16 @@ export function isImageMime(mime) {
   return normalizeMime(mime).startsWith('image/');
 }
 
-/** File extension (without dot) for an image MIME type. */
+export function isVideoMime(mime) {
+  return normalizeMime(mime).startsWith('video/');
+}
+
+/** File extension (without dot) for an image or video MIME type. */
 export function extensionFor(mime) {
   const m = normalizeMime(mime);
   if (EXTENSIONS[m]) return EXTENSIONS[m];
-  // Unknown image/* subtype: use a filesystem-safe version of the subtype.
-  const sub = m.startsWith('image/') ? m.slice(6).replace(/^x-/, '').replace(/\+.*$/, '') : '';
+  // Unknown image/* or video/* subtype: use a filesystem-safe version of the subtype.
+  const sub = /^(image|video)\//.test(m) ? m.slice(6).replace(/^x-/, '').replace(/\+.*$/, '') : '';
   const safe = sub.replace(/[^a-z0-9]/g, '').slice(0, 5);
   return safe || 'img';
 }
@@ -88,13 +103,49 @@ export function sniffImageType(bytes) {
   return null;
 }
 
+// ISO-BMFF major brands that are not video: still images and audio.
+const NOT_VIDEO_BRANDS = new Set(['avif', 'avis', 'heic', 'heix', 'hevc', 'hevx', 'heim', 'heis', 'mif1', 'msf1',
+  'M4A ', 'M4B ', 'M4P ', 'F4A ', 'F4B ']);
+
 /**
- * Decides the real type of downloaded bytes.
- * @returns {{ mime: string, isImage: boolean, sniffed: boolean }}
+ * Detects a video container from the first bytes of a file.
+ * @param {Uint8Array} bytes  at least the first ~64 bytes
+ * @returns {string|null} MIME type, or null when the bytes are not a known video container
+ */
+export function sniffVideoType(bytes) {
+  if (!bytes || bytes.length < 12) return null;
+  const box = ascii(bytes, 4, 4);
+  if (box === 'ftyp') {
+    const major = ascii(bytes, 8, 4);
+    if (NOT_VIDEO_BRANDS.has(major)) return null;
+    if (major === 'qt  ') return 'video/quicktime';
+    if (major.startsWith('3g2')) return 'video/3gpp2';
+    if (major.startsWith('3gp')) return 'video/3gpp';
+    return 'video/mp4'; // isom, iso2…, mp41, mp42, avc1, dash, M4V …
+  }
+  // Older QuickTime files start with a movie box instead of ftyp.
+  if (box === 'moov' || box === 'wide') return 'video/quicktime';
+  if (startsWith(bytes, [0x1a, 0x45, 0xdf, 0xa3])) {
+    const header = ascii(bytes, 4, Math.min(bytes.length, 64) - 4);
+    if (header.includes('webm')) return 'video/webm';
+    if (header.includes('matroska')) return 'video/x-matroska';
+    return null;
+  }
+  if (ascii(bytes, 0, 4) === 'RIFF' && ascii(bytes, 8, 4) === 'AVI ') return 'video/x-msvideo';
+  return null;
+}
+
+/**
+ * Decides the real type of downloaded bytes. The bytes win over the header;
+ * the header is used only when the bytes are not recognised.
+ * @returns {{ mime: string, kind: 'image'|'video'|null, isImage: boolean, sniffed: boolean }}
  */
 export function resolveType(headBytes, headerMime) {
-  const sniffed = sniffImageType(headBytes);
-  if (sniffed) return { mime: sniffed, isImage: true, sniffed: true };
+  const image = sniffImageType(headBytes);
+  if (image) return { mime: image, kind: 'image', isImage: true, sniffed: true };
+  const video = sniffVideoType(headBytes);
+  if (video) return { mime: video, kind: 'video', isImage: false, sniffed: true };
   const header = normalizeMime(headerMime);
-  return { mime: header || 'application/octet-stream', isImage: isImageMime(header), sniffed: false };
+  const kind = isImageMime(header) ? 'image' : isVideoMime(header) ? 'video' : null;
+  return { mime: header || 'application/octet-stream', kind, isImage: kind === 'image', sniffed: false };
 }
