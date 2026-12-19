@@ -49,6 +49,30 @@ const img = (n, name = 'vsco_110625.jpg') => {
 const P1 = [img(1), img(2, 'IMG_2.JPG'), img(3), img(4, 'p4.jpeg')];
 const P2 = [img(5), img(6), img(7), img(8)];
 const P3 = [img(9), img(4, 'p4.jpeg') /* repeat */, img(10)];
+// Streamed saves: a 40 MB original sent slowly, one cut off mid-way, one that is not an image.
+const BIG_SIZE = 40 * 1024 * 1024;
+const bigOriginal = Buffer.concat([house[2], crypto.randomBytes(BIG_SIZE - house[2].length)]);
+const special = (id) => ({ id, responsiveUrl: `im.vsco.co/aws-us-west-2/1/555/${id}/clip.jpg`, isVideo: false, width: 1080, height: 1080 });
+const BIG_GALLERY = [img(1), special('b01'), special('b02'), special('b03')];
+function serveSpecial(id, res) {
+  if (id === 'b01') {
+    res.writeHead(200, { 'content-type': 'image/jpeg', 'content-length': BIG_SIZE });
+    let at = 0;
+    const next = () => {
+      if (at >= BIG_SIZE) return res.end();
+      res.write(bigOriginal.subarray(at, at += 1024 * 1024));
+      setTimeout(next, 25);
+    };
+    return next();
+  }
+  if (id === 'b02') {
+    res.writeHead(200, { 'content-type': 'image/jpeg', 'content-length': 3 * 1024 * 1024 });
+    res.write(bigOriginal.subarray(0, 1024 * 1024));
+    return setTimeout(() => res.destroy(), 200);
+  }
+  res.writeHead(200, { 'content-type': 'text/html' });
+  res.end('<!doctype html><title>Sign in</title>');
+}
 const apiItem = (x) => ({ type: 'image', image: { _id: x.id, responsive_url: x.responsiveUrl, is_video: false, width: x.width, height: x.height } });
 
 function stateScript(username, siteId, items, nextCursor, extra = {}) {
@@ -108,10 +132,11 @@ function handle(req, res) {
   const u = new URL(req.url, `https://${host}`);
   const send = (status, type, body, headers = {}) => { res.writeHead(status, { 'content-type': type, ...headers }); res.end(body); };
   if (host === 'im.vsco.co') {
-    const m = u.pathname.match(/\/(m\d\d)\/[^/]+$/);
+    const m = u.pathname.match(/\/([mb]\d\d)\/[^/]+$/);
     if (!m) return send(404, 'text/plain', 'no');
     if (u.searchParams.has('w')) return send(200, 'image/webp', thumb, { 'access-control-allow-origin': '*' });
     log.originals.push({ id: m[1], t: Date.now() });
+    if (m[1].startsWith('b')) return serveSpecial(m[1], res);
     return send(200, 'image/jpeg', house[Number(m[1].slice(1))]);
   }
   if (host !== 'vsco.co') return send(404, 'text/plain', 'unknown host');
@@ -137,6 +162,9 @@ function handle(req, res) {
     }
     if (user === 'broken') {
       return send(200, 'text/html', galleryHtml({ username: user, script: stateScript(user, '888', P1, 'c2'), batches: [P1, P2] }), { 'set-cookie': cookie });
+    }
+    if (user === 'bigone') {
+      return send(200, 'text/html', galleryHtml({ username: user, script: stateScript(user, '555', BIG_GALLERY, ''), batches: [BIG_GALLERY] }), { 'set-cookie': cookie });
     }
     if (user === 'emptyone') {
       return send(200, 'text/html', galleryHtml({ username: user, script: stateScript(user, '999', [], ''), batches: [] }), { 'set-cookie': cookie });
@@ -310,6 +338,33 @@ try {
   r = await collect();
   check('API error falls back to the page and says so', /stopped sending the photo list \(HTTP 500\)/.test(r.note), r.note);
   check('API error: first page plus the page fallback, no duplicates', ids(r.tiles) === 'm01,m02,m03,m04,m05,m06,m07,m08', ids(r.tiles));
+
+  // ---------------------------------------------------------------- streamed saves
+  await vscoPage.goto('https://vsco.co/bigone/gallery');
+  await vscoPage.waitForSelector('#g a');
+  await sleep(600);
+  r = await collect();
+  check('streamed-save gallery collected', ids(r.tiles) === 'm01,b01,b02,b03', ids(r.tiles));
+  const progressSeen = new Set();
+  let watching = true;
+  const watcher = (async () => {
+    while (watching) {
+      progressSeen.add(await panel.$eval('#progress-text', (e) => e.textContent).catch(() => ''));
+      await sleep(40);
+    }
+  })();
+  summary = await download();
+  watching = false;
+  await watcher;
+  files = await readFolder();
+  const bigLines = [...progressSeen].filter((t) => /bigone_02\.jpg \(\d+\.\d of 40\.0 MB\)/.test(t));
+  check('large file: progress shows MB of the total, several steps', new Set(bigLines).size >= 3, [...progressSeen].slice(0, 6).join(' | '));
+  check('large file: progress says to keep the panel open', bigLines.some((t) => /Keep this panel open/.test(t)));
+  check('large file saved byte for byte', files['bigone_02.jpg'] === sha(bigOriginal));
+  check('small original still saved', files['bigone_01.jpg'] === hashes[1]);
+  check('summary: 2 saved, 2 failed', /Saved 2 · Failed 2/.test(summary), summary.replace(/\n+/g, ' | '));
+  check('a download cut off mid-way fails and leaves no file', !('bigone_03.jpg' in files) && /bigone_03\.jpg/.test(summary));
+  check('a non-image original fails before a file is made', !('bigone_04.jpg' in files) && /not an image/.test(summary));
 
   // ---------------------------------------------------------------- unknown and empty accounts
   await vscoPage.goto('https://vsco.co/nobody123/gallery');
