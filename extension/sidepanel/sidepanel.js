@@ -78,9 +78,11 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
  * @property {string} [previewUrl] thumbnail shown when there is no blob yet (VSCO)
  * @property {string} [remoteUrl] file fetched only when saving (VSCO originals, videos)
  * @property {string} [audioUrl] a streamed video's separate audio file, joined with remoteUrl when saving
- * @property {RequestCredentials} [audioCredentials]
+ * @property {import('../lib/loader.js').Fetch} [fetchAudio] how to fetch audioUrl
  * @property {'image'|'video'} [kind]
- * @property {RequestCredentials} [credentials] for fetching a video when saving
+ * @property {import('../lib/loader.js').Fetch} [fetchFile] how to fetch a video when saving
+ * @property {{still: string, width: number, height: number, duration: number}} [shown] the video as the page
+ *   showed it (collected videos), for a tile that can't play the file itself
  * @property {number} [size] bytes, when known (videos)
  * @property {number} [duration] seconds (videos)
  * @property {boolean} [noPreview] the video can be saved but Chrome can't show it
@@ -164,9 +166,9 @@ function clearImage(entry) {
   if (entry.objectUrl) URL.revokeObjectURL(entry.objectUrl);
   if (entry.kind === 'video') entry.remoteUrl = '';
   Object.assign(entry, {
-    audioUrl: '', audioCredentials: 'omit',
+    audioUrl: '', fetchAudio: null,
     blob: null, mime: '', ext: '', width: 0, height: 0, objectUrl: '', reason: '',
-    kind: 'image', credentials: 'omit', size: 0, duration: 0, noPreview: false,
+    kind: 'image', fetchFile: null, size: 0, duration: 0, noPreview: false,
   });
 }
 
@@ -204,9 +206,14 @@ async function applyResult(entry, result) {
     // reads the size and duration (see createEntry); saving streams the file.
     Object.assign(entry, {
       status: 'ready', kind: 'video', mime: result.mime, ext: result.ext, size: result.size,
-      remoteUrl: result.remoteUrl, credentials: result.credentials,
-      audioUrl: result.audioUrl || '', audioCredentials: result.audioCredentials || 'omit',
+      remoteUrl: result.remoteUrl, fetchFile: result.fetchFile,
+      audioUrl: result.audioUrl || '', fetchAudio: result.fetchAudio || null,
     });
+    // A file only its page may fetch: the tile can't play it, so it shows what the page showed.
+    if (result.source === 'tab') {
+      const { still, width, height, duration } = entry.shown;
+      Object.assign(entry, { noPreview: true, previewUrl: still, width, height, duration });
+    }
     return;
   }
   const objectUrl = URL.createObjectURL(result.blob);
@@ -406,7 +413,7 @@ function updateTile(entry) {
     const parts = entry.width ? [`${entry.width} × ${entry.height}`] : [];
     if (formatDuration(entry.duration)) parts.push(formatDuration(entry.duration));
     if (entry.size) parts.push(formatSize(entry.size));
-    parts.push(entry.noPreview ? `${type} video · no preview` : type);
+    parts.push(entry.noPreview && !entry.previewUrl ? `${type} video · no preview` : type);
     info.textContent = parts.join(' · ');
   } else if (entry.status === 'ready') {
     const type = entry.ext.toUpperCase();
@@ -720,14 +727,15 @@ function askConflict(conflicts, existingNames, folderName) {
  * videos) and checks from its first bytes that it is still the expected kind.
  * Nothing is held in memory beyond that: the caller streams the body into the
  * folder. Throws with a readable message.
- * @param {{ kind: 'image'|'video', credentials?: RequestCredentials, signal: AbortSignal }} options
+ * @param {{ kind: 'image'|'video', fetchFile?: import('../lib/loader.js').Fetch, signal: AbortSignal }} options
+ *   fetchFile: how loading it worked (videos)
  * @returns {Promise<{ stream: ReadableStream<Uint8Array>, total: number }>}
  */
-async function openRemote(url, { kind, credentials = 'omit', signal }) {
+async function openRemote(url, { kind, fetchFile, signal }) {
   const what = kind === 'video' ? 'the video' : 'the original';
   let res;
   try {
-    res = await fetch(url, { credentials, signal });
+    res = await (fetchFile ? fetchFile(url, { signal }) : fetch(url, { credentials: 'omit', signal }));
   } catch (err) {
     throw new Error(err?.name === 'TimeoutError' ? `Downloading ${what} timed out` : `Could not download ${what} (${err?.message || err})`);
   }
@@ -823,8 +831,8 @@ async function onDownload() {
     const items = shown
       .filter((e) => e.included && e.status === 'ready')
       .map((e) => ({
-        blob: e.blob, remoteUrl: e.remoteUrl, kind: e.kind === 'video' ? 'video' : 'image', credentials: e.credentials,
-        audioUrl: e.audioUrl, audioCredentials: e.audioCredentials, size: e.size,
+        blob: e.blob, remoteUrl: e.remoteUrl, kind: e.kind === 'video' ? 'video' : 'image', fetchFile: e.fetchFile,
+        audioUrl: e.audioUrl, fetchAudio: e.fetchAudio, size: e.size,
         ext: e.ext, title: e.title, url: e.url,
       }));
     const failures = shown
@@ -886,12 +894,12 @@ async function onDownload() {
           if (item.audioUrl) {
             // A streamed video: its video and audio files, joined into one MP4 as they download.
             data = joinTracks({
-              video: item.remoteUrl, videoCredentials: item.credentials,
-              audio: item.audioUrl, audioCredentials: item.audioCredentials, signal: idle.signal,
+              video: item.remoteUrl, fetchVideo: item.fetchFile,
+              audio: item.audioUrl, fetchAudio: item.fetchAudio, signal: idle.signal,
             });
             total = item.size || 0;
           } else {
-            ({ stream: data, total } = await openRemote(item.remoteUrl, { kind: item.kind, credentials: item.credentials, signal: idle.signal }));
+            ({ stream: data, total } = await openRemote(item.remoteUrl, { kind: item.kind, fetchFile: item.fetchFile, signal: idle.signal }));
           }
         }
         let painted = 0;
@@ -1278,8 +1286,10 @@ function addPick(msg, tabId) {
   entry.url = url;
   entry.title = msg.pageTitle ? `${msg.pageTitle} (${new URL(msg.pageUrl).hostname})` : msg.pageUrl || '';
   const { kind, audio } = msg;
+  const page = { id: tabId, url: msg.pageUrl };
+  entry.shown = msg.shown;
   // A streamed video found in page data comes with its audio file (or none, when the file has sound).
-  entry.load = kind === 'streamed' ? () => loadVideoParts(url, audio) : () => loadImageUrl(url, tabId, kind);
+  entry.load = kind === 'streamed' ? () => loadVideoParts(url, audio, page) : () => loadImageUrl(url, page, kind);
   state.entries.set(key, entry);
   state.picks.push(key);
   setNaturalOrder([...state.picks]);

@@ -493,6 +493,100 @@ test('best parts: a list with only a video file (a silent post) gives that file 
   assert.deepEqual(plain(bestParts(l)), { video: `${CDN}/v.mp4`, audio: null, width: 720, height: 900 });
 });
 
+// TikTok-shaped page data (shapes and numbers from saved pages, docs/research/video-downloads.md §2.4):
+// file paths without an extension, the length in whole seconds only.
+const TT = 'https://v16.cdn.test/video/tos/eu';
+const PLAY = 'https://www.site.test/aweme/v1/play/?video_id=v1';
+const ttFile = (name, w, h, size, codec = 'h264', format = 'mp4') => ({
+  Format: format, CodecType: codec, Bitrate: size,
+  PlayAddr: { Width: w, Height: h, DataSize: String(size), UrlList: [PLAY, `${TT}/${name}/?a=1&mime_type=video_mp4&tk=c`, `https://v19.cdn.test/${name}/`] },
+});
+const ttPost = (id, bitrateInfo, bitrateAudioInfo) => ({
+  id, author: { id: '6800000000000000001', uniqueId: 'someone' }, music: { id: '7100000000000000001', duration: 60 },
+  video: { id, duration: 62, playAddr: `${TT}/play/?a=1`, downloadAddr: `${TT}/watermarked/?a=1`, bitrateInfo, ...(bitrateAudioInfo && { bitrateAudioInfo }) },
+});
+const ttAudio = (name, bitrate) => ({ Bitrate: bitrate, FileId: name, Format: 'dash', UrlList: { MainUrl: `${TT}/${name}/media-audio-und-mp4a/?a=1`, BackupUrl: 'https://v19.cdn.test/b/' } });
+const POST_ID = '7000000000000000011';
+const OTHER_ID = '7000000000000000022';
+const ttJson = (...posts) => JSON.stringify({ itemList: posts });
+
+test('video data: a bitrateInfo list gives the files with sound, the silent files and the audio, tied to the post by id only', () => {
+  const lists = listsFromText(ttJson(ttPost(POST_ID,
+    [ttFile('s576', 576, 1024, 7000000), ttFile('d1080/media-video-hvc1', 1080, 1920, 3466228, 'h265_hvc1', 'dash')],
+    [ttAudio('a', 48000)])));
+  assert.equal(lists.length, 1);
+  const [l] = lists;
+  assert.deepEqual(plain(l.singles).map((f) => [f.url, f.w, f.h]), [[`${TT}/s576/?a=1&mime_type=video_mp4&tk=c`, 576, 1024]]);
+  assert.deepEqual(plain(l.reps).map((r) => [r.kind, r.url, r.w, r.h]), [
+    ['video', `${TT}/d1080/media-video-hvc1/?a=1&mime_type=video_mp4&tk=c`, 1080, 1920],
+    ['audio', `${TT}/a/media-audio-und-mp4a/?a=1`, 0, 0],
+  ]);
+  assert.equal(l.post, POST_ID);
+  // 62 is the length rounded down: another video of exactly 62 s would match it.
+  assert.deepEqual(plain(l.durations), []);
+});
+
+test('match: a list without a length is matched by the post id the player carries, and by nothing else', () => {
+  const lists = listsFromText(ttJson(ttPost(OTHER_ID, [ttFile('other', 576, 1024, 5000)]), ttPost(POST_ID, [ttFile('mine', 576, 1024, 5000)])));
+  const urlOf = (l) => l && l.singles[0].url.split('/')[6];
+  assert.equal(urlOf(matchVideo(lists, { duration: 62.94644, player: [POST_ID] })), 'mine');
+  // The data of the clicked post wasn't seen: no answer, whatever the lengths and links say.
+  assert.equal(matchVideo(lists, { duration: 62, player: ['7000000000000000033'], own: [OTHER_ID], page: [OTHER_ID] }), null);
+  assert.equal(matchVideo(lists, { duration: 62, page: [OTHER_ID] }), null);
+});
+
+test('match: a post inside another post\'s data belongs to itself, not to the outer post', () => {
+  const outer = { ...ttPost(POST_ID, [ttFile('outer', 576, 1024, 5000)]), related: [ttPost(OTHER_ID, [ttFile('inner', 576, 1024, 5000)])] };
+  const lists = listsFromText(ttJson(outer));
+  assert.match(matchVideo(lists, { duration: 62.9, player: [POST_ID] })?.singles[0].url ?? '', /outer/);
+  assert.match(matchVideo(lists, { duration: 62.9, player: [OTHER_ID] })?.singles[0].url ?? '', /inner/);
+});
+
+test('match: a video found by its length is not given up for a list an id around it names', () => {
+  // The clicked reel sits in a container named after something else in the data.
+  const lists = [listOf('ReelAAA1', 15, 'a'), ...listsFromText(ttJson(ttPost(POST_ID, [ttFile('other', 576, 1024, 5000)])))];
+  assert.equal(codeOf(matchVideo(lists, { duration: 15, player: [POST_ID] })), 'ReelAAA1');
+});
+
+test('match: a manifest without a length is never matched by an id around the player', () => {
+  const [l] = listsFromText(JSON.stringify({ id: POST_ID, files: [{ base_url: `${CDN}/x.mp4`, width: 640, height: 360 }] }));
+  assert.equal(matchVideo([l], { duration: 15, player: [POST_ID] }), null);
+});
+
+test('match: when a post\'s data came twice, the newest (whose links live longest) is used', () => {
+  const [old] = listsFromText(ttJson(ttPost(POST_ID, [ttFile('old', 576, 1024, 5000)])));
+  const [fresh] = listsFromText(ttJson(ttPost(POST_ID, [ttFile('fresh', 576, 1024, 5000)])));
+  assert.match(matchVideo([old, fresh], { duration: 62.9, player: [POST_ID] })?.singles[0].url ?? '', /fresh/);
+});
+
+test('match: an id on the player that names a video of another length is not trusted', () => {
+  const lists = [listOf('ReelAAA1', 15, 'a'), listOf('ReelBBB2', 21, 'b')];
+  assert.equal(codeOf(matchVideo(lists, { duration: 21, player: ['ReelAAA1'] })), 'ReelBBB2');
+});
+
+test('best parts: a file with sound beats a smaller silent file and its audio, and loses to a larger one', () => {
+  const pair = (w, h) => [{ kind: 'video', w, h, url: `${CDN}/v.mp4` }, { kind: 'audio', url: `${CDN}/a.mp4` }];
+  const withSound = [{ url: `${CDN}/s1080.mp4`, w: 1080, h: 1920 }];
+  assert.deepEqual(plain(bestParts(repsList(pair(720, 1280), withSound))), { video: `${CDN}/s1080.mp4`, audio: null, width: 1080, height: 1920 });
+  assert.equal(bestParts(repsList(pair(1440, 2560), withSound)).audio, `${CDN}/a.mp4`);
+});
+
+test('best parts: of files with sound at one size, the higher bitrate wins', () => {
+  const [l] = listsFromText(ttJson(ttPost(POST_ID, [ttFile('low', 576, 1024, 1000), ttFile('high', 576, 1024, 9000)])));
+  assert.match(bestParts(l).video, /\/high\//);
+});
+
+test('video data: a quality in a codec Chrome cannot play (bytevc2) is left out', () => {
+  const [l] = listsFromText(ttJson(ttPost(POST_ID, [ttFile('h266', 1080, 1920, 9000, 'bytevc2'), ttFile('h264', 576, 1024, 5000)])));
+  assert.match(bestParts(l).video, /\/h264\//);
+});
+
+test('video data: damaged bitrateInfo entries are skipped without losing the good ones', () => {
+  const [l] = listsFromText(ttJson(ttPost(POST_ID, [null, {}, { PlayAddr: { UrlList: [PLAY] } }, ttFile('good', 576, 1024, 5000)], [null, {}])));
+  assert.match(bestParts(l).video, /\/good\//);
+  assert.equal(l.reps.length, 0);
+});
+
 // ------------------------------------------------------------ streamed saves
 import { writeFile } from '../extension/lib/folder.js';
 import { peekBytes, idleAbort } from '../extension/lib/stream.js';

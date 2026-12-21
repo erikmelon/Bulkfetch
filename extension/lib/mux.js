@@ -12,28 +12,28 @@ const RETRIES = 3;
 
 /**
  * A writer for folder.writeFile: joins `video` and `audio` into the stream it is given.
- * @param {{video: string, audio: string, videoCredentials?: RequestCredentials,
- *   audioCredentials?: RequestCredentials, signal?: AbortSignal}} options
- *   credentials: what loading each file needed; signal: aborts the downloads (the panel's stall timer)
+ * @param {{video: string, audio: string, fetchVideo: import('./loader.js').Fetch,
+ *   fetchAudio: import('./loader.js').Fetch, signal?: AbortSignal}} options
+ *   fetchVideo, fetchAudio: how loading each file worked; signal: aborts the downloads (the panel's stall timer)
  * @returns {(writable: WritableStream) => Promise<void>}
  */
-export function joinTracks({ video, audio, videoCredentials = 'omit', audioCredentials = 'omit', signal }) {
+export function joinTracks({ video, audio, fetchVideo, fetchAudio, signal }) {
   return async (writable) => {
     globalThis[WORKER_URL] ??= chrome.runtime.getURL('vendor/mediabunny/mediabunny.worker.js');
     const { Input, Output, UrlSource, ALL_FORMATS, Mp4OutputFormat, StreamTarget, Conversion } = await import(MEDIABUNNY);
-    const open = (url, credentials) => new Input({
+    const open = (url, fetchFile) => new Input({
       formats: ALL_FORMATS,
       source: new UrlSource(url, {
         // Mediabunny retries forever by default; a stalled download (the
         // panel's timer aborts it) must end the save, a brief error may not.
         getRetryDelay: (attempts) => (signal?.aborted || attempts >= RETRIES ? null : 1),
-        fetchFn: (u, init = {}) => fetch(u, {
-          ...init, credentials, signal: signal && init.signal ? AbortSignal.any([signal, init.signal]) : (signal ?? init.signal),
+        fetchFn: (u, init = {}) => fetchFile(u, {
+          ...init, signal: signal && init.signal ? AbortSignal.any([signal, init.signal]) : (signal ?? init.signal),
         }),
       }),
     });
-    const videoIn = open(video, videoCredentials);
-    const audioIn = open(audio, audioCredentials);
+    const videoIn = open(video, fetchVideo);
+    const audioIn = open(audio, fetchAudio);
     // moov at the end: the least memory (the file is written front to back).
     const output = new Output({ format: new Mp4OutputFormat({ fastStart: false }), target: new StreamTarget(writable) });
     try {
