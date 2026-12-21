@@ -158,6 +158,36 @@ export async function writeFile(dirHandle, name, data, { onProgress, total } = {
   }
 }
 
+// A panel that closes while it writes a file never gets to clean up: Chrome
+// creates a new file empty and fills it only when the write finishes, so an
+// empty file is left behind. The panel notes each file before writing it, and
+// the next panel removes that file if it is still empty.
+const UNFINISHED = 'unfinishedWrite';
+
+/** Notes the file about to be written, for removeUnfinished. */
+export async function noteUnfinished(dirHandle, name) {
+  await withStore('readwrite', (s) => s.put({ dir: dirHandle, name }, UNFINISHED));
+}
+
+/**
+ * Removes the noted file if it is empty: a write that never finished. A file
+ * with content (finished, or an old one Chrome kept) stays, so the note can
+ * stay too until the next file replaces it. Needs write access to the folder.
+ */
+export async function removeUnfinished() {
+  let note;
+  try {
+    note = await withStore('readonly', (s) => s.get(UNFINISHED));
+  } catch {
+    return;
+  }
+  if (!note || (await permissionState(note.dir)) !== 'granted') return;
+  try {
+    const file = await (await note.dir.getFileHandle(note.name)).getFile();
+    if (file.size === 0) await note.dir.removeEntry(note.name);
+  } catch { /* the file or its folder is gone */ }
+}
+
 /** Passes chunks through unchanged and reports the running byte count. */
 function counter(total, onProgress) {
   let written = 0;

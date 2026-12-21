@@ -170,42 +170,45 @@ try {
     ready: e.classList.contains('ready'),
   })));
   const pageCounts = () => site.$eval('#counts', (e) => e.textContent);
-  const centre = (sel) => site.$eval(sel, (e) => {
+  const centre = (sel, p = site) => p.$eval(sel, (e) => {
     e.scrollIntoView({ block: 'center' });
     const r = e.getBoundingClientRect();
     return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
   });
-  async function altClick(sel, clickCount = 1) {
-    const { x, y } = await centre(sel);
-    await site.keyboard.down('Alt');
+  async function altClick(sel, clickCount = 1, p = site) {
+    const { x, y } = await centre(sel, p);
+    await p.keyboard.down('Alt');
     if (clickCount === 2) {
-      await site.mouse.click(x, y);
-      await site.mouse.click(x, y, { clickCount: 2 });
+      await p.mouse.click(x, y);
+      await p.mouse.click(x, y, { clickCount: 2 });
     } else {
-      await site.mouse.click(x, y);
+      await p.mouse.click(x, y);
     }
-    await site.keyboard.up('Alt');
+    await p.keyboard.up('Alt');
   }
   const waitTiles = (n, ready = true) => panel.waitForFunction((n, ready) => {
     const t = document.querySelectorAll('#grid .tile');
     return t.length === n && (!ready || [...t].every((e) => e.classList.contains('ready')));
   }, { timeout: 20000, polling: 100 }, n, ready).catch(() => {});
-  // Badge texts in the closed shadow root, read through the DevTools protocol.
-  async function badges() {
+  // Badge and note texts in the closed shadow root, read through the DevTools protocol.
+  async function overlay() {
     const cdp = await site.createCDPSession();
     const { root } = await cdp.send('DOM.getDocument', { depth: -1, pierce: true });
-    const out = [];
+    const out = { badges: [], notes: [] };
     (function walk(n) {
       const cls = n.attributes?.[n.attributes.indexOf('class') + 1];
-      if (n.nodeName === 'DIV' && n.attributes?.includes('class') && /^b( |$)/.test(cls)) {
-        const hidden = n.attributes.includes('hidden');
-        if (!hidden) out.push(n.children?.find((c) => c.nodeType === 3)?.nodeValue ?? '');
+      const text = n.children?.find((c) => c.nodeType === 3)?.nodeValue ?? '';
+      if (n.nodeName === 'DIV' && n.attributes?.includes('class')) {
+        if (/^b( |$)/.test(cls) && !n.attributes.includes('hidden')) out.badges.push(text);
+        if (cls === 'note') out.notes.push(text);
       }
       for (const c of [...(n.children || []), ...(n.shadowRoots || [])]) walk(c);
     })(root);
     await cdp.detach();
-    return out.sort();
+    out.badges.sort();
+    return out;
   }
+  const badges = async () => (await overlay()).badges;
 
   // ---------------------------------------------------------------- collecting
   check('tabs mode shows the hint about Alt+click', /Alt\+click images on any page/.test(await panel.$eval('#empty', (e) => e.innerText)) || (await tiles()).length > 0);
@@ -285,6 +288,40 @@ try {
   check('saved bytes are the full-size photo, not the shown one',
     files['Post_03.jpg'] === hashes.big && files['Post_01.png'] === hashes.bg && files['Post_02.jpg'] === hashes.other);
   check('images were not downloaded again to save them', log.images.length === 0, log.images.join(','));
+
+  // ---------------------------------------------------------------- removing while the panel is busy
+  // Saving again stops at the existing-files question, and the panel stays busy until it is answered.
+  await panel.click('#download');
+  await panel.waitForSelector('#conflict-dialog[open]', { timeout: 10000 });
+  await altClick('#bg');
+  await sleep(700);
+  t = await tiles();
+  const busy = await overlay();
+  check('while the panel is busy, Alt+click on a collected photo keeps it', t.length === 3, t.map((x) => x.key).join(' '));
+  check('… and its badge stays', busy.badges.join(',') === '1,2,3', busy.badges.join(','));
+  check('… and the page says to wait for the download', busy.notes.some((n) => /wait until the download has finished/i.test(n)), JSON.stringify(busy.notes));
+  await panel.click('#conflict-dialog button[value=cancel]');
+  await sleep(300);
+  await altClick('#bg');
+  await waitTiles(2);
+  t = await tiles();
+  check('once the panel is free, one Alt+click removes it', t.length === 2 && !t.some((x) => x.key.includes('bg.png')), t.map((x) => x.key).join(' '));
+  await altClick('#bg');
+  await waitTiles(3);
+
+  // ---------------------------------------------------------------- after a reload with the panel open
+  // The reloaded page's collector never picked anything itself, yet the photo is collected.
+  await site2.reload();
+  await site2.waitForFunction(() => [...document.documentElement.children].some((e) => e.style?.zIndex === '2147483647'), { timeout: 10000 }).catch(() => {});
+  await site2.evaluate(() => Promise.all([...document.images].map((i) => i.decode().catch(() => {}))));
+  await altClick('#layer', 1, site2);
+  await waitTiles(2);
+  t = await tiles();
+  check('after a reload, Alt+click on a collected photo removes it', t.length === 2 && !t.some((x) => x.key.includes('big.jpg')), t.map((x) => x.key).join(' '));
+  await altClick('#layer', 1, site2);
+  await waitTiles(3);
+  t = await tiles();
+  check('… and the next Alt+click collects it again', t.length === 3 && t[2].key.includes('big.jpg'), t.map((x) => x.key).join(' '));
 
   // ---------------------------------------------------------------- clearing and closing
   await panel.click('#picks-clear');

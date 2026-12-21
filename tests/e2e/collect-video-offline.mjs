@@ -59,6 +59,28 @@ function serveMedia(req, res, { type, body }) {
   res.end(body);
 }
 
+// A large video on a slow line: the clip at once, then padding a little at a time.
+const SLOW_PADDING = 4 * 1024 * 1024;
+const SLOW_CHUNK = 16 * 1024;
+/** Padding bytes sent so far, over every request for the slow video. */
+const slow = { sent: 0 };
+function serveSlow(req, res, clip) {
+  res.writeHead(200, { 'content-type': 'video/mp4', 'content-length': clip.length + SLOW_PADDING, 'access-control-allow-origin': '*' });
+  res.write(clip);
+  let left = SLOW_PADDING;
+  const timer = setInterval(() => {
+    const n = Math.min(SLOW_CHUNK, left);
+    left -= n;
+    slow.sent += n;
+    res.write(Buffer.alloc(n));
+    if (!left) {
+      clearInterval(timer);
+      res.end();
+    }
+  }, 100);
+  res.on('close', () => clearInterval(timer));
+}
+
 // Like a social site: the first video sits under an invisible layer that takes
 // the clicks; the second picks a file from <source> children; the third plays
 // a stream (blob:) over a poster image; the fourth only plays in a player;
@@ -82,6 +104,7 @@ const page = () => `<!doctype html><html><head><title>Video post</title><style>
 <div class="post"><video id="v8" src="${MED}/v/hotlink.mp4" muted preload="metadata"></video></div>
 <div class="post"><video id="v9" src="${MED}/dash/manifest.mpd" muted preload="metadata"></video></div>
 <div class="post"><video id="v6" muted><source src="${MED}/v/clip.mp4?alt=1" type="video/x-unplayable"></video></div>
+<div class="post"><video id="v11" src="${MED}/v/slow.mp4" muted preload="metadata"></video></div>
 <img id="photo" src="${MED}/img/house.jpg?full=1">
 <p id="counts">clicks 0 · likes 0</p>
 <script>
@@ -109,6 +132,7 @@ function handle(req, res) {
   if (u.pathname === '/img/house.jpg') return send(200, 'image/jpeg', image);
   if (u.pathname === '/dash/manifest.mpd') return send(200, 'application/dash+xml', '<?xml version="1.0"?><MPD xmlns="urn:mpeg:dash:schema:mpd:2011"></MPD>');
   if (u.pathname === '/hls/master.m3u8') return send(200, 'application/vnd.apple.mpegurl', '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=800000\nlow.m3u8\n');
+  if (u.pathname === '/v/slow.mp4') return serveSlow(req, res, media['/v/clip.mp4'].body);
   if (u.pathname === '/v/hotlink.mp4' && req.headers['sec-fetch-dest'] === 'empty') return send(200, 'text/html', '<!doctype html><title>Watch on our site</title>');
   // Only a player may have it: fetch() requests are refused.
   if (u.pathname === '/v/player-only.mp4' && req.headers['sec-fetch-dest'] === 'empty') return send(403, 'text/plain', 'forbidden');
@@ -357,6 +381,37 @@ try {
   check('summary: 4 files saved', /Saved 4 files/.test(summary), summary.replace(/\n+/g, ' | '));
   check('videos and the image saved byte for byte, in collect order',
     files['Post_01.webm'] === sha(webm) && files['Post_02.jpg'] === sha(image) && files['Post_03.mp4'] === sha(mp4) && files['Post_04.mp4'] === sha(mp4), Object.keys(files).sort().join(','));
+
+  // ---------------------------------------------------------------- closing the panel while it saves
+  // A new prefix, so the large video gets a name of its own (the panel reads its settings when it starts).
+  await panel.evaluate(() => chrome.storage.local.set({ settings: { prefix: 'Reel', separator: '_', start: 1, digits: 2 } }));
+  await panel.reload();
+  await panel.waitForSelector('#download');
+  await sleep(1000); // the collector of the panel before the reload leaves the page, the new one arrives
+  await site.waitForFunction(() => [...document.documentElement.children].some((e) => e.style?.zIndex === '2147483647'), { timeout: 10000 });
+  await altClick('#v11');
+  t = await settled(1);
+  check('a large video on a slow line is collected', t[0]?.key === `pick:${MED}/v/slow.mp4` && t[0].status === 'ready', short(t));
+  await panel.click('#download');
+  await panel.waitForFunction(() => /Saving 1 of 1/.test(document.getElementById('progress-text').textContent), { timeout: 20000 });
+  const sentBefore = slow.sent;
+  for (let i = 0; i < 100 && slow.sent < sentBefore + 4 * SLOW_CHUNK; i++) await sleep(100);
+  await panel.close();
+  await sleep(1500);
+  await sw.evaluate((u) => chrome.windows.create({ url: u, width: 420, height: 1000 }), panelUrl);
+  const reopened = await (await browser.waitForTarget((x) => x.url() === panelUrl)).page();
+  await reopened.waitForSelector('#download');
+  await sleep(1500);
+  const left = await reopened.evaluate(async () => {
+    const dir = await (await navigator.storage.getDirectory()).getDirectoryHandle('CollectedVideos');
+    const out = {};
+    for await (const [n, h] of dir.entries()) out[n] = (await h.getFile()).size;
+    return out;
+  });
+  check('closing the panel while it saves leaves no empty file behind',
+    !('Reel_01.mp4' in left) && Object.values(left).every((size) => size > 0), JSON.stringify(left));
+  check('… and every file saved before is still there',
+    ['Post_01.webm', 'Post_02.jpg', 'Post_03.mp4', 'Post_04.mp4'].every((n) => left[n] > 0), JSON.stringify(left));
 } finally {
   await browser.close();
   server.closeAllConnections();
