@@ -97,6 +97,23 @@ export async function loadImageUrl(url, tabId, kind) {
   return { status: 'error', reason: describeFailure(url, direct, inTab) };
 }
 
+/**
+ * Loads a streamed video collected from page data: the best video file and,
+ * when the player plays sound separately, the audio file. Both are checked
+ * like a video (first bytes, then cancelled); saving joins them into one MP4.
+ * @returns {Promise<LoadResult & {audioUrl?: string, audioCredentials?: RequestCredentials}>}
+ */
+export async function loadVideoParts(video, audio) {
+  const picture = await loadImageUrl(video, undefined, 'video');
+  if (picture.status !== 'ready' || !audio) return picture;
+  const sound = await loadImageUrl(audio, undefined, 'video');
+  if (sound.status !== 'ready') return { status: 'error', reason: `The audio file: ${sound.reason}` };
+  return {
+    ...picture, mime: 'video/mp4', ext: 'mp4', size: picture.size + sound.size,
+    audioUrl: audio, audioCredentials: sound.credentials,
+  };
+}
+
 function ready(blob, mime, source) {
   // Re-type the blob so it carries the real type, not the header's.
   const typed = blob.type === mime ? blob : new Blob([blob], { type: mime });
