@@ -100,10 +100,8 @@
   const picked = new Map();
   /** element -> url */
   const urlOf = new WeakMap();
-  /** url -> badge text from the panel ("3", "…", "–", "!") */
+  /** url -> badge text from the panel ("3", "…", "–", "!"): every URL the panel has collected, from any page */
   let labels = {};
-  /** urls the panel has listed at least once */
-  const confirmed = new Set();
   const pending = new Set();
   const measuring = new WeakSet();
 
@@ -346,9 +344,7 @@
       // Not answered by the panel yet: a quick second click is ignored, so a
       // double-click doesn't add and then remove it.
       if (!(known in labels)) return;
-      picked.delete(known);
-      confirmed.delete(known);
-      scheduleDraw();
+      // The badge goes when the panel's labels drop it: a busy panel keeps the photo.
       port.postMessage({ type: 'unpick', url: known });
       return;
     }
@@ -412,15 +408,13 @@
 
   port.onMessage.addListener((msg) => {
     if (msg?.type === 'labels') {
+      const listed = labels;
       labels = msg.labels || {};
-      // Photos the panel had and no longer has (removed there, or cleared) lose
+      // Photos the panel had and no longer has (removed there, cleared, or
+      // removed by an Alt+click, also one this page made after a reload) lose
       // their badge. A pick the panel has not answered yet is kept.
       for (const url of [...picked.keys()]) {
-        if (url in labels) confirmed.add(url);
-        else if (confirmed.has(url)) {
-          picked.delete(url);
-          confirmed.delete(url);
-        }
+        if (url in listed && !(url in labels)) picked.delete(url);
       }
       scheduleDraw();
     } else if (msg?.type === 'refused') {

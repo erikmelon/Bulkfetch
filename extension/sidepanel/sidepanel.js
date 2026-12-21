@@ -808,6 +808,7 @@ async function onDownload() {
     return;
   }
   await renderFolder();
+  await folder.removeUnfinished();
 
   setBusy(true);
   try {
@@ -894,6 +895,8 @@ async function onDownload() {
           }
         }
         let painted = 0;
+        // If this panel closes before the file is written, the next one removes the empty file Chrome leaves.
+        await folder.noteUnfinished(dir, name);
         await folder.writeFile(dir, name, data, {
           total,
           onProgress: (written, size) => {
@@ -1227,18 +1230,22 @@ function sendLabels(nameOf) {
   for (const port of collectPorts) port.postMessage({ type: 'labels', labels });
 }
 
+const BUSY_NOTE = 'Wait until the download has finished.';
+
 function onCollectMessage(port, msg) {
   if (msg?.type === 'pick') {
     const refuse = (text) => port.postMessage({ type: 'refused', url: msg.url, text });
-    if (state.busy) return refuse('Wait until the download has finished.');
+    if (state.busy) return refuse(BUSY_NOTE);
     if (state.mode === 'vsco') return refuse('Leave VSCO mode in the panel first (Back to tabs).');
     const key = pickKey(msg.url);
     // Alt+clicking a photo that is already collected removes it.
     if (state.entries.has(key) && state.picks.includes(key)) removePick(key);
     else addPick(msg, port.sender.tab.id);
   } else if (msg?.type === 'unpick') {
+    // The page keeps the photo's badge until the labels drop it, so a refusal only needs a note.
+    if (state.busy) return port.postMessage({ type: 'note', text: BUSY_NOTE });
     const key = pickKey(msg.url);
-    if (state.picks.includes(key) && !state.busy) removePick(key);
+    if (state.picks.includes(key)) removePick(key);
     else sendLabels();
   }
 }
@@ -1353,6 +1360,8 @@ async function init() {
 
   state.folder = await folder.loadSavedFolder();
   await renderFolder();
+  // An empty file a closed panel left mid-save; without folder access, the next Download tries again.
+  await folder.removeUnfinished();
 
   listenToTabs();
   chrome.runtime.onConnect.addListener(onCollectConnect);
