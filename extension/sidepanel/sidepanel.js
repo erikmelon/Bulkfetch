@@ -2,7 +2,8 @@ import {
   DEFAULT_SETTINGS, SEPARATORS, normalizeSettings, sanitizePrefix,
   planNames, findConflicts, resolvePlan, highestNumber, fileNameFor, formatDuration, formatSize, itemNoun,
 } from '../lib/naming.js';
-import { loadTabImage, loadImageUrl } from '../lib/loader.js';
+import { loadTabImage, loadImageUrl, loadVideoParts } from '../lib/loader.js';
+import { joinTracks } from '../lib/mux.js';
 import { resolveType } from '../lib/imagetype.js';
 import * as folder from '../lib/folder.js';
 import * as vsco from '../lib/vsco.js';
@@ -23,6 +24,7 @@ const PROGRESS_PAINT_MS = 150;
 // Types Chrome cannot display. They are still saved, just without a preview.
 const NO_PREVIEW_TYPES = new Set(['image/heic', 'image/heif', 'image/tiff', 'image/jxl']);
 const COLLECT_SCRIPT = 'content/collect.js';
+const VIDEO_DATA_SCRIPT = 'content/videodata.js';
 const COLLECT_PORT = 'tid-collect';
 
 const $ = (id) => document.getElementById(id);
@@ -75,6 +77,8 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
  * @property {number} [tabId] the tab (tabs mode only)
  * @property {string} [previewUrl] thumbnail shown when there is no blob yet (VSCO)
  * @property {string} [remoteUrl] file fetched only when saving (VSCO originals, videos)
+ * @property {string} [audioUrl] a streamed video's separate audio file, joined with remoteUrl when saving
+ * @property {RequestCredentials} [audioCredentials]
  * @property {'image'|'video'} [kind]
  * @property {RequestCredentials} [credentials] for fetching a video when saving
  * @property {number} [size] bytes, when known (videos)
@@ -160,6 +164,7 @@ function clearImage(entry) {
   if (entry.objectUrl) URL.revokeObjectURL(entry.objectUrl);
   if (entry.kind === 'video') entry.remoteUrl = '';
   Object.assign(entry, {
+    audioUrl: '', audioCredentials: 'omit',
     blob: null, mime: '', ext: '', width: 0, height: 0, objectUrl: '', reason: '',
     kind: 'image', credentials: 'omit', size: 0, duration: 0, noPreview: false,
   });
@@ -200,6 +205,7 @@ async function applyResult(entry, result) {
     Object.assign(entry, {
       status: 'ready', kind: 'video', mime: result.mime, ext: result.ext, size: result.size,
       remoteUrl: result.remoteUrl, credentials: result.credentials,
+      audioUrl: result.audioUrl || '', audioCredentials: result.audioCredentials || 'omit',
     });
     return;
   }
@@ -817,6 +823,7 @@ async function onDownload() {
       .filter((e) => e.included && e.status === 'ready')
       .map((e) => ({
         blob: e.blob, remoteUrl: e.remoteUrl, kind: e.kind === 'video' ? 'video' : 'image', credentials: e.credentials,
+        audioUrl: e.audioUrl, audioCredentials: e.audioCredentials, size: e.size,
         ext: e.ext, title: e.title, url: e.url,
       }));
     const failures = shown
@@ -875,7 +882,16 @@ async function onDownload() {
           // into the file so a large one never sits in memory whole.
           if (fetched++) await sleep(VSCO_DOWNLOAD_DELAY_MS);
           idle = idleAbort(STALL_TIMEOUT_MS);
-          ({ stream: data, total } = await openRemote(item.remoteUrl, { kind: item.kind, credentials: item.credentials, signal: idle.signal }));
+          if (item.audioUrl) {
+            // A streamed video: its video and audio files, joined into one MP4 as they download.
+            data = joinTracks({
+              video: item.remoteUrl, videoCredentials: item.credentials,
+              audio: item.audioUrl, audioCredentials: item.audioCredentials, signal: idle.signal,
+            });
+            total = item.size || 0;
+          } else {
+            ({ stream: data, total } = await openRemote(item.remoteUrl, { kind: item.kind, credentials: item.credentials, signal: idle.signal }));
+          }
         }
         let painted = 0;
         await folder.writeFile(dir, name, data, {
@@ -1136,18 +1152,44 @@ async function collectFromPage(v, stale) {
 // tabs. The panel sends back each image's number for the badge on the page.
 
 const ALT_CLICK = /Mac/i.test(navigator.platform) ? '⌥-click' : 'Alt+click';
+const FOREIGN_PORT_RELEASE_MS = 1000;
 /** @type {Set<chrome.runtime.Port>} */
 const collectPorts = new Set();
 let lastLabels = '';
 
 /** Runs the collector in a tab. Pages extensions can't script (chrome://, the Web Store) are skipped. */
 function injectCollector(tabId) {
+  // The video data hook first (in the page's world), so the collector can ask it at once.
+  chrome.scripting.executeScript({ target: { tabId }, files: [VIDEO_DATA_SCRIPT], world: 'MAIN', injectImmediately: true }).catch(() => {});
   chrome.scripting.executeScript({ target: { tabId }, files: [COLLECT_SCRIPT] }).catch(() => {});
 }
 
+// The video data hook (content/videodata.js) must see a page's data as it
+// arrives, so while this panel is open it is also registered to run first in
+// every page that loads. A page that was already open only gets it from
+// collect mode on; the collector then says to reload it if a video isn't found.
+const videoDataScriptId = () => `tid-video-data-${state.windowId}`;
+async function startVideoData() {
+  const id = videoDataScriptId();
+  await chrome.scripting.unregisterContentScripts({ ids: [id] }).catch(() => {});
+  await chrome.scripting.registerContentScripts([{
+    id, js: [VIDEO_DATA_SCRIPT], matches: ['<all_urls>'], runAt: 'document_start', world: 'MAIN', persistAcrossSessions: false,
+  }]).catch((err) => console.warn('Could not register the video data hook', err));
+}
+function stopVideoData() {
+  chrome.scripting.unregisterContentScripts({ ids: [videoDataScriptId()] }).catch(() => {});
+}
+
 function onCollectConnect(port) {
-  // Panels in other windows ignore this tab's collector.
-  if (port.name !== COLLECT_PORT || port.sender?.tab?.windowId !== state.windowId) return;
+  if (port.name !== COLLECT_PORT) return;
+  // A collector's port reaches every open panel. Panels in other windows let
+  // go of it, so the collector leaves its page when its own panel closes.
+  // Not at once: until its own panel has taken the port, that would leave the
+  // port with no panel at all and the collector would leave right away.
+  if (port.sender?.tab?.windowId !== state.windowId) {
+    setTimeout(() => port.disconnect(), FOREIGN_PORT_RELEASE_MS);
+    return;
+  }
   collectPorts.add(port);
   port.onDisconnect.addListener(() => {
     // Reading lastError marks it as handled, e.g. when the page went into the back/forward cache.
@@ -1228,8 +1270,9 @@ function addPick(msg, tabId) {
   const url = msg.url;
   entry.url = url;
   entry.title = msg.pageTitle ? `${msg.pageTitle} (${new URL(msg.pageUrl).hostname})` : msg.pageUrl || '';
-  const { kind } = msg;
-  entry.load = () => loadImageUrl(url, tabId, kind);
+  const { kind, audio } = msg;
+  // A streamed video found in page data comes with its audio file (or none, when the file has sound).
+  entry.load = kind === 'streamed' ? () => loadVideoParts(url, audio) : () => loadImageUrl(url, tabId, kind);
   state.entries.set(key, entry);
   state.picks.push(key);
   setNaturalOrder([...state.picks]);
@@ -1313,6 +1356,8 @@ async function init() {
 
   listenToTabs();
   chrome.runtime.onConnect.addListener(onCollectConnect);
+  await startVideoData();
+  addEventListener('pagehide', stopVideoData);
   await refresh();
   const [active] = await chrome.tabs.query({ windowId: state.windowId, active: true });
   if (active) injectCollector(active.id);

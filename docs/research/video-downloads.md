@@ -451,7 +451,12 @@ The user found no VSCO videos to test. VSCO rests on gallery-dl's source (§2.3)
 
 ## 10. Plan (approved phase by phase)
 
-**Status, 2026-12-21:** phases 1 and 2 are merged (PRs #5 and #6). Phase 3 (VSCO videos) is **paused** by the user: nothing depends on it. Phase 4's first part, Alt+click on a `<video>` that plays a file, is built; streamed (`blob:`/`srcObject`) videos get a note for now and wait on the hook decision below.
+**Status, 2026-12-21:** phases 1 and 2 are merged (PRs #5 and #6). Phase 3 (VSCO videos) is **paused** by the user: nothing depends on it. Phase 4 part 1 (Alt+click on a `<video>` that plays a file) is PR #7. Phase 4 part 2 and phase 5 are built together on `video-streamed`:
+- **Hook start: option (a)**, chosen by the user. The hook runs while the panel is open. It is injected into the active tab when collect mode starts, and while the panel is open it is also registered (`registerContentScripts`, `document_start`, MAIN world, not persisted) so that pages loaded or reloaded meanwhile get it from their first script on. The panel unregisters it when it closes, and the collector removes it from the page.
+- **Matching:** nearest duration within 0.02 s if clearly nearer (0.05 s took other reels when the clicked one's data hadn't been seen; live matches were all within 0.015 s), after dropping lists another post's link names. The post is the largest box around the video that holds no other video. Then the post's own link ids, the page URL, and the media file names the page fetched, as tie-breakers.
+- **Reading page data safely:** `fetch` is left alone. The hook wraps XHR `send` and `Response.prototype.text`/`json`, so it sees exactly what the page reads. Two earlier designs failed QA: `res.clone()` (Chrome downloads into the copy without limit, even for a stream the page cancels or never reads) and a pass-through body (clones lost `url`/`redirected`, aborts rejected with `TypeError`). It reads only while the tab's collector says it is alive, or for 30 s after starting.
+- **Full quality:** the best video file and the best audio file, byte-range parameters removed, joined with Mediabunny 1.66.8 (vendored after dependency vetting; approved by the user) into an MP4 written straight into the folder. With no separate audio, the largest single file is saved.
+- **Instagram's ≤720 single file** is only the fallback; the user chose to wait for the join rather than ship it first.
 
 Direction **A** (built in), with **C** (copy a yt-dlp command) as a later fallback, and **B** (native messaging) not built. Each phase is one PR, and the cheapest, most certain phases come first. Phase 0 can change phases 3 and 5.
 

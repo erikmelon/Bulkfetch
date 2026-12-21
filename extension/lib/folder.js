@@ -98,13 +98,16 @@ export async function listFileNames(handle) {
  * Writes `data` to `name` in the folder, replacing any existing file.
  *
  * A Blob is written in one go. A Response or ReadableStream is piped into the
- * file chunk by chunk, so a large video never has to fit in memory.
+ * file chunk by chunk, so a large video never has to fit in memory. A function
+ * is a writer: it gets a WritableStream to write into (bytes, or
+ * FileSystemWritableFileStream's {type: 'write', data, position}); the file
+ * is finished when it resolves, and counts as failed when it rejects.
  * Chrome only replaces the file when the write finishes; if it fails, an old
  * file keeps its content and a file this call created is removed.
  *
  * @param {FileSystemDirectoryHandle} dirHandle
  * @param {string} name
- * @param {Blob|Response|ReadableStream<Uint8Array>} data
+ * @param {Blob|Response|ReadableStream<Uint8Array>|((writable: WritableStream) => Promise<void>)} data
  * @param {{ onProgress?: (written: number, total: number) => void, total?: number }} [options]
  *   onProgress is called after each streamed chunk; total is 0 when unknown.
  */
@@ -117,18 +120,37 @@ export async function writeFile(dirHandle, name, data, { onProgress, total } = {
   }
   const fileHandle = await dirHandle.getFileHandle(name, { create: true });
   let writable;
+  let locked = null;
   try {
     writable = await fileHandle.createWritable();
     if (data instanceof Blob) {
       await writable.write(data);
       await writable.close();
+    } else if (typeof data === 'function') {
+      // The writer gets a stream of its own; this one stays locked to us.
+      const out = locked = writable.getWriter();
+      let written = 0;
+      let closed = false;
+      await data(new WritableStream({
+        async write(chunk) {
+          await out.write(chunk);
+          // Bytes, or {type: 'write', data, position} as Mediabunny's StreamTarget writes.
+          written += (ArrayBuffer.isView(chunk) ? chunk : chunk.data).byteLength;
+          onProgress?.(written, total ?? 0);
+        },
+        async close() {
+          closed = true;
+          await out.close();
+        },
+      }));
+      if (!closed) await out.close();
     } else {
       const isResponse = data instanceof Response;
       const source = isResponse ? (data.body ?? new Blob([]).stream()) : data;
       await source.pipeThrough(counter(total ?? (isResponse ? bodySize(data) : 0), onProgress)).pipeTo(writable);
     }
   } catch (err) {
-    try { await writable?.abort(); } catch { /* pipeTo already aborted it */ }
+    try { await (locked ?? writable)?.abort(); } catch { /* pipeTo already aborted it */ }
     if (!existed) {
       try { await dirHandle.removeEntry(name); } catch { /* best effort */ }
     }

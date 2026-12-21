@@ -77,6 +77,7 @@ const page = () => `<!doctype html><html><head><title>Video post</title><style>
 <div class="post"><img id="poster" src="${MED}/img/house.jpg"><video id="v3" muted></video></div>
 <div class="post"><video id="v4" src="${MED}/v/player-only.mp4" muted preload="metadata"></video></div>
 <div class="post"><video id="v5" muted autoplay></video></div>
+<div class="post"><video id="v10" muted></video></div>
 <div class="post"><video id="v7" src="${MED}/hls/master.m3u8" muted preload="metadata"></video></div>
 <div class="post"><video id="v8" src="${MED}/v/hotlink.mp4" muted preload="metadata"></video></div>
 <div class="post"><video id="v9" src="${MED}/dash/manifest.mpd" muted preload="metadata"></video></div>
@@ -91,6 +92,8 @@ const page = () => `<!doctype html><html><head><title>Video post</title><style>
   const canvas = Object.assign(document.createElement('canvas'), { width: 320, height: 240 });
   canvas.getContext('2d').fillRect(0, 0, 320, 240);
   document.getElementById('v5').srcObject = canvas.captureStream(5);
+  // A streamed player that hasn't loaded anything yet: its length isn't known.
+  document.getElementById('v10').src = URL.createObjectURL(new MediaSource());
   fetch('${MED}/v/clip.mp4?stream=1').then((r) => r.blob()).then((b) => {
     document.getElementById('v3').src = URL.createObjectURL(b);
   });
@@ -173,7 +176,7 @@ try {
   const extId = new URL(swTarget.url()).host;
   const windowId = await sw.evaluate(async (site) => (await chrome.windows.create({ url: `${site}/page`, width: 1000, height: 900 })).id, SITE);
   const site = await (await browser.waitForTarget((t) => t.url() === `${SITE}/page`)).page();
-  await site.setViewport({ width: 1000, height: 3000 }); // everything in view, so every badge shows
+  await site.setViewport({ width: 1000, height: 3400 }); // everything in view, so every badge shows
   site.on('pageerror', (e) => console.log('  [page error]', e.message));
   // Every player has picked its file, and the stream is attached.
   await site.waitForFunction(() => ['v1', 'v2', 'v4'].every((id) => document.getElementById(id).readyState >= 1)
@@ -280,7 +283,13 @@ try {
   await sleep(800);
   t = await tiles();
   const notes5 = (await overlay()).notes;
-  check('a live stream (srcObject) is not collected and gets the same note', t.length === 2 && notes5.some((n) => /stream/i.test(n)), JSON.stringify(notes5));
+  check('a live stream (srcObject) is not collected, and the note says it is live', t.length === 2 && notes5.some((n) => /live/i.test(n)), JSON.stringify(notes5));
+
+  await sleep(3800);
+  await altClick('#v10');
+  await sleep(800);
+  const notes10 = (await overlay()).notes;
+  check('a streamed video that has not loaded yet gets a note saying to play it first', (await tiles()).length === 2 && notes10.some((n) => /play/i.test(n)), JSON.stringify(notes10));
 
   await altClick('#photo');
   t = await settled(3);

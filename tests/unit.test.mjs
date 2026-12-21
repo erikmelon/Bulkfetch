@@ -250,6 +250,249 @@ test('collect: a video Chrome cannot play gives its first <source> file; one wit
   assert.equal(videoFile({ currentSrc: '', sources: [null] }, base), null);
 });
 
+// ------------------------------------------------------------ video data (content/videodata.js)
+const videoDataCtx = { URL, URLSearchParams };
+vm.runInNewContext(readFileSync(new URL('../extension/content/videodata.js', import.meta.url), 'utf8'), videoDataCtx);
+const { listsFromText, matchVideo, bestParts } = videoDataCtx.TidVideoDataTest;
+
+const CDN = 'https://cdn.test/v';
+/** A DASH manifest as the sites embed it: two video sizes and one audio, in entity-escaped XML. */
+const mpd = (seconds, tag) => `<?xml version="1.0"?><MPD xmlns="urn:mpeg:dash:schema:mpd:2011" mediaPresentationDuration="PT${seconds}S"><Period>`
+  + `<AdaptationSet contentType="video" mimeType="video/mp4">`
+  + `<Representation id="1" bandwidth="600000" width="720" height="1280"><BaseURL>${CDN}/${tag}_v720.mp4?bytestart=0&amp;byteend=999&amp;oh=s1</BaseURL></Representation>`
+  + `<Representation id="2" bandwidth="2400000" width="1080" height="1920"><BaseURL>${CDN}/${tag}_v1080.mp4?oh=s2</BaseURL></Representation>`
+  + `</AdaptationSet><AdaptationSet contentType="audio" mimeType="audio/mp4">`
+  + `<Representation id="3" bandwidth="64000"><BaseURL>${CDN}/${tag}_a.mp4?oh=s3</BaseURL></Representation>`
+  + `</AdaptationSet></Period></MPD>`;
+/** Instagram-shaped: a media object with code, pk, duration, single files and an embedded manifest. */
+const igMedia = (code, seconds, tag) => ({
+  code, pk: `31${code.length}0000000${seconds * 1000}`, video_duration: seconds,
+  video_versions: [{ width: 720, height: 1280, url: `${CDN}/${tag}_single720.mp4?oh=s4` }],
+  video_dash_manifest: mpd(seconds, tag),
+});
+const igResponse = (...media) => JSON.stringify({ data: { connection: { edges: media.map((m) => ({ node: { media: m } })) } } });
+
+test('video data: an Instagram-shaped response gives one list per video, with its files, duration and ids', () => {
+  const lists = plain(listsFromText(igResponse(igMedia('ReelAAA1', 11.113, 'a'))));
+  assert.equal(lists.length, 1);
+  const [l] = lists;
+  assert.deepEqual(l.reps.map((r) => `${r.kind} ${r.w}x${r.h} ${r.url}`), [
+    'video 720x1280 https://cdn.test/v/a_v720.mp4?bytestart=0&byteend=999&oh=s1',
+    'video 1080x1920 https://cdn.test/v/a_v1080.mp4?oh=s2',
+    'audio 0x0 https://cdn.test/v/a_a.mp4?oh=s3',
+  ]);
+  assert.deepEqual(l.singles.map((x) => x.url), ['https://cdn.test/v/a_single720.mp4?oh=s4']);
+  assert.ok(l.durations.some((d) => Math.abs(d - 11.113) < 1e-9), JSON.stringify(l.durations));
+  assert.ok(l.ids.includes('ReelAAA1'), JSON.stringify(l.ids));
+});
+
+/** Facebook-shaped: "for (;;);" prefix, the manifest in dash_manifests[], single files in progressive_urls[], duration in ms two levels up. */
+const fbResponse = (id, ms, tag) => 'for (;;);' + JSON.stringify({ data: { video: {
+  id, playable_duration_in_ms: ms,
+  videoDeliveryResponseFragment: { videoDeliveryResponseResult: {
+    dash_manifests: [{ manifest_xml: mpd(ms / 1000, tag) }],
+    progressive_urls: [
+      { progressive_url: `${CDN}/${tag}_sd.mp4?oe=1`, metadata: { quality: 'SD' } },
+      { progressive_url: `${CDN}/${tag}_hd.mp4?oe=1`, metadata: { quality: 'HD' } },
+    ],
+  } },
+} } });
+
+test('video data: a Facebook-shaped response gives the manifest, the single files next to it, and the duration in seconds', () => {
+  const lists = plain(listsFromText(fbResponse('1234567890123', 57910, 'f')));
+  assert.equal(lists.length, 1);
+  const [l] = lists;
+  assert.equal(l.reps.length, 3);
+  assert.deepEqual(l.singles.map((x) => x.url), ['https://cdn.test/v/f_sd.mp4?oe=1', 'https://cdn.test/v/f_hd.mp4?oe=1']);
+  // From playable_duration_in_ms and from the manifest: both in seconds.
+  assert.ok(l.durations.length === 2 && l.durations.every((d) => Math.abs(d - 57.91) < 1e-9), JSON.stringify(l.durations));
+  assert.ok(l.ids.includes('1234567890123'));
+});
+
+test('video data: lists of {base_url, ...} objects and one JSON object per line are read too; other text gives nothing', () => {
+  const line1 = JSON.stringify({ media: { code: 'PostBBB2', video_duration: 9.5, items: [
+    // A DASH entry's other URLs (here a backup copy) are video only: not single files with sound.
+    { base_url: `${CDN}/b_v.mp4`, backup_url: `${CDN}/b_v_backup.mp4`, width: 1440, height: 2560, bandwidth: 3000000, mime_type: 'video/mp4' },
+    { base_url: `${CDN}/b_a.mp4`, bandwidth: 96000, mime_type: 'audio/mp4' },
+  ] } });
+  const lists = plain(listsFromText(`${line1}\nnot json\n${igResponse(igMedia('ReelCCC3', 15, 'c'))}`));
+  assert.equal(lists.length, 2);
+  assert.deepEqual(lists[0].reps.map((r) => `${r.kind} ${r.w} ${r.bw} ${r.name}`), ['video 1440 3000000 b_v.mp4', 'audio 0 96000 b_a.mp4']);
+  assert.ok(lists[0].ids.includes('PostBBB2') && lists[0].durations.includes(9.5));
+  assert.deepEqual(lists[0].singles, []);
+  assert.deepEqual(plain(listsFromText('<html>no data</html>')), []);
+  assert.deepEqual(plain(listsFromText(JSON.stringify({ a: { b: 'https://cdn.test/v/x.mp4' } }))), []);
+});
+
+test('video data: manifests without an XML declaration, durations in hours and minutes, string single files; template-only entries and short ids are left out', () => {
+  const manifest = '<MPD mediaPresentationDuration="PT1H2M5.5S"><Period><AdaptationSet mimeType="video/mp4">'
+    + '<Representation width="1920" height="1080" bandwidth="5000000"><BaseURL>https://cdn.test/v/long.mp4</BaseURL></Representation>'
+    + '<Representation width="3840" height="2160"><SegmentTemplate media="seg-$Number$.m4s"/></Representation>'
+    + '</AdaptationSet></Period></MPD>';
+  const lists = plain(listsFromText(JSON.stringify({ video: {
+    id: 42, video_id: '5551234567', dash_manifest: manifest,
+    browser_native_hd_url: 'https://cdn.test/v/long_hd.mp4?oe=1', thumbnail: 'https://cdn.test/v/poster.jpg',
+  } })));
+  assert.equal(lists.length, 1);
+  const [l] = lists;
+  assert.deepEqual(l.reps.map((r) => r.name), ['long.mp4']);
+  assert.ok(l.durations.includes(3725.5), JSON.stringify(l.durations));
+  assert.deepEqual(l.singles.map((x) => x.url), ['https://cdn.test/v/long_hd.mp4?oe=1']);
+  assert.deepEqual(l.ids, ['5551234567']);
+});
+
+test('video data: relative BaseURLs resolve through the manifest\'s own BaseURLs, then the address the data came from', () => {
+  const manifest = '<?xml version="1.0"?><MPD mediaPresentationDuration="PT9S"><BaseURL>https://cdn.test/x/</BaseURL><Period>'
+    + '<AdaptationSet mimeType="video/mp4"><Representation width="640" height="360"><BaseURL>R_v360.mp4?oh=1</BaseURL></Representation></AdaptationSet>'
+    + '<AdaptationSet mimeType="audio/mp4"><BaseURL>sound/</BaseURL><Representation bandwidth="64000"><BaseURL>R_a.mp4</BaseURL></Representation></AdaptationSet>'
+    // Only web addresses count.
+    + '<AdaptationSet mimeType="video/mp4"><Representation width="9999" height="9999"><BaseURL>javascript:void(0)</BaseURL></Representation></AdaptationSet>'
+    + '</Period></MPD>';
+  const [l] = plain(listsFromText(JSON.stringify({ media: { code: 'ReelRRR1', dash: manifest } }), 'https://site.test/reels/ReelRRR1/'));
+  assert.deepEqual(l.reps.map((r) => r.url), ['https://cdn.test/x/R_v360.mp4?oh=1', 'https://cdn.test/x/sound/R_a.mp4']);
+  const bare = manifest.replace('<BaseURL>https://cdn.test/x/</BaseURL>', '');
+  const [m] = plain(listsFromText(JSON.stringify({ media: { code: 'ReelRRR1', dash: bare } }), 'https://site.test/reels/ReelRRR1/'));
+  assert.deepEqual(m.reps.map((r) => r.url), ['https://site.test/reels/ReelRRR1/R_v360.mp4?oh=1', 'https://site.test/reels/ReelRRR1/sound/R_a.mp4']);
+});
+
+test('video data: a bare DASH manifest (as a player fetches it) gives one list, its files relative to the manifest', () => {
+  const manifest = '<?xml version="1.0"?>\n<MPD mediaPresentationDuration="PT12.5S"><Period>'
+    + '<AdaptationSet mimeType="video/mp4"><Representation width="1280" height="720"><BaseURL>J_v720.mp4</BaseURL></Representation></AdaptationSet>'
+    + '<AdaptationSet mimeType="audio/mp4"><Representation bandwidth="96000"><BaseURL>J_a.mp4</BaseURL></Representation></AdaptationSet>'
+    + '</Period></MPD>';
+  const lists = plain(listsFromText(manifest, 'https://cdn.test/m/J.mpd?sig=1'));
+  assert.equal(lists.length, 1);
+  assert.deepEqual(lists[0].reps.map((r) => r.url), ['https://cdn.test/m/J_v720.mp4', 'https://cdn.test/m/J_a.mp4']);
+  assert.deepEqual(lists[0].durations, [12.5]);
+});
+
+test('video data: data a script assigns (window.__STATE__ = {...}) is read too', () => {
+  const media = { ...igMedia('ReelJJJ1', 21.5, 'j'), caption: 'only a } in this text' };
+  const script = `window.__SETTINGS__ = { locale: 'en' };\nwindow.__STATE__ = ${igResponse(media)};\nrender("{ not json }");`;
+  const lists = plain(listsFromText(script));
+  assert.equal(lists.length, 1);
+  assert.ok(lists[0].ids.includes('ReelJJJ1'));
+  // JSON inside a JavaScript object literal (not JSON itself) is found too.
+  const literal = `App.init({ el: '#root', onReady() { start(); }, state: ${igResponse(igMedia('ReelKKK2', 8, 'k'))} });`;
+  assert.ok(plain(listsFromText(literal)).some((l) => l.ids.includes('ReelKKK2')));
+});
+
+test('video data: a thumbnail track in the manifest is not a video', () => {
+  const manifest = '<MPD mediaPresentationDuration="PT9S"><Period>'
+    + '<AdaptationSet contentType="image" mimeType="image/jpeg"><Representation width="3840" height="2160"><BaseURL>https://cdn.test/v/tiles.jpg</BaseURL></Representation></AdaptationSet>'
+    + '<AdaptationSet mimeType="video/mp4"><Representation width="640" height="360"><BaseURL>https://cdn.test/v/t_v.mp4</BaseURL></Representation></AdaptationSet>'
+    + '</Period></MPD>';
+  const [l] = plain(listsFromText(JSON.stringify({ media: { code: 'ReelTTT1', dash: manifest } })));
+  assert.deepEqual(l.reps.filter((r) => r.kind === 'video').map((r) => r.name), ['t_v.mp4']);
+});
+
+test('video data: a field next to the manifest that names one of its own files is not a single file', () => {
+  const lists = plain(listsFromText(JSON.stringify({ media: { code: 'PostEEE5', video_url: `${CDN}/e_v.mp4`, items: [
+    { base_url: `${CDN}/e_v.mp4`, width: 720, height: 1280, mime_type: 'video/mp4' },
+    { base_url: `${CDN}/e_a.mp4`, mime_type: 'audio/mp4' },
+  ] } })));
+  assert.equal(lists.length, 1);
+  assert.deepEqual(lists[0].singles, []);
+});
+
+const listOf = (code, seconds, tag) => listsFromText(igResponse(igMedia(code, seconds, tag)))[0];
+const codeOf = (l) => l?.ids.find((id) => /^Reel/.test(id)) ?? null;
+
+test('match: the nearest duration within 0.05 s wins when it is clearly nearer than the next', () => {
+  // Durations from live run 4: the clicked reel's element said 11.113332.
+  const lists = [listOf('ReelAAA1', 11.113334, 'a'), listOf('ReelBBB2', 13.001723, 'b'), listOf('ReelCCC3', 11.1209, 'c')];
+  assert.equal(codeOf(matchVideo(lists, { duration: 11.113332, names: [] })), 'ReelAAA1');
+});
+
+test('match: equal durations are told apart by the id in the post link or the page URL', () => {
+  // Many reels are exactly 15 s long.
+  const lists = [listOf('ReelAAA1', 15, 'a'), listOf('ReelBBB2', 15, 'b')];
+  assert.equal(codeOf(matchVideo(lists, { duration: 15.0003, own: ['someaccount', 'ReelBBB2'] })), 'ReelBBB2');
+  assert.equal(codeOf(matchVideo(lists, { duration: 15.0003, page: ['reels', 'ReelAAA1'] })), 'ReelAAA1');
+});
+
+test('match: in a feed, a video named by another post\'s link is not the clicked one', () => {
+  const lists = [listOf('ReelAAA1', 15, 'a'), listOf('ReelBBB2', 15, 'b')];
+  // The clicked post's own link isn't in the data seen; the only list that is near belongs to the next post.
+  assert.equal(matchVideo([lists[1]], { duration: 15, own: ['ReelZZZ9'], others: ['ReelBBB2'] }), null);
+  // Its own link names it, the feed's other links name the others.
+  assert.equal(codeOf(matchVideo(lists, { duration: 15, own: ['ReelAAA1'], others: ['ReelAAA1', 'ReelBBB2'] })), 'ReelAAA1');
+  assert.equal(codeOf(matchVideo(lists, { duration: 15, own: [], others: ['ReelAAA1'] })), 'ReelBBB2');
+});
+
+test('match: the same video seen in two responses counts once', () => {
+  const lists = [listOf('ReelAAA1', 15, 'a'), listOf('ReelAAA1', 15, 'a'), listOf('ReelBBB2', 21, 'b')];
+  assert.equal(codeOf(matchVideo(lists, { duration: 15, names: [] })), 'ReelAAA1');
+});
+
+test('match: the page URL counts as the clicked video\'s own, even when the feed beside it links there too', () => {
+  const lists = [listOf('ReelAAA1', 15, 'a'), listOf('ReelBBB2', 15, 'b')];
+  assert.equal(codeOf(matchVideo(lists, { duration: 15, page: ['reels', 'ReelAAA1'], others: ['ReelAAA1', 'ReelBBB2'] })), 'ReelAAA1');
+});
+
+test('match: two videos whose files share names in different folders are two videos', () => {
+  const at = (dir, code) => ({ reps: [
+    { kind: 'video', w: 640, h: 360, bw: 0, url: `${CDN}/${dir}/Q_v360.mp4`, name: 'Q_v360.mp4' },
+    { kind: 'audio', w: 0, h: 0, bw: 0, url: `${CDN}/${dir}/Q_a.mp4`, name: 'Q_a.mp4' },
+  ], singles: [], durations: [15], ids: [code] });
+  assert.equal(matchVideo([at('k1', 'ReelKKK1'), at('l2', 'ReelLLL2')], { duration: 15, own: ['ReelKKK1'] })?.ids[0], 'ReelKKK1');
+});
+
+test('match: a tie the links cannot break is broken by the files the page fetched', () => {
+  const lists = [listOf('ReelAAA1', 15, 'a'), listOf('ReelBBB2', 15, 'b')];
+  assert.equal(codeOf(matchVideo(lists, { duration: 15, names: ['a_v720.mp4', 'a_a.mp4'] })), 'ReelAAA1');
+});
+
+test('match: no answer when nothing is near, when a tie stays a tie, or when the duration is unknown', () => {
+  const a = listOf('ReelAAA1', 15, 'a');
+  const b = listOf('ReelBBB2', 15, 'b');
+  assert.equal(matchVideo([a, b], { duration: 15.06, own: ['ReelAAA1'] }), null);
+  // Live runs: a video's own data was at most 0.015 s off. Another reel 0.025 s longer is not it.
+  assert.equal(matchVideo([listOf('ReelOTH9', 15.025, 'o')], { duration: 15 }), null);
+  assert.equal(codeOf(matchVideo([listOf('ReelOWN1', 20.014, 'o')], { duration: 20 })), 'ReelOWN1');
+  assert.equal(matchVideo([a, b], { duration: 15, names: ['a_a.mp4', 'b_a.mp4'] }), null);
+  // Two near but not clearly apart: 0.010 vs 0.012 s away.
+  assert.equal(matchVideo([listOf('ReelAAA1', 20.010, 'a'), listOf('ReelBBB2', 19.988, 'b')], { duration: 20, names: [] }), null);
+  assert.equal(matchVideo([a], { duration: NaN, names: [] }), null);
+  assert.equal(matchVideo([], { duration: 15, names: [] }), null);
+});
+
+test('best parts: the largest video file and the best audio file', () => {
+  assert.deepEqual(plain(bestParts(listOf('ReelAAA1', 15, 'a'))),
+    { video: 'https://cdn.test/v/a_v1080.mp4?oh=s2', audio: 'https://cdn.test/v/a_a.mp4?oh=s3', width: 1080, height: 1920 });
+});
+
+const repsList = (reps, singles = []) => ({ reps: reps.map((r) => ({ bw: 0, w: 0, h: 0, name: r.url.split('/').pop(), ...r })), singles, durations: [15], ids: [] });
+
+test('best parts: at the same size the higher bitrate wins, and the best audio is the one with the highest bitrate', () => {
+  const l = repsList([
+    { kind: 'video', w: 1080, h: 1920, bw: 1000000, url: `${CDN}/v_low.mp4` },
+    { kind: 'video', w: 1080, h: 1920, bw: 2500000, url: `${CDN}/v_high.mp4` },
+    { kind: 'audio', bw: 64000, url: `${CDN}/a_64.mp4` },
+    { kind: 'audio', bw: 128000, url: `${CDN}/a_128.mp4` },
+  ]);
+  assert.deepEqual(plain(bestParts(l)), { video: `${CDN}/v_high.mp4`, audio: `${CDN}/a_128.mp4`, width: 1080, height: 1920 });
+});
+
+test('best parts: byte-range parameters are removed, so the whole file is fetched; other parameters are kept exactly', () => {
+  const l = repsList([
+    { kind: 'video', w: 1440, h: 2560, url: `${CDN}/v.mp4?_nc_cat=1&bytestart=0&byteend=81231&oh=x%2Cy&oe=2` },
+    { kind: 'audio', bw: 96000, url: `${CDN}/a.mp4?bytestart=900&byteend=2000&oh=z` },
+  ]);
+  assert.deepEqual(plain(bestParts(l)), { video: `${CDN}/v.mp4?_nc_cat=1&oh=x%2Cy&oe=2`, audio: `${CDN}/a.mp4?oh=z`, width: 1440, height: 2560 });
+});
+
+test('best parts: with no audio file in the list, the largest single file (which has sound) wins over a silent one', () => {
+  const l = repsList([{ kind: 'video', w: 1080, h: 1920, url: `${CDN}/silent.mp4` }],
+    [{ url: `${CDN}/s480.mp4?oe=1`, w: 480, h: 854 }, { url: `${CDN}/s720.mp4?bytestart=0&oe=1`, w: 720, h: 1280 }]);
+  assert.deepEqual(plain(bestParts(l)), { video: `${CDN}/s720.mp4?oe=1`, audio: null, width: 720, height: 1280 });
+});
+
+test('best parts: a list with only a video file (a silent post) gives that file alone', () => {
+  const l = repsList([{ kind: 'video', w: 720, h: 900, url: `${CDN}/v.mp4?bytestart=0&byteend=9` }]);
+  assert.deepEqual(plain(bestParts(l)), { video: `${CDN}/v.mp4`, audio: null, width: 720, height: 900 });
+});
+
 // ------------------------------------------------------------ streamed saves
 import { writeFile } from '../extension/lib/folder.js';
 import { peekBytes, idleAbort } from '../extension/lib/stream.js';
@@ -283,8 +526,10 @@ function chunked(data, size, { failAt = -1 } = {}) {
  */
 function fakeDir(initial = {}, { failAfterBytes = Infinity } = {}) {
   const files = new Map(Object.entries(initial));
-  return {
+  const dir = {
     files,
+    /** Writables neither closed nor aborted: Chrome would leave their swap file behind. */
+    open: 0,
     async getFileHandle(name, { create = false } = {}) {
       if (!files.has(name)) {
         if (!create) throw new DOMException('not found', 'NotFoundError');
@@ -292,16 +537,25 @@ function fakeDir(initial = {}, { failAfterBytes = Infinity } = {}) {
       }
       return {
         async createWritable() {
-          const parts = [];
+          dir.open++;
+          let content = new Uint8Array();
+          let at = 0;
           let written = 0;
           const w = new WritableStream({
+            // Like FileSystemWritableFileStream: bytes, a Blob, or {type: 'write', data, position}.
             async write(chunk) {
-              const b = chunk instanceof Blob ? new Uint8Array(await chunk.arrayBuffer()) : new Uint8Array(chunk);
+              const positioned = chunk && !(chunk instanceof Blob) && !ArrayBuffer.isView(chunk) && chunk.type === 'write';
+              const raw = positioned ? chunk.data : chunk;
+              const b = raw instanceof Blob ? new Uint8Array(await raw.arrayBuffer()) : new Uint8Array(raw.buffer ? raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength) : raw);
               written += b.length;
               if (written > failAfterBytes) throw new DOMException('disk full', 'QuotaExceededError');
-              parts.push(b);
+              if (positioned && typeof chunk.position === 'number') at = chunk.position;
+              if (at + b.length > content.length) content = concat([content, new Uint8Array(at + b.length - content.length)]);
+              content.set(b, at);
+              at += b.length;
             },
-            close() { files.set(name, concat(parts)); },
+            close() { dir.open--; files.set(name, content); },
+            abort() { dir.open--; },
           });
           // FileSystemWritableFileStream also has write() on the stream itself.
           w.write = async (data) => {
@@ -314,6 +568,7 @@ function fakeDir(initial = {}, { failAfterBytes = Infinity } = {}) {
     },
     async removeEntry(name) { files.delete(name); },
   };
+  return dir;
 }
 
 test('writeFile: a Blob is written as before', async () => {
@@ -353,6 +608,51 @@ test('writeFile: a download that breaks off leaves no new file and keeps an old 
   assert.equal(dir.files.has('new.mp4'), false);
   await assert.rejects(writeFile(dir, 'old.mp4', chunked(bytesOf(5000), 1000, { failAt: 3 })), /network error/);
   assert.deepEqual(dir.files.get('old.mp4'), bytesOf(5, 9));
+});
+
+/** A writer function, as the video join gives: writes `parts` into the stream it is handed. */
+const writerOf = (parts, { failAt = -1, close = true } = {}) => async (writable) => {
+  const w = writable.getWriter();
+  for (let i = 0; i < parts.length; i++) {
+    if (i === failAt) throw new TypeError('join failed');
+    await w.write(parts[i]);
+  }
+  if (close) await w.close();
+  else w.releaseLock();
+};
+
+test('writeFile: a writer function writes the file, with progress against the given total', async () => {
+  const dir = fakeDir();
+  const seen = [];
+  await writeFile(dir, 'j.mp4', writerOf([bytesOf(100), bytesOf(50, 3)]), { total: 150, onProgress: (...a) => seen.push(a) });
+  assert.deepEqual(dir.files.get('j.mp4'), concat([bytesOf(100), bytesOf(50, 3)]));
+  assert.deepEqual(seen, [[100, 150], [150, 150]]);
+});
+
+test('writeFile: a writer that fails leaves no new file and keeps an old one', async () => {
+  const dir = fakeDir({ 'old.mp4': bytesOf(5, 9) });
+  await assert.rejects(writeFile(dir, 'new.mp4', writerOf([bytesOf(10), bytesOf(10)], { failAt: 1 })), /join failed/);
+  assert.equal(dir.files.has('new.mp4'), false);
+  await assert.rejects(writeFile(dir, 'old.mp4', writerOf([bytesOf(10), bytesOf(10)], { failAt: 1 })), /join failed/);
+  assert.deepEqual(dir.files.get('old.mp4'), bytesOf(5, 9));
+  assert.equal(dir.open, 0, 'every writable is closed or aborted');
+});
+
+test('writeFile: a writer may write by position, as the video join does, and may leave closing to writeFile', async () => {
+  const dir = fakeDir();
+  const seen = [];
+  await writeFile(dir, 'p.mp4', async (writable) => {
+    const w = writable.getWriter();
+    await w.write({ type: 'write', data: bytesOf(8), position: 0 });
+    await w.write({ type: 'write', data: bytesOf(4, 7), position: 8 });
+    await w.write({ type: 'write', data: Uint8Array.of(9, 9), position: 2 }); // a header patched at the end
+    w.releaseLock();
+  }, { onProgress: (...a) => seen.push(a) });
+  const want = concat([bytesOf(8), bytesOf(4, 7)]);
+  want.set([9, 9], 2);
+  assert.deepEqual(dir.files.get('p.mp4'), want);
+  assert.deepEqual(seen.map(([n]) => n), [8, 12, 14]);
+  assert.equal(dir.open, 0);
 });
 
 test('writeFile: a failing disk stops the download and reports the disk error', async () => {

@@ -9,8 +9,10 @@
 // The image under the pointer is found even beneath invisible overlays, and
 // the largest size the page offers is chosen by loading each candidate and
 // measuring it. VSCO thumbnails also get their original (the URL without ?w=).
-// A <video> that plays a file is collected as that file; a streamed one
-// (blob:, data:, srcObject) is not yet, and gets a note.
+// A <video> that plays a file is collected as that file. For a streamed one
+// (blob:, data:, srcObject) the video data hook (content/videodata.js, in the
+// page's world) is asked which files it plays: the best video file and its
+// audio file, joined into one MP4 when saving.
 //
 // Not an ES module: injected files are classic scripts. The pure helpers are
 // exposed for the unit tests when the file runs outside an extension.
@@ -174,6 +176,11 @@
   };
   // Pages that build themselves with scripts move images without scrolling, so redraw now and then too.
   const timer = setInterval(scheduleDraw, 500);
+  // Tells the video data hook (content/videodata.js) that collect mode is still on in this tab.
+  const ALIVE_EVERY_MS = 5000;
+  const sayAlive = () => dispatchEvent(new CustomEvent('tid-video-alive'));
+  sayAlive();
+  const aliveTimer = setInterval(sayAlive, ALIVE_EVERY_MS);
 
   function flash(el) {
     const r = el.getBoundingClientRect();
@@ -243,6 +250,62 @@
     return null;
   }
 
+  const ASK_TIMEOUT_MS = 3000;
+  const NOT_FOUND_NOTE = 'This streamed video’s files aren’t in the page data seen so far. Reload the page with this panel open, then Alt+click it again.';
+  const LIVE_NOTE = 'This is a live stream. Live streams can’t be collected.';
+  const NOT_LOADED_NOTE = 'This video hasn’t loaded yet. Play it for a moment, then Alt+click it again.';
+
+  /**
+   * Ids that may name the clicked video in page data: from the links in its
+   * own post (the largest box around it that holds no other video), from the
+   * links of the posts around that, and from the page URL.
+   */
+  function linkTokens(el) {
+    const partsOf = (url) => {
+      try {
+        const u = new URL(url, location.href);
+        return [...u.pathname.split('/'), ...u.searchParams.values()].filter((p) => p.length >= 5);
+      } catch { return []; }
+    };
+    const own = new Set();
+    const others = new Set();
+    const linksIn = (box) => (box instanceof HTMLAnchorElement ? [box, ...box.querySelectorAll('a[href]')] : box.querySelectorAll('a[href]'));
+    let post = el;
+    while (post.parentElement && post.parentElement.querySelectorAll('video').length <= 1) post = post.parentElement;
+    const page = partsOf(location.href);
+    // The only video on the page: its "post" would be the whole page, and its
+    // own link can't be told from a sidebar's. So links count neither way
+    // there; the page address, the length and the fetched files decide.
+    if (!post.parentElement) return { own: [], others: [], page };
+    // A post that is itself a link (a card) counts its own link.
+    for (const a of linksIn(post)) for (const p of partsOf(a.href)) own.add(p);
+    let box = post.parentElement;
+    for (let depth = 0; box && depth < 14 && others.size < 300; depth++, box = box.parentElement) {
+      for (const a of linksIn(box)) for (const p of partsOf(a.href)) if (!own.has(p)) others.add(p);
+    }
+    return { own: [...own], others: [...others], page };
+  }
+
+  /** Asks the video data hook for a streamed video's files; null when it has no answer. */
+  function askVideoData(video) {
+    return new Promise((resolve) => {
+      const id = `${Date.now()}-${Math.random()}`;
+      const finish = (parts) => {
+        removeEventListener('tid-video-answer', onAnswer);
+        clearTimeout(timer);
+        resolve(parts);
+      };
+      function onAnswer(e) {
+        let answer;
+        try { answer = JSON.parse(e.detail); } catch { return; }
+        if (answer?.id === id) finish(answer.parts && typeof answer.parts.video === 'string' ? answer.parts : null);
+      }
+      const timer = setTimeout(() => finish(null), ASK_TIMEOUT_MS);
+      addEventListener('tid-video-answer', onAnswer);
+      dispatchEvent(new CustomEvent('tid-video-query', { detail: JSON.stringify({ id, duration: video.duration, ...linkTokens(video) }) }));
+    });
+  }
+
   /** Loads the URL as an image, as the page itself would, to read its real size. */
   function measure(c) {
     return new Promise((resolve) => {
@@ -278,10 +341,6 @@
       note('No image here.');
       return;
     }
-    if (hit.streamed) {
-      note('This video is streamed, not played from a file, so it can’t be collected yet.');
-      return;
-    }
     const known = urlOf.get(hit.el);
     if (known && picked.get(known) === hit.el) {
       // Not answered by the panel yet: a quick second click is ignored, so a
@@ -293,6 +352,11 @@
       port.postMessage({ type: 'unpick', url: known });
       return;
     }
+    if (hit.streamed && !Number.isFinite(hit.el.duration)) {
+      // NaN: nothing loaded yet; Infinity: a live stream. Neither can be found by its length.
+      note(hit.el.duration === Infinity ? LIVE_NOTE : NOT_LOADED_NOTE);
+      return;
+    }
     // A quick second Alt+click while the first is still measuring is ignored,
     // so a double-click doesn't add and then remove the photo.
     if (measuring.has(hit.el)) return;
@@ -302,13 +366,20 @@
     picked.set(placeholder, hit.el);
     pending.add(placeholder);
     scheduleDraw();
-    // A video plays one file; there are no sizes to compare.
-    if (!hit.video) await Promise.all(hit.candidates.map(measure));
+    let best = null;
+    if (hit.streamed) {
+      const parts = await askVideoData(hit.el);
+      if (parts) best = { url: parts.video, audio: parts.audio, width: parts.width, height: parts.height };
+    } else {
+      // A video plays one file; there are no sizes to compare.
+      if (!hit.video) await Promise.all(hit.candidates.map(measure));
+      best = chooseLargest(hit.candidates);
+    }
     measuring.delete(hit.el);
     picked.delete(placeholder);
     pending.delete(placeholder);
-    const best = chooseLargest(hit.candidates);
     if (!best) {
+      if (hit.streamed) note(NOT_FOUND_NOTE);
       scheduleDraw();
       return;
     }
@@ -319,7 +390,9 @@
     scheduleDraw();
     port.postMessage({
       type: 'pick',
-      kind: hit.video ? 'video' : 'image',
+      // 'streamed': url is the best video file, audio its audio file (or null when the video file has sound).
+      kind: hit.streamed ? 'streamed' : hit.video ? 'video' : 'image',
+      audio: best.audio ?? null,
       url: best.url,
       width: best.width,
       height: best.height,
@@ -367,8 +440,11 @@
     removeEventListener('scroll', scheduleDraw, { capture: true });
     removeEventListener('resize', scheduleDraw);
     clearInterval(timer);
+    clearInterval(aliveTimer);
     if (frame) cancelAnimationFrame(frame);
     host.remove();
+    // Collect mode is over: the video data hook restores the page's fetch and XHR.
+    dispatchEvent(new CustomEvent('tid-video-stop'));
     globalThis.__tidCollectActive = false;
   });
 })();
