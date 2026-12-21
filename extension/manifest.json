@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Tab Image Downloader",
-  "version": "1.3.0",
-  "description": "Save the images and video files in your selected tabs, or images Alt+clicked on pages, into a folder, named like House_01.jpg.",
+  "version": "1.4.0",
+  "description": "Save the images and video files in your selected tabs, or those you Alt+click on pages, into a folder, named like House_01.jpg.",
   "minimum_chrome_version": "116",
   "permissions": ["tabs", "sidePanel", "scripting", "storage"],
   "host_permissions": ["<all_urls>"],

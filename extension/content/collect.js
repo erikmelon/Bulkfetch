@@ -9,6 +9,8 @@
 // The image under the pointer is found even beneath invisible overlays, and
 // the largest size the page offers is chosen by loading each candidate and
 // measuring it. VSCO thumbnails also get their original (the URL without ?w=).
+// A <video> that plays a file is collected as that file; a streamed one
+// (blob:, data:, srcObject) is not yet, and gets a note.
 //
 // Not an ES module: injected files are classic scripts. The pure helpers are
 // exposed for the unit tests when the file runs outside an extension.
@@ -56,7 +58,24 @@
     return best;
   }
 
-  const api = { parseSrcset, originalVariants, chooseLargest };
+  /**
+   * The file a <video> plays: a page URL, a stream (blob:, data:, srcObject),
+   * or null when it has no source at all.
+   * @param {{currentSrc: string, sources: (string|null)[], srcObject?: boolean}} v
+   *   sources: the src of each <source> child, in order
+   * @returns {{url: string} | {streamed: true} | null}
+   */
+  function videoFile(v, base) {
+    if (v.srcObject) return { streamed: true };
+    // What plays wins. When Chrome can play none of the <source> files,
+    // currentSrc stays empty and the first one is still worth saving.
+    const url = v.currentSrc || v.sources.find(Boolean);
+    if (!url) return null;
+    if (/^(blob|data):/i.test(url)) return { streamed: true };
+    return { url: absUrl(url, base) };
+  }
+
+  const api = { parseSrcset, originalVariants, chooseLargest, videoFile };
   if (typeof chrome === 'undefined' || !chrome.runtime?.id) {
     globalThis.TidCollectTest = api;
     return;
@@ -201,6 +220,16 @@
         }
         add(el.getAttribute('src'));
         add(el.currentSrc, true);
+      } else if (el instanceof HTMLVideoElement) {
+        const file = videoFile({
+          currentSrc: el.currentSrc,
+          sources: [...el.querySelectorAll('source')].map((s) => s.getAttribute('src')),
+          srcObject: !!el.srcObject,
+        }, base);
+        // A streamed video is the click's target: don't take the poster behind it.
+        if (file?.streamed) return { el, streamed: true };
+        // The panel's tile reads the video's size itself.
+        if (file) return { el, video: true, candidates: [{ url: file.url, shown: true, width: 0, height: 0 }] };
       } else if (el instanceof SVGImageElement) {
         add(el.href.baseVal, true);
       } else {
@@ -249,8 +278,15 @@
       note('No image here.');
       return;
     }
+    if (hit.streamed) {
+      note('This video is streamed, not played from a file, so it can’t be collected yet.');
+      return;
+    }
     const known = urlOf.get(hit.el);
-    if (known && picked.get(known) === hit.el && known in labels) {
+    if (known && picked.get(known) === hit.el) {
+      // Not answered by the panel yet: a quick second click is ignored, so a
+      // double-click doesn't add and then remove it.
+      if (!(known in labels)) return;
       picked.delete(known);
       confirmed.delete(known);
       scheduleDraw();
@@ -266,7 +302,8 @@
     picked.set(placeholder, hit.el);
     pending.add(placeholder);
     scheduleDraw();
-    await Promise.all(hit.candidates.map(measure));
+    // A video plays one file; there are no sizes to compare.
+    if (!hit.video) await Promise.all(hit.candidates.map(measure));
     measuring.delete(hit.el);
     picked.delete(placeholder);
     pending.delete(placeholder);
@@ -282,6 +319,7 @@
     scheduleDraw();
     port.postMessage({
       type: 'pick',
+      kind: hit.video ? 'video' : 'image',
       url: best.url,
       width: best.width,
       height: best.height,
