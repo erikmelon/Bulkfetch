@@ -66,7 +66,7 @@
   }
   const MPD_START = /^\s*(<\?xml|<MPD)/;
   // Text that may hold a quality list. Plain "MPD", because JSON often escapes the "<" (as \u003C).
-  const LIST_HINT = /MPD|base_url/;
+  const LIST_HINT = /MPD|base_url|bitrateInfo/;
   const mpdDuration = (xml) => {
     const m = /mediaPresentationDuration="PT(?:(\d+)H)?(?:(\d+)M)?(?:([\d.]+)S)?"/.exec(xml);
     return m ? Number(m[1] || 0) * 3600 + Number(m[2] || 0) * 60 + Number(m[3] || 0) : 0;
@@ -105,6 +105,33 @@
     return { durations: [...durations], ids: [...ids] };
   }
 
+  /**
+   * A video object that lists its qualities as bitrateInfo[]: files with sound
+   * ("mp4"), and possibly silent ones ("dash") with their sound in
+   * bitrateAudioInfo[]. Its length is only given in whole seconds, too coarse
+   * to tell videos apart, so the list has none and only `post`, the id of the
+   * post it belongs to, ties it to a <video>.
+   * @param {object} item the object that holds the video: the post
+   */
+  function bitrateList(video, item) {
+    const reps = [];
+    const singles = [];
+    for (const q of video.bitrateInfo) {
+      const { Width, Height, UrlList } = q?.PlayAddr ?? {};
+      // The play link among them gives a web page, not the file.
+      const url = [UrlList].flat().find((u) => typeof u === 'string' && !u.includes('/aweme/v1/play'));
+      if (!url || /bytevc2/i.test(q.CodecType)) continue; // H.266: Chrome can't play it
+      const file = { w: Number(Width) || 0, h: Number(Height) || 0, bw: Number(q.Bitrate) || 0, url };
+      if (/^dash$/i.test(q.Format)) reps.push({ kind: 'video', ...file, name: fileName(url) });
+      else singles.push(file);
+    }
+    for (const a of video.bitrateAudioInfo ?? []) {
+      const url = a?.UrlList?.MainUrl;
+      if (url) reps.push({ kind: 'audio', w: 0, h: 0, bw: Number(a.Bitrate) || 0, url, name: fileName(url) });
+    }
+    return { reps, singles, durations: [], ids: [], post: String(video.id || item?.id || '') };
+  }
+
   function walk(node, parent, out, base, depth = 0, chain = []) {
     if (!node || typeof node !== 'object' || depth > 80) return;
     if (Array.isArray(node)) {
@@ -112,6 +139,7 @@
       return;
     }
     const ancestors = [node, ...chain].slice(0, 5);
+    if (Array.isArray(node.bitrateInfo)) out.push(bitrateList(node, chain[0]));
     for (const v of Object.values(node)) {
       let reps = null;
       let xmlDuration = 0;
@@ -143,7 +171,7 @@
    * object per line, or a bare DASH manifest). `base` is the address it
    * came from, for relative URLs.
    * @returns {{reps: {kind: string, w: number, h: number, bw: number, url: string, name: string}[],
-   *            singles: {url: string, w: number, h: number}[], durations: number[], ids: string[]}[]}
+   *            singles: {url: string, w: number, h: number}[], durations: number[], ids: string[], post?: string}[]}
    */
   function listsFromText(text, base) {
     const out = [];
@@ -213,11 +241,12 @@
 
   /**
    * The list for the clicked video, or null when the data doesn't say which.
-   * @param {{duration: number, own?: string[], others?: string[], page?: string[], names?: string[]}} clicked
+   * @param {{duration: number, player?: string[], own?: string[], others?: string[], page?: string[], names?: string[]}} clicked
+   *   player: ids on the element the clicked video sits in;
    *   own: ids from the links in the clicked video's post; others: from the links of the posts
    *   around it; page: from the page URL; names: media file names the page fetched
    */
-  function matchVideo(lists, { duration, own = [], others = [], page = [], names = [] }) {
+  function matchVideo(lists, { duration, player = [], own = [], others = [], page = [], names = [] }) {
     const ownIds = new Set([...own, ...page]);
     const otherIds = new Set(others);
     // A list another post's link names (and the clicked post's doesn't) is that post's video.
@@ -239,7 +268,9 @@
     const fetched = new Set(names);
     const byFiles = near.filter((l) => l.reps.some((r) => fetched.has(r.name)));
     if (byFiles.length === 1) return byFiles[0];
-    return null;
+    // Lists without a length: only the post id on the player says whose they
+    // are. The newest, as its signed links live longest.
+    return lists.findLast((l) => l.post && player.includes(l.post)) ?? null;
   }
 
   /**
@@ -263,9 +294,9 @@
     const largest = (a, b) => (b.w * b.h - a.w * a.h) || (b.bw - a.bw);
     const [video] = list.reps.filter((r) => r.kind === 'video').sort(largest);
     const [audio] = list.reps.filter((r) => r.kind === 'audio').sort((a, b) => b.bw - a.bw);
-    if (video && audio) return { video: wholeFile(video.url), audio: wholeFile(audio.url), width: video.w, height: video.h };
-    // No audio file: a single file has sound, which beats a larger silent one.
-    const [single] = [...list.singles].sort((x, y) => y.w * y.h - x.w * x.h);
+    const [single] = [...list.singles].sort(largest);
+    if (video && audio && !(single && single.w * single.h > video.w * video.h)) return { video: wholeFile(video.url), audio: wholeFile(audio.url), width: video.w, height: video.h };
+    // A single file has sound: it beats a smaller pair, and any silent file.
     if (single) return { video: wholeFile(single.url), audio: null, width: single.w, height: single.h };
     if (video) return { video: wholeFile(video.url), audio: null, width: video.w, height: video.h };
     return null;
@@ -359,7 +390,7 @@
     let q;
     try { q = JSON.parse(e.detail); } catch { return; }
     scanScripts();
-    const list = matchVideo(lists, { duration: Number(q.duration), own: q.own, others: q.others, page: q.page, names: fetchedNames() });
+    const list = matchVideo(lists, { duration: Number(q.duration), player: q.player, own: q.own, others: q.others, page: q.page, names: fetchedNames() });
     const parts = list ? bestParts(list) : null;
     dispatchEvent(new CustomEvent('tid-video-answer', { detail: JSON.stringify({ id: q.id, parts }) }));
   }

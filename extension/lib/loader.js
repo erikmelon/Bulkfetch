@@ -11,14 +11,21 @@
 
 import { extensionFor, isImageMime, isVideoMime, normalizeMime, resolveType } from './imagetype.js';
 import { peekBytes, bodySize } from './stream.js';
+import { tabFetch } from './tabfetch.js';
 
 const FETCH_TIMEOUT_MS = 30_000;
 const PROBE_TIMEOUT_MS = FETCH_TIMEOUT_MS; // the in-tab fetch may be just as slow
 
+/** @typedef {(url: string, init?: RequestInit) => Promise<Response>} Fetch how a file is fetched */
+/** @type {Fetch} */
+const withoutCookies = (url, init) => fetch(url, { ...init, credentials: 'omit' });
+/** @type {Fetch} */
+const withCookies = (url, init) => fetch(url, { ...init, credentials: 'include' });
+
 /**
  * @typedef {{status: 'ready', kind: 'image', blob: Blob, mime: string, ext: string, source: 'direct'|'tab'}
  *         | {status: 'ready', kind: 'video', mime: string, ext: string, size: number, remoteUrl: string,
- *            credentials: RequestCredentials, source: 'direct'}
+ *            fetchFile: Fetch, source: 'direct'|'tab'}
  *         | {status: 'not-image', mime: string, reason: string}
  *         | {status: 'error', reason: string}} LoadResult
  */
@@ -40,8 +47,8 @@ export async function loadTabImage(tab) {
   if (probe) {
     if (isVideoMime(probe.contentType)) {
       // A video tab whose file needs the site's cookies.
-      const withCookies = await fetchDirect(url, 'include');
-      if (withCookies.status === 'ready') return withCookies;
+      const second = await fetchDirect(url, withCookies);
+      if (second.status === 'ready') return second;
       return { status: 'error', reason: describeFailure(url, direct, probe) };
     }
     if (isImageMime(probe.contentType)) {
@@ -68,24 +75,29 @@ export async function loadTabImage(tab) {
  * exactly as the page gave it.
  * 1. Plain fetch from the extension, without cookies.
  * 2. The same with the browser's cookies for that site.
- * 3. For an image only: a fetch from inside the page it was collected from,
- *    with the page's cookies, referrer and cache. Cross-site images only load
- *    this way if their server allows it (CORS). It reads the whole file into
- *    memory, so a video never takes this path.
+ * 3. A fetch from inside the page it was collected from, with the page's
+ *    cookies and referrer. Files of another site only load this way if their
+ *    server allows it (CORS). An image is read whole; a video is saved
+ *    through the page too, piece by piece (tabfetch.js).
+ * @param {{id: number, url: string}} page the tab it was collected in, and that page's address
  * @param {'image'|'video'} kind what the page showed at the URL
  * @returns {Promise<LoadResult>}
  */
-export async function loadImageUrl(url, tabId, kind) {
+export async function loadImageUrl(url, page, kind) {
   const direct = await fetchDirect(url);
   if (direct.status === 'ready') return direct;
-  const withCookies = await fetchDirect(url, 'include');
-  if (withCookies.status === 'ready') return withCookies;
+  const second = await fetchDirect(url, withCookies);
+  if (second.status === 'ready') return second;
   if (kind === 'video') {
+    const throughPage = await fetchDirect(url, tabFetch(page));
+    if (throughPage.status === 'ready') return { ...throughPage, source: 'tab' };
     // The page played it, so anything else is an error worth a Retry, not "not an image".
-    const reason = withCookies.status === 'not-image' ? notVideoFile(withCookies.mime) : describeFailure(url, withCookies, null);
-    return { status: 'error', reason };
+    if (second.status === 'not-image') return { status: 'error', reason: notVideoFile(second.mime) };
+    // Refused by the server both ways: the link may have expired. Otherwise the page's own trouble is what to act on.
+    if (throughPage.httpStatus) return { status: 'error', reason: describeFailure(url, second, null) };
+    return { status: 'error', reason: `${second.reason}. Downloading it through the page failed too: ${throughPage.reason}` };
   }
-  const inTab = await fetchInTab(tabId, url);
+  const inTab = await fetchInTab(page.id, url);
   if (inTab?.dataUrl) {
     const blob = await (await fetch(inTab.dataUrl)).blob();
     const head = new Uint8Array(await blob.slice(0, 1024).arrayBuffer());
@@ -101,16 +113,17 @@ export async function loadImageUrl(url, tabId, kind) {
  * Loads a streamed video collected from page data: the best video file and,
  * when the player plays sound separately, the audio file. Both are checked
  * like a video (first bytes, then cancelled); saving joins them into one MP4.
- * @returns {Promise<LoadResult & {audioUrl?: string, audioCredentials?: RequestCredentials}>}
+ * @param {{id: number, url: string}} page the tab it was collected in, and that page's address
+ * @returns {Promise<LoadResult & {audioUrl?: string, fetchAudio?: Fetch}>}
  */
-export async function loadVideoParts(video, audio) {
-  const picture = await loadImageUrl(video, undefined, 'video');
+export async function loadVideoParts(video, audio, page) {
+  const picture = await loadImageUrl(video, page, 'video');
   if (picture.status !== 'ready' || !audio) return picture;
-  const sound = await loadImageUrl(audio, undefined, 'video');
+  const sound = await loadImageUrl(audio, page, 'video');
   if (sound.status !== 'ready') return { status: 'error', reason: `The audio file: ${sound.reason}` };
   return {
     ...picture, mime: 'video/mp4', ext: 'mp4', size: picture.size + sound.size,
-    audioUrl: audio, audioCredentials: sound.credentials,
+    audioUrl: audio, fetchAudio: sound.fetchFile,
   };
 }
 
@@ -130,10 +143,10 @@ function notImage(mime) {
   return { status: 'not-image', mime: mime || '', reason: mime ? `Not an image (${mime})` : 'Not an image' };
 }
 
-async function fetchDirect(url, credentials = 'omit') {
+async function fetchDirect(url, fetchFile = withoutCookies) {
   let res;
   try {
-    res = await fetch(url, { credentials, signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
+    res = await fetchFile(url, { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
   } catch (err) {
     const reason = err?.name === 'TimeoutError' ? 'timed out' : (err?.message || String(err));
     return { status: 'error', httpStatus: 0, reason };
@@ -153,7 +166,7 @@ async function fetchDirect(url, credentials = 'omit') {
     peeked.stream.cancel().catch(() => {});
     return {
       status: 'ready', kind: 'video', mime: type.mime, ext: extensionFor(type.mime),
-      size: bodySize(res), remoteUrl: url, credentials, source: 'direct',
+      size: bodySize(res), remoteUrl: url, fetchFile, source: 'direct',
     };
   }
   if (!type.isImage) {

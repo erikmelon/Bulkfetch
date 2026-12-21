@@ -1,6 +1,6 @@
-# Saving videos from Instagram, Facebook and VSCO
+# Saving videos from Instagram, Facebook, VSCO and TikTok
 
-Research date: 2026-12-16. Baseline: Chrome 159 stable on Windows 11, MV3 extension on branch `collect-mode` (permissions `tabs`, `sidePanel`, `scripting`, `storage`, host `<all_urls>`; saves through a File System Access folder handle from the side panel).
+Research date: 2026-12-16; TikTok (§2.4) was added on 2026-12-21, from source code and saved data, then a live probe the same day. Baseline: Chrome 159 stable on Windows 11, MV3 extension on branch `collect-mode` (permissions `tabs`, `sidePanel`, `scripting`, `storage`, host `<all_urls>`; saves through a File System Access folder handle from the side panel).
 
 Scope: how the extension could save videos in Tabs, VSCO gallery and Collect modes. That means what the three sites serve, which Chrome APIs help, whether two DASH tracks can be joined in the browser, and what handing off to yt-dlp or gallery-dl would take. This is research only. Nothing was installed, and no logged-in page was opened. Source code is pinned to these commits:
 
@@ -30,6 +30,10 @@ Labels used below:
   - The clicked video is found by its **exact duration** (the nearest within 0.05 s), with the id in the URL to break ties.
   - The best DASH files download whole without cookies.
   - Facebook's HD single file matched the top quality for 1 of 4 videos.
+- **TikTok (2026-12-21, §2.4, probed live):**
+  - The page data lists every quality in `bitrateInfo[]`, but today's hook doesn't recognise it.
+  - **Match by post id only.** The id is in the player wrapper around the `<video>` (`xgwrapper-<n>-<postId>`) on every page type tried. No length in the data is close enough to the element's.
+  - The CDN needs the cookie **and** a TikTok `Referer`. A fetch inside the tab gets the whole file; without a `Referer` it gets 403, so the extension page can't download it.
 - **Recommendation:** option **A**. Fetch the files and stream them into the folder. For Instagram, joining DASH video and audio with Mediabunny is the main path, because the single file is lower resolution. Mediabunny is needed for VSCO's HLS anyway. Keep **C** (a copied yt-dlp command) as a later fallback. Do not build **B** (native messaging) now.
 
 ---
@@ -51,6 +55,7 @@ Labels used below:
 | Chromium `content/browser/file_system_access/` and `storage/browser/blob/README.md` at `c3c2b46` | §3.3, §3.6 |
 | yt-dlp source, README, issues (https://github.com/yt-dlp/yt-dlp, `484e9d2`; release 2026.12.12) | §2, §5 |
 | gallery-dl source, docs, tests, CHANGELOG (https://github.com/mikf/gallery-dl, `ba971ee`; v1.32.22, 2026-12-04) | §2, §5 |
+| TikTok: yt-dlp `5069ada`, gallery-dl `ba971ee` and its Codeberg successor `aaeac50`, saved page data and third-party notes (links at the end of §2.4) | §2.4 |
 | Mediabunny README and docs (https://github.com/Vanilagy/mediabunny, `b984163`; npm 1.66.8) | §4 |
 | npm registry: `@ffmpeg/core` 0.12.10, `@ffmpeg/ffmpeg` 0.12.15, `mp4box` 2.6.0 | §4 |
 | Mux docs: signed playback https://www.mux.com/docs/guides/secure-video-playback ; static MP4 https://www.mux.com/docs/guides/enable-static-mp4-renditions | §2.3 |
@@ -136,6 +141,183 @@ There is no username/password login path, only cookies. Recent commits:
 - The extension already gets `video_url` from the same profile API, so VSCO mode can save videos without another data source.
 - The output will be capped at 720p if VSCO still signs tokens that way.
 - Whether Mux segments are TS or fMP4 is **not established**, because Mux's docs do not say. The probe can tell.
+
+### 2.4 TikTok
+
+Research date: 2026-12-21. The source reading came first, without any request to TikTok. A live probe followed the same day; its results are under "Live probe" below, and they win where the two differ. Sources:
+- **yt-dlp** `5069ada` (master on 2026-12-21; last change to its TikTok file: `2c0bf96`, 2026-08-19): [`tiktok.py`][y]. Below, "yt-dlp L…" means this file.
+- **gallery-dl, GitHub** `ba971ee` (v1.32.22): [`tiktok.py`][g]. Below, "gallery-dl L…" means this file. **Development has moved to Codeberg.** The TikTok file at [`aaeac50`][gc] (1.33.0-dev, 2026-12-21) has fixes the GitHub copy lacks.
+- **Captures**: TikTok JSON that other people saved in public repos: a [2026 video page][cx], a [2026 feed response][ck], a [2026 video object][ct], another [2026 item][cm], and older ones ([2024][cg], [2025][ce]). They show real shapes, but we can't check how they were taken.
+- **Third-party tests** (weaker, neither reproduced): [StreamAnywhere][sa] (measured 2026-10-08, probe scripts included) and [Brisk][br] (an extension, notes dated 2026-11-11).
+
+**In short:** TikTok fits the page-data method, but the hook finds nothing there today. Three things need work: the data shape, matching (no length in the data is exact enough, so it must go by post id), and the download (the CDN requires a cookie **and** a TikTok `Referer`, which the extension page can't send).
+
+#### Where the data sits
+
+**Observed, used by the extractors:**
+- Video page: `<script id="__UNIVERSAL_DATA_FOR_REHYDRATION__">` → `__DEFAULT_SCOPE__` → `webapp.video-detail` → `itemInfo.itemStruct`, with `statusCode` beside `itemInfo` (yt-dlp [L115–119](https://github.com/yt-dlp/yt-dlp/blob/5069ada7332af7fa0f9ac3c770f402489621cbd7/yt_dlp/extractor/tiktok.py#L115-L119), [L327–328](https://github.com/yt-dlp/yt-dlp/blob/5069ada7332af7fa0f9ac3c770f402489621cbd7/yt_dlp/extractor/tiktok.py#L327-L328); gallery-dl L63–74).
+- `SIGI_STATE` / `sigi-persisted-data` is now used only for livestreams (yt-dlp L110–113, L1644). Neither extractor reads `__NEXT_DATA__`.
+- Lists are `https://www.tiktok.com/api/<endpoint>/` with posts in `itemList[]`:
+  - yt-dlp uses `creator/item_list` and `collection/item_list` (L1057, L1333).
+  - gallery-dl uses `creator/`, `post/`, `favorite/`, `repost/`, `user/collect/`, `story/` and `story/batch/item_list` ([L1347–1494](https://github.com/mikf/gallery-dl/blob/ba971ee32512958dc577c859c48f58261ea07997/gallery_dl/extractor/tiktok.py#L1347-L1494)). It fetches each post's page afterwards for the files.
+
+**Observed, not used by either extractor:** the feed capture (`recommend_item_list`) has the same `itemList[].video` with the full `bitrateInfo[]`. A userscript, [tiktok-native-buffer][nb] (L59), listens for `recommend/`, `related/`, `following/`, `mix/item_list`, `item/detail` and `search/…`.
+
+**Inference:** which endpoint each page calls, and whether through XHR or `fetch` + `json()`, was left to the live probe (below). A walker that looks for `bitrateInfo` anywhere doesn't depend on the endpoint.
+
+#### The video object
+
+**Observed** (web JSON; captures, plus the fields both extractors read):
+
+```
+itemStruct: { id, desc, author, music: {playUrl, duration, original, preciseDuration}, imagePost?, video: {
+  id, width, height, duration, format, codecType, playAddr: "url", downloadAddr: "url" | "", size, videoID,
+  bitrateInfo: [{ Bitrate, QualityType, GearName, CodecType, Format, BitrateFPS, VideoExtra: "<JSON string>",
+    PlayAddr: { Uri, UrlList[], UrlKey, Width, Height, DataSize: "string", FileHash, FileCs } }],
+  bitrateAudioInfo?: [{ Bitrate, AudioDataSize, FileId, Format, UrlList: { MainUrl, BackupUrl, FallbackUrl } }] } }
+```
+
+- `Format`, `VideoExtra` and `bitrateAudioInfo` appear only in the 2026 captures. The 2024 one also lacks `Width`/`Height`.
+- `UrlKey` is `<Uri>_<codec>_<res>p_<bitrate>`, for example `…_bytevc1_1080p_1092601`. yt-dlp takes the size from it, which is sometimes wrong. `Width`/`Height` are correct ([#16532](https://github.com/yt-dlp/yt-dlp/issues/16532), open).
+- `UrlList` normally has three entries: `v16-webapp-prime…`, `v19-webapp-prime…`, and `www.tiktok.com/aweme/v1/play/?…`.
+- **File paths end in `/`, with no extension**: `/video/tos/<region>/<bucket>/<id>/?…&mime_type=video_mp4…`.
+- The mobile app API is spelled differently: `play_addr.url_list`, `bit_rate[]`, `gear_name`, `data_size`, and `duration` in milliseconds (yt-dlp L422–492, L557–559). It isn't used by default (L997) and a page won't show it.
+
+**Duration (decisive for our matcher):**
+- `video.duration` is **whole seconds, rounded down**. yt-dlp reads it unscaled (L686). Captures: 148 for a video of 148.97 s, and 62 for 62.83 s.
+- `music.preciseDuration.preciseDuration` has microseconds, but it is the **sound's** length: 25.025 on a 10 s video. Even for original sounds it was 0.003–0.028 s away from the length calculated below.
+- **Inference (our arithmetic): `DataSize × 8 / Bitrate` gives the video's length to the millisecond** for every entry whose `Format` isn't `dash`. In the captures, entries of one video mostly agree within 0.001 s (22.4670 four times; 67.1060 / 67.1061). In three of 15 videos the 1080p entry was 0.026–0.050 s shorter than the rest. It does **not** work for `dash` entries (360 s for a 431 s video), but every capture with those also had an `mp4` entry.
+- **The live probe ruled this out for matching:** the element's `duration` was up to 0.16 s longer than the calculated length.
+
+#### One file, or separate video and audio?
+
+**Observed: both, mixed within one video.**
+- `Format: "mp4"` entries have picture and sound together. This includes HEVC 1080p in some videos ([#16950](https://github.com/yt-dlp/yt-dlp/issues/16950), its working example).
+- `Format: "dash"` entries are **video only**, and their path ends in `/media-video-hvc1/`. A yt-dlp maintainer saw no file with sound on that path ([#16622](https://github.com/yt-dlp/yt-dlp/issues/16622#issuecomment-5326636498)). Codeberg gallery-dl skips them ([L338][gc]). Some return 404 ([#17372](https://github.com/yt-dlp/yt-dlp/issues/17372#issuecomment-5326659703)).
+- `CodecType` is `h265_hvc1` for both kinds, so only `Format` or the path tells them apart.
+- The matching sound is in `bitrateAudioInfo[]` (`/media-audio-und-mp4a/`). In all 7 `dash` entries in the 2026 captures, `VideoExtra.audio_file_id` names one of its `FileId`s.
+- yt-dlp ignores `bitrateAudioInfo` and pairs video-only files with `music.playUrl` (L645–654). **Inference:** that is the music track, so it can be wrong for videos with speech over music. Use `bitrateAudioInfo`.
+- No MPD manifest or HLS for ordinary videos in either extractor or the captures. HLS appears only for livestreams.
+
+#### Watermarks
+**Observed:**
+- yt-dlp labels `downloadAddr` "watermarked" and ranks it last. `playAddr` and `bitrateInfo` get no such label (L623–641). gallery-dl never uses `downloadAddr`.
+- In the 2024 capture the URLs say so: `lr=unwatermarked` in `playAddr` and `bitrateInfo`, `lr=tiktok_m` in `downloadAddr`. Newer URLs have `lr=all` or no `lr`.
+- `downloadAddr` can be an empty string (7 of the 15 captured videos).
+
+**Contrary:** in January 2026, `playAddr` sometimes gave a watermarked file when it was the only format offered ([#15690](https://github.com/yt-dlp/yt-dlp/issues/15690)). Prefer `bitrateInfo`.
+
+#### Codecs and the best quality
+**Observed:**
+- `h264` and `h265_hvc1` (`bytevc1`) on the web. `bytevc2` (H.266) is marked "UNPLAYABLE" with preference −100 (yt-dlp L582–588). A maintainer says it comes from the mobile API ([#9575](https://github.com/yt-dlp/yt-dlp/pull/9575#issuecomment-3587297171)), and no capture has it.
+- **The largest picture is usually HEVC.** In the feed capture, 3 of 6 videos had 1080p, always HEVC; their H.264 stopped at 576 wide. The best H.264 was 720 wide.
+- The larger file often has a *lower* bitrate: 1080p HEVC at 1056 kbps against 576p H.264 at 1761 kbps. "Largest `Width × Height`, then bitrate" is what `bestParts` does. gallery-dl compares size only.
+- **Login is not simply required for 1080p.** One user outside the US got 1080p only with cookies, then could no longer reproduce it ([#15690](https://github.com/yt-dlp/yt-dlp/issues/15690#issuecomment-3802706225)). Formats vary with region and session. Age-restricted posts do need login (yt-dlp L330–333).
+
+**Inference:** the extension can only offer what TikTok gave this page. HEVC files may not play on a PC without HEVC support.
+
+#### Downloading
+**Observed (yt-dlp and its tracker):**
+- CDN URLs in 2026 logs carry `tk=tt_chain_token`. The cookies set with the page are required ([#9997](https://github.com/yt-dlp/yt-dlp/issues/9997#issuecomment-2124861144)); users found `tt_chain_token` alone was enough in 2024. In July 2025 two users also needed `Referer` ([comment](https://github.com/yt-dlp/yt-dlp/issues/9997#issuecomment-3097298638)). yt-dlp always sends one (L671), and Brisk's notes also say it is needed.
+- URLs expire: `expire` minus the time in `l=` is 40–48 h in the 2026 captures and 6 h in some older ones.
+- IP binding: a maintainer called it only "possible" ([#9997](https://github.com/yt-dlp/yt-dlp/issues/9997#issuecomment-2138190640)).
+
+**Reported by StreamAnywhere (one video, one US IP):** cookie + `Referer: https://www.tiktok.com/` → 200, and ranges work. Either one alone → 403. Another session's cookie → 403. `HEAD` → 403. The CDN allows CORS for `https://www.tiktok.com` only, with credentials.
+
+| What the CDN needs | Fetch from the extension page (`include`) | Fetch inside the TikTok tab (`include`) |
+|---|---|---|
+| Cookie | Sent: host permission makes it count as same-site, unless third-party cookies are blocked ([Chrome docs][ck2]) | Sent (inference) |
+| User-Agent | The browser's own | The browser's own |
+| `Referer` | **Can't be TikTok's**: the header is forbidden to scripts, and a cross-origin `referrer` is replaced by the default ([Fetch spec][fs]) | `https://www.tiktok.com/` by default (inference) |
+| CORS | Not needed (host permission) | Allowed, if the report above holds |
+
+**Inferences:**
+- `loadImageUrl` tries `omit`, then `include`, from the extension page, and never uses the tab for a video. If `Referer` is required, **both tries get 403**.
+- Fixes, in order of preference:
+  1. **Fetch inside the tab** and pass the file to the panel in pieces. No new permission. Content scripts follow the page's CORS rules ([Chrome docs][nr]). Today's `tabSideFetch` holds the whole file as a data URL, so it isn't suitable as is.
+  2. **Use the `aweme/v1/play` URL** (ruled out by the live probe: it returns a web page) already in `UrlList`. StreamAnywhere got a 302 to a CDN link needing no cookie or `Referer`. But yt-dlp **drops** these URLs because they returned HTML pages ([#11034](https://github.com/yt-dlp/yt-dlp/issues/11034#issuecomment-2359311094), 2024; L656–657).
+  3. **`declarativeNetRequest`** to set `Referer`. This is a new permission, which hasn't been approved, and Chrome's page doesn't say if it covers the extension's own requests.
+
+#### Bot checks and signing
+**Observed:**
+- Page requests may get a "Please wait…" page with a small SHA-256 puzzle, answered in a cookie (yt-dlp L223–273). Since August 2026 TikTok also blocks known yt-dlp fingerprints ([#17437](https://github.com/yt-dlp/yt-dlp/pull/17437#issuecomment-5326759124)).
+- Neither extractor computes `X-Bogus` or `msToken`.
+
+**Inference:** none of this matters to a hook that reads what the real page already loaded. It would matter if the extension requested pages or `/api/` lists itself, so it shouldn't.
+
+#### Other post types
+- **Photo posts:** `imagePost.images[].imageURL.urlList[]` with `imageWidth`/`imageHeight`; sound in `music.playUrl` (gallery-dl L85–108). `video.duration` is 0 (yt-dlp L685). There is no video file to save.
+- **Livestreams:** FLV and HLS from `webcast.tiktok.com/webcast/room/info` (yt-dlp L1656–1718). The collector already refuses live streams.
+
+#### What the hook needs (recommendations)
+
+Checked against `videodata.js` at `f6f4ba0`:
+1. **`LIST_HINT`** (`/MPD|base_url/`) skips TikTok's text. Add `bitrateInfo`.
+2. **`isMediaUrl`** rejects every TikTok file, because the path has no extension. Read `bitrateInfo` and `bitrateAudioInfo` by name instead of widening the test.
+3. **`walk`** needs a `bitrateInfo` branch: `mp4` entries are files with sound, `dash` entries are video only, `bitrateAudioInfo` is the audio. Drop `bytevc2` and `downloadAddr`.
+4. **`bestParts`** must compare files with sound against video + audio pairs by size. Today a pair always wins, even over a larger single file.
+5. **Matching: id first.** `matchVideo` needs a length within 0.02 s before it looks at ids, so whole-second lengths would miss most videos and could pick a wrong one. Ignore both `video.duration` and the calculated length, and let an exact post id decide. Read it from the nearest ancestor of the `<video>` with a DOM id `xgwrapper-<n>-<postId>` (Brisk's method, confirmed live).
+6. **Download inside the tab** and pass the file to the panel in pieces.
+
+#### Contrary evidence and recent breakage
+- Open in yt-dlp: [#17393](https://github.com/yt-dlp/yt-dlp/issues/17393) (page data sometimes missing), [#17604](https://github.com/yt-dlp/yt-dlp/issues/17604) (one browser imitation blocked) and [#18045](https://github.com/yt-dlp/yt-dlp/issues/18045) (403 with exported cookies; the title blames a different User-Agent). All concern fetching the page from outside a browser.
+- "No sound" was reported from February 2026 ([#15891](https://github.com/yt-dlp/yt-dlp/issues/15891)) and fixed in yt-dlp in August. Codeberg gallery-dl skipped those files in November.
+- StreamAnywhere and yt-dlp #11034 disagree on `aweme/v1/play`. Region, date or missing cookies could explain it.
+
+#### Live probe (2026-12-21)
+
+**Observed** by Claude in the user's logged-in Chrome 159, reads only: the For You feed (6 videos), one video page, one profile (hover preview and opened video), and Explore (hover preview). Files were fetched up to about their first 256 KB.
+
+**Player and post id**
+- Every `<video>` played a `blob:` URL, never `srcObject`.
+- Every `<video>` sat inside an element with the id `xgwrapper-<n>-<postId>`. All 6 feed ids were found in the page data; on the video page, the profile and Explore, the current video's id agreed with the page address or the link beside the video.
+- The feed has **no** `/video/<id>` link near the video, and its address is just `/foryou`. The wrapper is the only place the id was found there.
+- The page keeps the next video's element loaded too, so the clicked element must be used, not the first one.
+
+**Page data**
+- Feed: the first videos are in the inline `__UNIVERSAL_DATA_FOR_REHYDRATION__` script; later ones came from `/api/recommend/item_list/` and `/api/preload/item_list/`. The page reads those with `clone()` and `json()`, which the hook sees.
+- Video page: the post is in the inline script. The profile requested `/api/post/item_list/` and Explore `/api/explore/item_list/`. How those two are read was not seen, because the probe was installed after they had loaded.
+
+**Length**
+- Element `duration` minus the length calculated from `mp4` entries, for the 6 feed videos: 0.000, 0.127–0.161, 0.134, 0.142, 0.160 and 0.160 s. That is far outside the matcher's 0.02 s. `dash` entries were off by 4 s to 153 s.
+
+**Downloading** (a 1080p `mp4` entry, a 1080p `dash` entry and its audio; the same result for all three)
+
+| Fetch from the page | CDN URL |
+|---|---|
+| cookies + `Referer` (the default in the tab) | **206** with `Range`; for the two video files, **200** and the full size without it |
+| cookies, no `Referer` | 403 |
+| `Referer`, no cookies | 403 |
+| neither | 403 |
+
+- `aweme/v1/play` redirected to a **web page** (`text/html`) with cookies + `Referer`, with cookies only, and with neither.
+- The `mp4` file had a video and a sound track. The `dash` file had video only and its `bitrateAudioInfo` file sound only; both were fragmented MP4.
+- Links expire 48 h after they are issued.
+- **Inference:** the extension page can't send TikTok's `Referer`, so it gets the "cookies, no `Referer`" result: 403. This was imitated from the page, not run from the extension itself.
+
+**Quality:** 3 of the 6 feed videos played at 1080 wide, always HEVC. This Chrome plays HEVC. No TikTok logo was visible on the playing videos; no saved file was checked.
+
+**Still open**
+1. Does a `dash` video plus its audio join correctly in Mediabunny?
+2. Does the profile and Explore data reach the hook when it starts with the page?
+3. How long do links last if the session's cookie changes?
+4. What does the page do without a login? Only a logged-in session was probed.
+
+[y]: https://github.com/yt-dlp/yt-dlp/blob/5069ada7332af7fa0f9ac3c770f402489621cbd7/yt_dlp/extractor/tiktok.py
+[g]: https://github.com/mikf/gallery-dl/blob/ba971ee32512958dc577c859c48f58261ea07997/gallery_dl/extractor/tiktok.py
+[gc]: https://codeberg.org/mikf/gallery-dl/src/commit/aaeac5096300a215fe73f46fa3578a71964723af/gallery_dl/extractor/tiktok.py#L329-L360
+[cx]: https://github.com/XertroV/discourse-rss-auto-archive-linked-content/blob/5c66c1ea1e0394001daac6c96c3f9a623af696cf/api-examples/tiktok_meta_video-255.json
+[ck]: https://github.com/kaminski-pawel/tiktok-tracker/blob/7d7eef6b8a52d3d5408efd05ff1e77955e9dc372/data/response_examples/recommend_item_list_example1.json
+[ct]: https://github.com/Traceryn/tiktok-sdk/blob/a1d75dc01c0cec16d6d4b431a75a2a2c1983d7dd/docs/responses/getVideo.json
+[cm]: https://github.com/mmaaz-497/Watermark-Free-TikTok-Video-Download-API/blob/200539cbdd761039bea3278f5b937ce61260ce62/backend/tests/fixtures/upstream/real_saving_disabled.json
+[cg]: https://github.com/gaberogan/shortsync/blob/b819c0d8e7002574022d4e0fc1654c124c5f24cc/src/mocks/tiktok-download.json
+[ce]: https://github.com/eelegiap/scrapetok/tree/d1871f14b557fe55d706009704e4914528e5ec78/tiktok-data/other
+[sa]: https://github.com/delucatech/StreamAnywhere/blob/9bbcafcc30cabe67d61edfc609cdf11804b2b93e/docs/RESEARCH.md
+[br]: https://github.com/BrisklyDev/brisk-browser-extension/blob/ccad4e7d330aa3921b3ab98a3ee686f378343754/docs/video-button-fixes.md
+[nb]: https://github.com/mpftc/tiktok-native-buffer/blob/426785db69b6e33bb00391afdb6a1ea5d905c7cf/src/page-adapter.cjs
+[fs]: https://github.com/whatwg/fetch/blob/a6bf6049c21a475a4eb11e747021201174f1d683/fetch.bs#L9031-L9042
+[ck2]: https://developer.chrome.com/docs/extensions/develop/concepts/storage-and-cookies
+[nr]: https://developer.chrome.com/docs/extensions/develop/concepts/network-requests
 
 ## 3. Chrome extension building blocks (Chrome 159, MV3)
 
@@ -448,6 +630,7 @@ The user found no VSCO videos to test. VSCO rests on gallery-dl's source (§2.3)
 3. Do Instagram/Facebook segment URLs return the whole file once the range parameters are removed, and do the CDNs require a `Referer`? (CORS headers do not matter for the extension page, which has host permissions.) A ranged GET in the probe answers this.
 4. Will yt-dlp#10927 ever be fixed? Today the only "fix" disables a Chrome security feature. If it stays open, any B or C design needs exported cookies for logged-in content.
 5. How large are typical saves? Anything over a few hundred MB makes the streaming `writeFile` change (§3.3) mandatory, not optional.
+6. **TikTok:** the four points under "Still open" in §2.4. None is expected to change the design.
 
 ## 10. Plan (approved phase by phase)
 
@@ -468,6 +651,7 @@ Direction **A** (built in), with **C** (copy a yt-dlp command) as a later fallba
 | 3 | **VSCO videos.** `makeItem` keeps `video_url` (API) / `videoUrl` (page state) for video items. Save by remuxing the HLS stream to MP4 with Mediabunny (vendored `min.mjs` + local worker file), or by plain concatenation if phase 0 shows fMP4 segments with no `#EXT-X-KEY`. "N videos skipped" goes away. | `lib/vsco.js`, side panel, `extension/vendor/` | 0, 1; vetting Mediabunny |
 | 4 | **Collect mode: Alt+click a video.** A plain `<video src>` file is collected directly. For a `blob:`/`srcObject` video, a MAIN-world helper keeps the quality lists from page data: DASH manifests plus the single files and ids stored next to them. It ties the clicked video to one list by the **nearest duration** (within 0.05 s), with the id from the page URL or the post's links as a tie-breaker. It then saves the best video + audio (phase 5), or the single file with sound if there is no manifest. Run 4 confirmed this on both sites (§8). | `content/collect.js`, new MAIN-world script, side panel | 0, 1 |
 | 5 | **Full quality on Instagram and Facebook** (confirmed needed by phase 0: Instagram's single file is ≤720 wide, and Facebook's HD file is often below the DASH maximum). For the clicked video, find its quality list in page data by the file names it plays, take the best video and the audio, drop the range parameters, and join them with Mediabunny into one MP4. Offer the 720 single file as a quick fallback. Plus the "copy yt-dlp command" item for videos that still can't be resolved. | collect helper, side panel, `lib/` | 0, 3, 4 |
+| 6 | **TikTok** (probed live, §2.4; built 2026-12-21 on `video-tab-download`, tested offline, then by hand on TikTok by the user, who reports it works). Read `bitrateInfo`/`bitrateAudioInfo`, match by the post id in the player's wrapper, and download inside the tab, handing the file to the panel in pieces. Join `dash` video and audio as in phase 5. | `content/videodata.js`, `content/collect.js`, `lib/tabfetch.js`, `lib/loader.js`, `lib/mux.js`, side panel | 4, 5 |
 
 **After the Instagram probe:** phases 4 and 5 should probably ship together for Instagram. A 720p-only collect mode would be a visible step down from what the site plays. Facebook and VSCO results may still reorder this.
 

@@ -100,6 +100,8 @@
   const picked = new Map();
   /** element -> url */
   const urlOf = new WeakMap();
+  /** url -> what its element showed when it was collected (see shownIn) */
+  const shownFor = new Map();
   /** url -> badge text from the panel ("3", "…", "–", "!"): every URL the panel has collected, from any page */
   let labels = {};
   const pending = new Set();
@@ -132,6 +134,18 @@
     return document.elementsFromPoint(x, y).includes(el);
   }
 
+  /**
+   * What a video element shows, to notice a feed that plays its next post in
+   * the same element: the post id on the player, else the file it plays. '' for
+   * a stream without an id (its blob: URL changes for one and the same video)
+   * and for images.
+   */
+  function shownIn(el) {
+    if (!(el instanceof HTMLVideoElement)) return '';
+    return playerIds(el).join() || (/^https?:/.test(el.currentSrc) ? el.currentSrc : '');
+  }
+  const stillShows = (el, url) => !shownFor.has(url) || shownFor.get(url) === shownIn(el);
+
   function drawBadges() {
     const wanted = new Map();
     for (const [url, el] of picked) {
@@ -155,7 +169,7 @@
       b.textContent = text;
       b.classList.toggle('muted', text === '–' || text === '…');
       b.classList.toggle('err', text === '!');
-      const visible = el.isConnected && topmostAt(el);
+      const visible = el.isConnected && stillShows(el, url) && topmostAt(el);
       b.hidden = !visible;
       if (visible) {
         const r = el.getBoundingClientRect();
@@ -284,6 +298,34 @@
     return { own: [...own], others: [...others], page };
   }
 
+  /**
+   * Long numbers in the id of the nearest element around the video that has
+   * one: players are often named after their post. A box that holds other
+   * videos too isn't the player.
+   */
+  function playerIds(el) {
+    for (let box = el; box && box.querySelectorAll('video').length <= 1; box = box.parentElement) {
+      const ids = box.getAttribute('id')?.match(/\d{8,}/g);
+      if (ids) return ids;
+    }
+    return [];
+  }
+
+  const STILL_SIZE = 320;
+  /** What the video shows now, as a small JPEG data URL; '' when the page may not read its pixels. */
+  function stillOf(video) {
+    try {
+      const { videoWidth: w, videoHeight: h } = video;
+      if (!w) return ''; // nothing loaded yet
+      const scale = Math.min(1, STILL_SIZE / Math.max(w, h));
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.round(w * scale);
+      canvas.height = Math.round(h * scale);
+      canvas.getContext('2d').drawImage(video, 0, 0, canvas.width, canvas.height);
+      return canvas.toDataURL('image/jpeg', 0.8);
+    } catch { return ''; }
+  }
+
   /** Asks the video data hook for a streamed video's files; null when it has no answer. */
   function askVideoData(video) {
     return new Promise((resolve) => {
@@ -300,7 +342,7 @@
       }
       const timer = setTimeout(() => finish(null), ASK_TIMEOUT_MS);
       addEventListener('tid-video-answer', onAnswer);
-      dispatchEvent(new CustomEvent('tid-video-query', { detail: JSON.stringify({ id, duration: video.duration, ...linkTokens(video) }) }));
+      dispatchEvent(new CustomEvent('tid-video-query', { detail: JSON.stringify({ id, duration: video.duration, player: playerIds(video), ...linkTokens(video) }) }));
     });
   }
 
@@ -340,7 +382,7 @@
       return;
     }
     const known = urlOf.get(hit.el);
-    if (known && picked.get(known) === hit.el) {
+    if (known && picked.get(known) === hit.el && stillShows(hit.el, known)) {
       // Not answered by the panel yet: a quick second click is ignored, so a
       // double-click doesn't add and then remove it.
       if (!(known in labels)) return;
@@ -358,6 +400,9 @@
     if (measuring.has(hit.el)) return;
     measuring.add(hit.el);
     flash(hit.el);
+    const isVideo = hit.streamed || hit.video;
+    const shown = shownIn(hit.el);
+    const still = isVideo ? stillOf(hit.el) : '';
     const placeholder = `pending:${Math.random()}`;
     picked.set(placeholder, hit.el);
     pending.add(placeholder);
@@ -383,6 +428,7 @@
     // (the panel decides, since it knows every photo collected).
     picked.set(best.url, hit.el);
     urlOf.set(hit.el, best.url);
+    shownFor.set(best.url, shown);
     scheduleDraw();
     port.postMessage({
       type: 'pick',
@@ -392,6 +438,10 @@
       url: best.url,
       width: best.width,
       height: best.height,
+      // For a tile that can't play the file itself.
+      shown: isVideo ? {
+        still, duration: hit.el.duration, width: best.width || hit.el.videoWidth, height: best.height || hit.el.videoHeight,
+      } : null,
       pageTitle: document.title,
       pageUrl: location.href,
     });

@@ -336,13 +336,13 @@ try {
   await sleep(700);
   check('badges 1, 2, 3, 4', (await overlay()).badges.join(',') === '1,2,3,4', (await overlay()).badges.join(','));
 
-  // A video only its player may fetch: the tile fails, and the file is not read inside the page.
+  // A video only its player may fetch: the page is asked for it too, as the last try, and then the tile fails.
   fetchLog.length = 0;
   await altClick('#v4');
   t = await settled(5);
   check('a video the extension cannot fetch shows an error with the HTTP status', t[4]?.status === 'error' && /HTTP 403/.test(t[4].info), short(t));
   const inPage = fetchLog.filter((r) => r.path === '/v/player-only.mp4' && r.referer.startsWith(SITE));
-  check('the video file is never read inside the page', inPage.length === 0, `${inPage.length} in-page request(s)`);
+  check('… after asking the page for it once', inPage.length === 1, `${inPage.length} in-page request(s)`);
   await altClick('#v4');
   t = await settled(4);
   check('Alt+click removes the failed video', t.length === 4, short(t));
