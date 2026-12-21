@@ -1228,7 +1228,8 @@ function addPick(msg, tabId) {
   const url = msg.url;
   entry.url = url;
   entry.title = msg.pageTitle ? `${msg.pageTitle} (${new URL(msg.pageUrl).hostname})` : msg.pageUrl || '';
-  entry.load = () => loadImageUrl(url, tabId);
+  const { kind } = msg;
+  entry.load = () => loadImageUrl(url, tabId, kind);
   state.entries.set(key, entry);
   state.picks.push(key);
   setNaturalOrder([...state.picks]);

@@ -179,6 +179,13 @@ test('VSCO API page and page-link fallback give the same item shape', () => {
   assert.equal(dom[0].originalUrl, 'https://im.vsco.co/x/a/1.jpg');
 });
 
+// Chrome and the Web Store refuse a manifest whose name or description is too long.
+test('manifest: name and description fit Chrome\'s limits (45 and 132 characters)', () => {
+  const manifest = JSON.parse(readFileSync(new URL('../extension/manifest.json', import.meta.url), 'utf8'));
+  assert.ok(manifest.name.length <= 45, `name is ${manifest.name.length} characters`);
+  assert.ok(manifest.description.length <= 132, `description is ${manifest.description.length} characters`);
+});
+
 // ------------------------------------------------------------ collect mode (content/collect.js)
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
@@ -187,7 +194,7 @@ import vm from 'node:vm';
 // only exposes its pure helpers.
 const collectCtx = { URL };
 vm.runInNewContext(readFileSync(new URL('../extension/content/collect.js', import.meta.url), 'utf8'), collectCtx);
-const { parseSrcset, originalVariants, chooseLargest } = collectCtx.TidCollectTest;
+const { parseSrcset, originalVariants, chooseLargest, videoFile } = collectCtx.TidCollectTest;
 const plain = (x) => JSON.parse(JSON.stringify(x));
 
 test('collect: srcset is split at URL starts, also without spaces and with commas in URLs', () => {
@@ -216,6 +223,31 @@ test('collect: the largest measured candidate wins; the shown one if none could 
   ]), 'b');
   assert.equal(pick([{ url: 'a', width: 0, height: 0 }, { url: 'b', width: 0, height: 0, shown: true }]), 'b');
   assert.equal(pick([]), undefined);
+});
+
+test('collect: a video playing a file gives that file, also when it has other <source> files', () => {
+  const base = 'https://site.test/post/1';
+  assert.deepEqual(plain(videoFile({ currentSrc: 'https://cdn.test/v/a.mp4?sig=1,2', sources: [] }, base)),
+    { url: 'https://cdn.test/v/a.mp4?sig=1,2' });
+  // Chrome skipped the WebM and plays the MP4.
+  assert.deepEqual(plain(videoFile({ currentSrc: 'https://site.test/v/b.mp4', sources: ['/v/a.webm', '/v/b.mp4'] }, base)),
+    { url: 'https://site.test/v/b.mp4' });
+});
+
+test('collect: a streamed video (blob:, data: or srcObject) is told apart from a file', () => {
+  const base = 'https://site.test/post/1';
+  assert.deepEqual(plain(videoFile({ currentSrc: 'blob:https://site.test/1a2b', sources: [] }, base)), { streamed: true });
+  assert.deepEqual(plain(videoFile({ currentSrc: 'data:video/mp4;base64,AAAA', sources: [] }, base)), { streamed: true });
+  // A MediaStream or MediaSourceHandle in srcObject leaves currentSrc empty.
+  assert.deepEqual(plain(videoFile({ currentSrc: '', sources: [], srcObject: true }, base)), { streamed: true });
+});
+
+test('collect: a video Chrome cannot play gives its first <source> file; one with no source gives nothing', () => {
+  const base = 'https://site.test/post/1';
+  assert.deepEqual(plain(videoFile({ currentSrc: '', sources: [null, '', '/v/b.mp4', '/v/c.webm'] }, base)),
+    { url: 'https://site.test/v/b.mp4' });
+  assert.equal(videoFile({ currentSrc: '', sources: [] }, base), null);
+  assert.equal(videoFile({ currentSrc: '', sources: [null] }, base), null);
 });
 
 // ------------------------------------------------------------ streamed saves

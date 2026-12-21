@@ -449,7 +449,9 @@ The user found no VSCO videos to test. VSCO rests on gallery-dl's source (§2.3)
 4. Will yt-dlp#10927 ever be fixed? Today the only "fix" disables a Chrome security feature. If it stays open, any B or C design needs exported cookies for logged-in content.
 5. How large are typical saves? Anything over a few hundred MB makes the streaming `writeFile` change (§3.3) mandatory, not optional.
 
-## 10. Proposed plan (for approval)
+## 10. Plan (approved phase by phase)
+
+**Status, 2026-12-21:** phases 1 and 2 are merged (PRs #5 and #6). Phase 3 (VSCO videos) is **paused** by the user: nothing depends on it. Phase 4's first part, Alt+click on a `<video>` that plays a file, is built; streamed (`blob:`/`srcObject`) videos get a note for now and wait on the hook decision below.
 
 Direction **A** (built in), with **C** (copy a yt-dlp command) as a later fallback, and **B** (native messaging) not built. Each phase is one PR, and the cheapest, most certain phases come first. Phase 0 can change phases 3 and 5.
 

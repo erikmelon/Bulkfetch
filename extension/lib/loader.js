@@ -68,16 +68,23 @@ export async function loadTabImage(tab) {
  * exactly as the page gave it.
  * 1. Plain fetch from the extension, without cookies.
  * 2. The same with the browser's cookies for that site.
- * 3. A fetch from inside the page it was collected from, with the page's
- *    cookies, referrer and cache. Cross-site images only load this way if
- *    their server allows it (CORS).
+ * 3. For an image only: a fetch from inside the page it was collected from,
+ *    with the page's cookies, referrer and cache. Cross-site images only load
+ *    this way if their server allows it (CORS). It reads the whole file into
+ *    memory, so a video never takes this path.
+ * @param {'image'|'video'} kind what the page showed at the URL
  * @returns {Promise<LoadResult>}
  */
-export async function loadImageUrl(url, tabId) {
+export async function loadImageUrl(url, tabId, kind) {
   const direct = await fetchDirect(url);
   if (direct.status === 'ready') return direct;
   const withCookies = await fetchDirect(url, 'include');
   if (withCookies.status === 'ready') return withCookies;
+  if (kind === 'video') {
+    // The page played it, so anything else is an error worth a Retry, not "not an image".
+    const reason = withCookies.status === 'not-image' ? notVideoFile(withCookies.mime) : describeFailure(url, withCookies, null);
+    return { status: 'error', reason };
+  }
   const inTab = await fetchInTab(tabId, url);
   if (inTab?.dataUrl) {
     const blob = await (await fetch(inTab.dataUrl)).blob();
@@ -94,6 +101,12 @@ function ready(blob, mime, source) {
   // Re-type the blob so it carries the real type, not the header's.
   const typed = blob.type === mime ? blob : new Blob([blob], { type: mime });
   return { status: 'ready', kind: 'image', blob: typed, mime, ext: extensionFor(mime), source };
+}
+
+/** Why a video's link gave no video file: a streaming playlist, or something else (often a web page). */
+function notVideoFile(mime) {
+  if (/mpegurl|dash\+xml/i.test(mime)) return `Streamed video (${mime}): it is played from many small files and can’t be saved yet`;
+  return `Not a video file${mime ? ` (${mime})` : ''}: the site may only give it to its own player`;
 }
 
 function notImage(mime) {

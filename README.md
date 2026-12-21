@@ -1,6 +1,6 @@
 # Tab Image Downloader
 
-A Chrome extension (Manifest V3) that saves the image (or video file) from each selected tab into a folder you choose, named in sequence: `House_01.jpg`, `House_02.mp4`, … Or, without opening any tabs, Alt+click the images you want on a page (collect mode).
+A Chrome extension (Manifest V3) that saves the image (or video file) from each selected tab into a folder you choose, named in sequence: `House_01.jpg`, `House_02.mp4`, … Or, without opening any tabs, Alt+click the images and videos you want on a page (collect mode).
 
 ## Install
 
@@ -17,11 +17,12 @@ While the panel is open, **Alt+click** (⌥-click on a Mac) an image on a page t
 
 - **Which image:** the one under the pointer, even when the site covers it with an invisible layer, or when it is a CSS background.
 - **Which size:** the largest the page offers. The collector loads every size listed in `srcset` and `<picture>` and measures it. Where an image host serves its original when the URL's size parameter is removed, it tries that too. The URL is otherwise kept exactly as the page gave it, so signed links keep working. `tools/collect-probe.js` shows every size a page offers, to check a site by hand.
+- **Videos:** Alt+click a video that plays a file (an MP4, WebM or other video file) to collect that file. Its tile and name work as for a video tab, and the file is only downloaded when you press **Download**. Most players on large sites stream their videos instead of playing one file; those can't be collected yet. The page shows a note saying so, or, for a video played from a streaming playlist, its tile does. A link that gives something other than a video file (often a web page, when the site only gives the file to its own player) shows as an error.
 - **The page doesn't see the click.** An Alt+click doesn't follow links or count as a double-click, so collecting a photo never likes it. Normal clicks work as usual.
 - **Badges** on the page show each image's number in the save order, or – when it is unticked in the panel.
 - **The grid** shows the collected images in the order you clicked them. Ticking, reordering, the name settings, the folder and the existing-file prompt work as for tabs. **Clear and go back to tabs** ends collect mode.
 - Collecting works in the active tab of the panel's window. Switching tabs keeps the collection and moves the collector to the new tab. Closing the panel removes it from every page.
-- The image is downloaded by the panel: directly, then with the browser's cookies, then from inside the page it came from.
+- The image is downloaded by the panel: directly, then with the browser's cookies, then from inside the page it came from. A video is fetched only the first two ways.
 
 ## VSCO gallery mode
 
@@ -114,6 +115,8 @@ tools/collect-probe.js   console script: lists every size a page offers for an A
   - **Last run:** 2026-12-16 on Chrome 159.0.8154.59 (Windows). All 26 passed.
 - **Video tabs, offline:** `node video-tabs-offline.mjs` in `tests/e2e` (needs only `npm install`). Chrome records its own MP4 and WebM clips, and a local server serves them with Range support. 19 checks: video tiles with a frame, size, length and container next to an image and a normal page, that loading a video tab cancels the download after the first bytes, names in one sequence, counts and button text for images, videos and a mix, byte-for-byte saves (also a 20 MB file with progress, and a video that needs cookies), and a link that stops giving a video. Its Chrome profile lives in the system temp folder.
   - **Last run:** 2026-12-20 on Chrome 159.0.8154.113 (Windows). All 19 passed.
+- **Collect mode on videos, offline:** `node collect-video-offline.mjs` in `tests/e2e` (needs only `npm install`). Chrome records its own MP4 and WebM clips; the page is on localhost and the files on 127.0.0.1. 25 checks: a video under an invisible layer, a video with `<source>` children, one whose file Chrome can't play, a `blob:` stream over a poster image and a `srcObject` stream (not collected, with a note), an image next to the videos, removing and a double Alt+click, badges, a file only the player may fetch (an error, never read inside the page), HLS and DASH playlists and a link that answers with a web page (errors that say why), that videos are never loaded as images to measure them, and byte-for-byte saves in click order. Its Chrome profile lives in the system temp folder.
+  - **Last run:** 2026-12-21 on Chrome 159.0.8154.113 (Windows). All 25 passed.
 - On Windows, the end-to-end tests need `CHROME_PATH` (except `collect-offline.mjs`, which finds Chrome in its usual place).
 
 **Not covered by the automated tests:** collect mode on real sites, the real folder dialog, the permission prompt after a restart, real Instagram links, dragging with a real mouse, and the real vsco.co (run `vsco-live.mjs`). Check these by hand once.
@@ -129,7 +132,7 @@ tools/collect-probe.js   console script: lists every size a page offers for an A
 - **Memory.** Loaded images are kept in memory while the panel is open, so they aren't downloaded twice. Selecting hundreds of very large images at once uses a lot of memory.
 - **Number width.** If there are more images than the digits setting allows (for example 12 images with 1 digit), the larger numbers get extra digits and a warning is shown. Finder may then sort them out of order.
 - **Videos in tabs** are saved only when the tab shows the video file itself. A video played inside a web page (a post, a reel, a player) isn't a video tab: that tab counts as a normal page. Streamed videos (HLS, DASH) aren't saved. Chrome can't show some formats (for example some MOV or MKV files): those are still saved, but without a frame.
-- **Collect mode** saves the largest size a page *offers*. If a site only ever shows a smaller copy, that is what you get. Videos and images drawn in a `<canvas>` can't be collected. Pages extensions may not run on (`chrome://`, the Chrome Web Store) don't collect.
+- **Collect mode** saves the largest size a page *offers*. If a site only ever shows a smaller copy, that is what you get. A video is collected only when it plays a file: streamed videos, and images drawn in a `<canvas>`, can't be collected. A video file only its player may fetch (the server refuses other requests, or answers them with a web page) shows as an error. Pages extensions may not run on (`chrome://`, the Chrome Web Store) don't collect.
 - **VSCO videos** are not downloaded yet, only counted. **Private VSCO content** is not supported: VSCO mode reads what the gallery shows to anyone.
 - **VSCO rate limits.** Very large galleries take a while (14 photos per page, 400 ms apart). If VSCO starts refusing requests, the rest is collected by scrolling the page.
 - Picking images out of normal web pages, opening tabs automatically, and converting formats are out of scope for v1, as the brief says.
