@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.7.1 — 2026-12-22
+
+- **New look for the badges and messages on pages** in collect mode, to match the panel: dark with a white ring, so they show on light pages, dark pages and busy photos.
+  - A loading item ("…") is now blue, so it no longer looks like an unticked one ("–"). A failed one ("!") is light red.
+- No new permissions.
+- **Tests:** `collect-offline.mjs` now has 34 checks.
+
 ## 1.7.0 — 2026-12-22
 
 - **A more compact panel.** The images get the space: the top and bottom bars stay in place and only the grid scrolls, in 2, 3 or 4 columns depending on the panel's width. New colours, icons and light and dark themes that follow the system.

@@ -43,6 +43,7 @@ function check(name, ok, detail = '') {
 /** name -> {type, bytes}; filled once Chrome has drawn the images. */
 const images = {};
 const log = { images: [] };
+let heldImages = null; // while set, image requests wait for this promise
 let IMG; // image origin (127.0.0.1), set when listening
 
 // Like Instagram: the photo sits under an invisible layer that takes the
@@ -71,12 +72,13 @@ const page = () => `<!doctype html><html><head><title>Test post</title><style>
   document.getElementById('layer').addEventListener('dblclick', () => { likes++; show(); });
 </script></body></html>`;
 
-function handle(req, res) {
+async function handle(req, res) {
   const u = new URL(req.url, 'http://x');
   const send = (status, type, body) => { res.writeHead(status, { 'content-type': type === 'text/html' ? 'text/html; charset=utf-8' : type }); res.end(body); };
   const m = u.pathname.match(/^\/img\/(\w+)\.\w+$/);
   if (m && images[m[1]]) {
     log.images.push(m[1]);
+    await heldImages;
     return send(200, images[m[1]].type, images[m[1]].bytes);
   }
   if (u.pathname === '/page' || u.pathname === '/page2') return send(200, 'text/html', page());
@@ -209,6 +211,18 @@ try {
     return out;
   }
   const badges = async () => (await overlay()).badges;
+  // The background colour drawn just inside the ring of the badge on an element, as "r,g,b".
+  async function badgeColour(sel) {
+    const { x, y } = await site.$eval(sel, (e) => { const r = e.getBoundingClientRect(); return { x: r.left + 8, y: r.top + 8 }; });
+    const png = await site.screenshot({ encoding: 'base64', clip: { x, y, width: 24, height: 24 } });
+    return panel.evaluate(async (png) => {
+      const bitmap = await createImageBitmap(new Blob([Uint8Array.from(atob(png), (c) => c.charCodeAt(0))], { type: 'image/png' }));
+      const g = new OffscreenCanvas(bitmap.width, bitmap.height).getContext('2d');
+      g.drawImage(bitmap, 0, 0);
+      const scale = bitmap.width / 24;
+      return [...g.getImageData(Math.round(4 * scale), Math.round(12 * scale), 1, 1).data].slice(0, 3).join(',');
+    }, png);
+  }
 
   // ---------------------------------------------------------------- collecting
   check('tabs mode shows the hint about Alt+click', /Alt\+click images on any page/.test(await panel.$eval('#empty', (e) => e.innerText)) || (await tiles()).length > 0);
@@ -225,7 +239,13 @@ try {
   await sleep(700);
   check('badge with the number appears on the page', (await badges()).join(',') === '1', (await badges()).join(','));
 
+  let releaseImages;
+  heldImages = new Promise((r) => { releaseImages = r; });
   await altClick('#bg');
+  await sleep(1000); // the flash is gone after 800 ms
+  const loading = { badges: (await badges()).join(','), colour: await badgeColour('#bg') };
+  heldImages = null;
+  releaseImages();
   await waitTiles(2);
   await altClick('#link img');
   await waitTiles(3);
@@ -254,6 +274,9 @@ try {
   await panel.click('#grid .tile:nth-child(1) .check input');
   await sleep(700);
   check('unticked photo shows a dash, the others renumber', (await badges()).join(',') === '1,2,–', (await badges()).join(','));
+  const unticked = await badgeColour('#bg');
+  check('a loading badge is drawn in another colour than an unticked one',
+    loading.badges === '1,…' && loading.colour === '36,59,107' && unticked === '17,17,19', `${JSON.stringify(loading)} ${unticked}`);
   await panel.click('#grid .tile:nth-child(1) .check input');
 
   // Normal clicks still reach the page.
