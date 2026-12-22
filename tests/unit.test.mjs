@@ -186,6 +186,17 @@ test('manifest: name and description fit Chrome\'s limits (45 and 132 characters
   assert.ok(manifest.description.length <= 132, `description is ${manifest.description.length} characters`);
 });
 
+test('changelog: the newest version is the manifest\'s, with a date and text', () => {
+  const { version } = JSON.parse(readFileSync(new URL('../extension/manifest.json', import.meta.url), 'utf8'));
+  const changelog = readFileSync(new URL('../CHANGELOG.md', import.meta.url), 'utf8');
+  // Changes waiting for the next version may stand above it.
+  const [entry] = changelog.split(/^## /m).slice(1).filter((e) => !/^Unreleased\s/.test(e));
+  const [heading, ...body] = entry.split(/\r?\n/);
+  assert.match(heading, /^\d+(\.\d+)+ — \d{4}-\d{2}-\d{2}$/);
+  assert.equal(heading.split(' ')[0], version, `CHANGELOG.md has no entry for ${version} at the top`);
+  assert.ok(body.join('').trim(), `the entry for ${version} is empty`);
+});
+
 // ------------------------------------------------------------ collect mode (content/collect.js)
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
