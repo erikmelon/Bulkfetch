@@ -33,6 +33,7 @@ const els = {
   source: $('source'),
   useAll: $('use-all'),
   useAllLabel: $('use-all-label'),
+  gridSection: $('grid-section'),
   grid: $('grid'),
   empty: $('empty'),
   toggleAll: $('toggle-all'),
@@ -603,6 +604,15 @@ function setupReordering() {
       updateTile(e);
     }
     updateDerived();
+  });
+}
+
+// Only the grid scrolls, so with nothing focused the scroll keys would do nothing.
+// Focusing it first makes the browser scroll it.
+const SCROLL_KEYS = new Set(['PageDown', 'PageUp', 'Home', 'End', 'ArrowDown', 'ArrowUp', ' ']);
+function setupScrollKeys() {
+  document.addEventListener('keydown', (e) => {
+    if (e.target === document.body && SCROLL_KEYS.has(e.key)) els.gridSection.focus({ preventScroll: true });
   });
 }
 
@@ -1343,6 +1353,7 @@ async function init() {
   fillNamingForm();
   setupNaming();
   setupReordering();
+  setupScrollKeys();
 
   els.useAll.addEventListener('change', () => {
     state.useAll = els.useAll.checked;

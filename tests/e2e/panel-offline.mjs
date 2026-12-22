@@ -1,6 +1,8 @@
 // Offline end-to-end test of the side panel itself: its layout at several
 // widths, the numbering and help menus, and what the controls do. A local
 // server makes its own images, and one large file it sends slowly.
+// [guard] checks behaviour the panel had before its redesign in 1.7.0, [new]
+// what came with the redesign.
 // Setup: npm install   Run: node panel-offline.mjs   (Windows: set CHROME_PATH)
 import puppeteer from 'puppeteer-core';
 import http from 'node:http';
@@ -121,6 +123,7 @@ try {
   const panelUrl = `chrome-extension://${extId}/sidepanel/sidepanel.html?windowId=${windowId}`;
   await sw.evaluate((u) => chrome.windows.create({ url: u, width: 420, height: 800 }), panelUrl);
   const panel = await (await browser.waitForTarget((t) => t.url() === panelUrl)).page();
+  await panel.waitForFunction(() => globalThis.chrome?.storage, { polling: 50 }); // the page may still be loading
   await panel.evaluate(() => chrome.storage.local.set({ settings: { prefix: 'House', separator: '_', start: 1, digits: 2 } }));
   await panel.reload();
 
@@ -160,7 +163,7 @@ try {
 
   // ---------------------------------------------------------------- layout
   await size(360);
-  await checkSteps('360×700, 12 tiles: Download stays in the window and only the grid scrolls', async () => {
+  await checkSteps('[new] 360×700, 12 tiles: Download stays in the window and only the grid scrolls', async () => {
     const at = () => panel.evaluate(() => {
       const inside = (sel) => {
         const r = document.querySelector(sel).getBoundingClientRect();
@@ -180,20 +183,20 @@ try {
     await size(width);
     columns[width] = await panel.$eval('#grid', (e) => getComputedStyle(e).gridTemplateColumns.split(' ').length);
   }
-  check('2 columns at 380 px, 3 at 460 px, 4 at 700 px', columns[380] === 2 && columns[460] === 3 && columns[700] === 4, JSON.stringify(columns));
+  check('[new] 2 columns at 380 px, 3 at 460 px, 4 at 700 px', columns[380] === 2 && columns[460] === 3 && columns[700] === 4, JSON.stringify(columns));
 
   await size(700);
   const rowOf = (sel) => panel.$eval(sel, (e) => { const r = e.getBoundingClientRect(); return (r.top + r.bottom) / 2; });
-  check('700 px wide: Download is beside the prefix', Math.abs(await rowOf('#download') - await rowOf('#prefix')) < 12);
+  check('[new] 700 px wide: Download is beside the prefix', Math.abs(await rowOf('#download') - await rowOf('#prefix')) < 12);
 
   await size(360);
-  await checkSteps('separator, start and digits are behind the numbering button', async () => {
+  await checkSteps('[new] separator, start and digits are behind the numbering button', async () => {
     const closed = [await visible('#separator'), await visible('#start'), await visible('#digits')];
     await panel.click('#numbering-button');
     const open = [await visible('#separator'), await visible('#start'), await visible('#digits')];
     return { ok: !closed.includes(true) && !open.includes(false), detail: `closed ${closed}, open ${open}` };
   });
-  await checkSteps('numbering menu: a change updates the names, and the warning it causes stays in view', async () => {
+  await checkSteps('[new] numbering menu: a change updates the names, and the warning it causes stays in view', async () => {
     await panel.click('#digits label:nth-child(1)');
     await panel.select('#separator', '-');
     const first = (await names())[0];
@@ -202,7 +205,7 @@ try {
       <= document.querySelector('#name-warning').getBoundingClientRect().top, { timeout: 5000, polling: 50 }).then(() => true, () => false);
     return { ok: first === 'House-1.png' && await visible('#name-warning') && clear, detail: `${first}, menu clear of the warning: ${clear}` };
   });
-  await checkSteps('numbering menu: Escape and a click outside close it', async () => {
+  await checkSteps('[new] numbering menu: Escape and a click outside close it', async () => {
     await panel.keyboard.press('Escape');
     const afterEscape = await visible('#digits');
     await panel.click('#numbering-button');
@@ -212,22 +215,22 @@ try {
   });
   await closeMenus();
 
-  check('more files than the digits allow gives a warning', await visible('#name-warning') && /more than 1 digit/.test(await text('#name-warning')), await text('#name-warning'));
+  check('[guard] more files than the digits allow gives a warning', await visible('#name-warning') && /more than 1 digit/.test(await text('#name-warning')), await text('#name-warning'));
   await panel.evaluate(() => chrome.storage.local.set({ settings: { prefix: 'House', separator: '_', start: 1, digits: 2 } }));
   await panel.reload();
   await settled(12);
 
   const idle = await bar();
-  check('bottom bar is at most 96 px high when idle', idle.whole && idle.height <= 96, JSON.stringify(idle));
+  check('[new] bottom bar is at most 96 px high when idle', idle.whole && idle.height <= 96, JSON.stringify(idle));
 
   await setPrefix('A prefix too long for the preview line');
   const preview = await panel.$eval('#name-preview', (e) => ({ cut: e.scrollWidth > e.clientWidth, text: e.textContent, tooltip: e.title }));
-  check('a cut-off name preview is whole in its tooltip', preview.cut && /_12\.png/.test(preview.tooltip) && preview.tooltip === preview.text, preview.tooltip);
+  check('[new] a cut-off name preview is whole in its tooltip', preview.cut && /_12\.png/.test(preview.tooltip) && preview.tooltip === preview.text, preview.tooltip);
   await setPrefix('');
-  check('an empty prefix gives 01.png', (await names())[0] === '01.png', (await names())[0]);
+  check('[guard] an empty prefix gives 01.png', (await names())[0] === '01.png', (await names())[0]);
   await setPrefix('House');
 
-  await checkSteps('help button shows the shortcuts', async () => {
+  await checkSteps('[new] help button shows the shortcuts', async () => {
     const before = await visible('#help');
     await panel.click('#help-button');
     const shown = await panel.$eval('#help', (e) => (e.checkVisibility() ? e.innerText : ''));
@@ -236,19 +239,52 @@ try {
   });
   await closeMenus();
 
+  // ---------------------------------------------------------------- scrolling with the keyboard, system settings
+  await panel.evaluate(() => {
+    document.activeElement.blur();
+    document.querySelector('.grid-section').scrollTop = 0;
+  });
+  const scrolled = {};
+  for (const key of ['PageDown', 'End', 'Home', 'ArrowDown', 'Space']) {
+    const from = await panel.$eval('.grid-section', (e) => { document.activeElement.blur(); return e.scrollTop; });
+    await panel.keyboard.press(key);
+    scrolled[key] = await panel.waitForFunction((was) => document.querySelector('.grid-section').scrollTop !== was, { timeout: 2000, polling: 50 }, from).then(() => true, () => false);
+    await sleep(300); // smooth scrolling ends
+  }
+  check('[guard] scroll keys move the grid when nothing has the focus', Object.values(scrolled).every(Boolean), JSON.stringify(scrolled));
+  await panel.evaluate(() => { document.activeElement.blur(); document.querySelector('.grid-section').scrollTop = 0; });
+
+  const cdp = await panel.createCDPSession();
+  const emulate = (name, value) => cdp.send('Emulation.setEmulatedMedia', { features: [{ name, value }] });
+  await emulate('forced-colors', 'active');
+  const blank = await panel.evaluate(() => {
+    const colour = (e, pseudo) => getComputedStyle(e, pseudo).backgroundColor;
+    const icons = [...document.querySelectorAll('.top .icon, .actions .icon')].map((e) => [e.classList[1], colour(e), colour(e.closest('button, header'))]);
+    const download = document.querySelector('#download');
+    icons.push(['download', colour(download, '::before'), colour(download)]);
+    return icons.filter(([, icon, behind]) => icon === behind).map(([name]) => name);
+  });
+  check('[new] icons are drawn in a high-contrast theme', blank.length === 0, `blank: ${blank.join(', ') || 'none'}`);
+
+  await emulate('prefers-reduced-motion', 'reduce');
+  const moving = await panel.evaluate(() => [['.tile'], ['.switch-track'], ['.switch-track', '::after'], ['.progress-fill']]
+    .filter(([sel, pseudo]) => getComputedStyle(document.querySelector(sel), pseudo).transitionProperty !== 'none').map((x) => x.join('')));
+  check('[new] no transitions under reduced motion', moving.length === 0, moving.join(', '));
+  await cdp.send('Emulation.setEmulatedMedia', { features: [] });
+
   // ---------------------------------------------------------------- ticking and moving with the keyboard
   await panel.focus('#grid .tile:nth-child(2)');
   await panel.keyboard.press('Space');
   const unticked = (await names())[1];
   await panel.keyboard.press('Space');
-  check('Space on a focused tile unticks and ticks it', unticked === 'Skipped' && (await names())[1] === 'House_02.png', `${unticked}, ${(await names())[1]}`);
+  check('[guard] Space on a focused tile unticks and ticks it', unticked === 'Skipped' && (await names())[1] === 'House_02.png', `${unticked}, ${(await names())[1]}`);
 
   const second = await panel.$eval('#grid .tile:nth-child(2)', (e) => e.dataset.key);
   await panel.keyboard.down('Alt');
   await panel.keyboard.press('ArrowRight');
   await panel.keyboard.up('Alt');
   const moved = await panel.evaluate(() => ({ third: document.querySelector('#grid .tile:nth-child(3)').dataset.key, focused: document.activeElement.dataset.key }));
-  check('Alt+arrow moves the tile and keeps its focus', moved.third === second && moved.focused === second);
+  check('[guard] Alt+arrow moves the tile and keeps its focus', moved.third === second && moved.focused === second);
 
   for (const width of [360, 460]) {
     await size(width);
@@ -264,13 +300,13 @@ try {
         whole: c.scrollWidth <= c.clientWidth && c.scrollHeight <= c.clientHeight && drawn.right <= next.left && drawn.right <= innerWidth,
       };
     });
-    check(`counts line is whole at ${width} px, in one bar with "Reset order"`, fit.reset && fit.sameBar && fit.whole, `${JSON.stringify(fit)} ${await text('#counts')}`);
+    check(`[new] counts line is whole at ${width} px, in one bar with "Reset order"`, fit.reset && fit.sameBar && fit.whole, `${JSON.stringify(fit)} ${await text('#counts')}`);
   }
   await size(360);
   await panel.click('#reset-order');
 
   // ---------------------------------------------------------------- folder
-  check('no folder message before anything went wrong', !(await visible('#folder-hint')) || !(await text('#folder-hint')), await text('#folder-hint'));
+  check('[new] no folder message before anything went wrong', !(await visible('#folder-hint')) || !(await text('#folder-hint')), await text('#folder-hint'));
   await panel.evaluate(() => {
     window.pickerCalls = 0;
     window.showDirectoryPicker = async () => {
@@ -284,13 +320,13 @@ try {
   await panel.click('#download');
   await panel.waitForSelector('#summary-dialog[open]', { timeout: 15000 });
   let files = await folderFiles('Picked');
-  check('Download with no folder opens the picker and then saves, in one click',
+  check('[guard] Download with no folder opens the picker and then saves, in one click',
     (await panel.evaluate(() => window.pickerCalls)) === 1 && Object.keys(files).sort().join(',') === 'House_01.png,House_02.png,House_03.png', Object.keys(files).join(','));
   const marked = () => panel.$eval('#summary-title', (e) => getComputedStyle(e, '::before').content !== 'none');
-  check('a save without failures gets the success mark', await marked());
-  check('progress is gone when the save has ended', !(await visible('#progress')) && await visible('#download'));
+  check('[new] a save without failures gets the success mark', await marked());
+  check('[new] progress is gone when the save has ended', !(await visible('#progress')) && await visible('#download'));
   await panel.click('#summary-dialog button[value=close]');
-  await checkSteps('folder button shows the folder and says what it does', async () => {
+  await checkSteps('[new] folder button shows the folder and says what it does', async () => {
     const label = await panel.$eval('#choose-folder', (e) => e.getAttribute('aria-label') || '');
     const inside = await panel.$eval('#choose-folder', (e) => e.querySelector('#folder-name')?.textContent);
     return { ok: inside === 'Picked' && /Picked.*Change/.test(label), detail: `${inside} / ${label}` };
@@ -302,10 +338,46 @@ try {
   await panel.keyboard.press('Enter');
   await panel.waitForSelector('#summary-dialog[open]', { timeout: 15000 });
   files = await folderFiles('Picked');
-  check('Enter in the existing-files dialog continues the numbering and overwrites nothing', Object.keys(files).length === 6 && 'House_06.png' in files, Object.keys(files).sort().join(','));
+  check('[new] Enter in the existing-files dialog continues the numbering and overwrites nothing', Object.keys(files).length === 6 && 'House_06.png' in files, Object.keys(files).sort().join(','));
   await panel.click('#summary-dialog button[value=close]');
 
+  // The first element that can take the focus would be the list, once it has to scroll.
+  await highlight(TWELVE);
+  await sleep(400);
+  await settled(12);
+  await setPrefix('Summer holiday in Italy 2026 with the family and friends');
+  await panel.click('#download');
+  await panel.waitForSelector('#summary-dialog[open]', { timeout: 15000 });
+  await panel.click('#summary-dialog button[value=close]');
+  await panel.click('#download');
+  await panel.waitForSelector('#conflict-dialog[open]', { timeout: 10000 });
+  const listScrolls = (sel) => panel.$eval(sel, (e) => e.scrollHeight > e.clientHeight);
+  const longList = await listScrolls('#conflict-list');
+  await panel.keyboard.press('Enter');
+  const went = await panel.waitForSelector('#summary-dialog[open]', { timeout: 5000 }).then(() => true, () => false);
+  files = await folderFiles('Picked');
+  check('[new] Enter continues the numbering also when the list of files is long', longList && went && Object.keys(files).filter((n) => n.startsWith('Summer')).length === 24, `list scrolls ${longList}, ${Object.keys(files).length} files`);
+  await closeMenus();
+
   // ---------------------------------------------------------------- when something goes wrong
+  await setPrefix('Broken');
+  await panel.evaluate(() => {
+    window.realWritable = FileSystemFileHandle.prototype.createWritable;
+    FileSystemFileHandle.prototype.createWritable = async () => { throw new Error('test failure'); };
+  });
+  await panel.click('#download');
+  await panel.waitForSelector('#summary-dialog[open]', { timeout: 15000 });
+  const longFailures = await listScrolls('#summary-list');
+  await panel.keyboard.press('Enter');
+  await sleep(300);
+  check('[new] Enter closes the summary also when the list of failures is long', longFailures && !(await panel.$('dialog[open]')), `list scrolls ${longFailures}`);
+  await closeMenus();
+  await panel.evaluate(() => { FileSystemFileHandle.prototype.createWritable = window.realWritable; });
+  await setPrefix('House');
+  await highlight([0, 1, 2]);
+  await sleep(400);
+  await settled(3);
+
   const savedBefore = Object.keys(await folderFiles('Picked')).length;
   await panel.evaluate(() => {
     const p = FileSystemHandle.prototype;
@@ -315,7 +387,7 @@ try {
   });
   await panel.click('#download');
   await sleep(500);
-  check('refused folder access shows a message and saves nothing',
+  check('[guard] refused folder access shows a message and saves nothing',
     await visible('#folder-hint') && /not allowed to write/.test(await text('#folder-hint'))
       && !(await panel.$('dialog[open]')) && Object.keys(await folderFiles('Picked')).length === savedBefore, await text('#folder-hint'));
   await panel.evaluate(() => { [FileSystemHandle.prototype.queryPermission, FileSystemHandle.prototype.requestPermission] = window.realPermission; });
@@ -327,7 +399,7 @@ try {
   await panel.click('#download');
   await sleep(500);
   const stopped = await panel.$$eval('#folder-hint, #progress-text', (els) => els.filter((e) => e.checkVisibility()).map((e) => e.textContent).join(' | '));
-  check('a save that stops says why, and Download is back', /Stopped: test failure/.test(stopped) && await visible('#download'), stopped);
+  check('[guard] a save that stops says why, and Download is back', /Stopped: test failure/.test(stopped) && await visible('#download'), stopped);
   await panel.evaluate(() => { HTMLDialogElement.prototype.showModal = window.realShowModal; });
 
   // ---------------------------------------------------------------- while saving
@@ -341,16 +413,16 @@ try {
   await panel.keyboard.press('Enter');
   await panel.waitForFunction(() => /Keep this panel open/.test(document.querySelector('#progress-text').textContent), { timeout: 20000 });
   const saving = await bar();
-  check('bottom bar is at most 120 px high while a large file is saved', saving.whole && saving.height <= 120, JSON.stringify(saving));
+  check('[new] bottom bar is at most 120 px high while a large file is saved', saving.whole && saving.height <= 120, JSON.stringify(saving));
   const unlocked = await panel.$$eval('#prefix, #separator, #start input, #digits input, #choose-folder, #numbering-button, #toggle-all, #download, #grid .check input',
     (els) => els.filter((e) => !e.disabled).map((e) => e.id || e.name || e.type));
-  check('controls are locked while saving', unlocked.length === 0, unlocked.join(','));
-  check('starting to save closes the numbering menu', menuBefore && !(await visible('#numbering')));
+  check('[guard] controls are locked while saving', unlocked.length === 0, unlocked.join(','));
+  check('[new] starting to save closes the numbering menu', menuBefore && !(await visible('#numbering')));
   await panel.screenshot({ path: path.join(SHOTS, 'panel-saving.png') });
   await panel.waitForSelector('#summary-dialog[open]', { timeout: 30000 });
-  check('the large file is saved whole', (await folderFiles('Picked'))['Film_01.mp4'] === LARGE, await text('#summary-text'));
+  check('[guard] the large file is saved whole', (await folderFiles('Picked'))['Film_01.mp4'] === LARGE, await text('#summary-text'));
   await panel.click('#summary-dialog button[value=close]');
-  check('controls are back after saving', await panel.$$eval('#prefix, #choose-folder, #download, #toggle-all', (els) => els.every((e) => !e.disabled)));
+  check('[guard] controls are back after saving', await panel.$$eval('#prefix, #choose-folder, #download, #toggle-all', (els) => els.every((e) => !e.disabled)));
 } finally {
   await browser.close();
   server.closeAllConnections();

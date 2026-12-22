@@ -88,6 +88,10 @@ p { margin: 0; }
   background: currentColor;
   -webkit-mask: var(--icon) center / contain no-repeat;
 }
+/* A contrast theme repaints backgrounds in the page's colour, which would hide the icons. */
+@media (forced-colors: active) {
+  .icon, #download::before, .saved-all::before { forced-color-adjust: none; background: CanvasText; }
+}
 .icon-help { --icon: var(--icon-help); width: 18px; height: 18px; }
 .icon-folder { --icon: var(--icon-folder); }
 .icon-edit { --icon: var(--icon-edit); width: 14px; height: 14px; }
@@ -181,6 +185,7 @@ button:disabled { cursor: default; }
 
 /* Grid */
 .grid-section { position: relative; flex: 1; min-height: 0; overflow-y: auto; padding: var(--margin); }
+.grid-section:focus { outline: none; }
 .grid {
   list-style: none; margin: 0; padding: 0;
   display: grid; gap: 8px;
@@ -368,5 +373,5 @@ dialog .secondary { background: var(--color-surface-container-highest); }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  * { transition: none !important; }
+  *, ::before, ::after { transition: none !important; }
 }

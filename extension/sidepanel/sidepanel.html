@@ -52,7 +52,7 @@
     <p class="warn" id="vsco-note" hidden></p>
   </section>
 
-  <section class="grid-section" aria-labelledby="grid-heading">
+  <section class="grid-section" id="grid-section" tabindex="-1" aria-labelledby="grid-heading">
     <h2 class="visually-hidden" id="grid-heading">Images in save order</h2>
     <ol class="grid" id="grid" aria-labelledby="grid-heading"></ol>
     <div class="empty" id="empty" hidden>
@@ -116,7 +116,7 @@
       <p id="conflict-text"></p>
       <ul class="conflict-list" id="conflict-list"></ul>
       <div class="dialog-buttons stacked">
-        <button value="continue" class="primary" id="conflict-continue">Continue numbering</button>
+        <button value="continue" class="primary" id="conflict-continue" autofocus>Continue numbering</button>
         <button value="skip" class="secondary">Skip those images</button>
         <button value="overwrite" class="secondary">Overwrite them</button>
         <button value="cancel" class="link">Cancel</button>
@@ -130,7 +130,7 @@
       <p id="summary-text"></p>
       <ul class="summary-list" id="summary-list"></ul>
       <div class="dialog-buttons">
-        <button value="close" class="primary">Done</button>
+        <button value="close" class="primary" autofocus>Done</button>
       </div>
     </form>
   </dialog>
@@ -148,7 +148,7 @@
         <button type="button" class="retry link" hidden>Retry</button>
         <label class="check">
           <input type="checkbox" checked>
-          <span class="visually-hidden">Include this image</span>
+          <span class="visually-hidden">Tick to save this item</span>
         </label>
       </div>
       <div class="meta">
