@@ -1,5 +1,49 @@
 # Changelog
 
+## 1.6.0 — 2026-12-21
+
+- **Videos a site only gives to its own pages.** Some servers refuse the extension's own requests. Collect mode then downloads the video through an open tab of that site, piece by piece, so a large file is never held in memory whole. Keep a tab of the site open until the download has finished; any page of it will do. The tile shows a still of the video as you clicked it.
+  - A clicked video can now also be found by the post id on its player, when the page's data gives no exact length.
+  - When a single file with sound is larger than the separate picture and sound files, the single file is saved.
+- **Fixed:** when a feed plays its next post in the same player, Alt+click adds that post. Before, it removed the previous one.
+- **Fixed:** after a page reload, a collected item can be removed and collected again. Before, the Alt+click to collect it again was ignored.
+- **Fixed:** closing the panel while it saves no longer leaves an empty file behind for good. The panel removes it the next time it opens, or at the next **Download** if Chrome asks for folder access again. A file with content is never removed.
+- **Fixed:** Alt+click to remove an item during a download keeps its badge, and the page says to wait until the download has finished. Before, the badge went but the item stayed.
+- No new permissions.
+- **Tests:** 11 new unit tests (71 in total) and a new offline end-to-end test, `collect-tabfetch-offline.mjs` (24 checks). `collect-offline.mjs` now has 32 checks and `collect-video-offline.mjs` 29. All offline tests pass on Chrome 159 (Windows). Also tried by hand on one real site.
+
+## 1.5.0 — 2026-12-21
+
+- **Streamed videos in collect mode.** Alt+click now also collects videos that a page streams from separate picture and sound files. The best picture file and the sound file are joined into one MP4 while saving, copied without re-encoding.
+  - The files are found in the page's own data, which a small script reads while the panel is open. It reads only what the page itself reads, and sends nothing anywhere. In a tab without collect mode it stops within 30 seconds.
+  - The clicked video is matched by its length, its post's link, the page address and the files the page fetched. If it isn't found, the page says to reload with the panel open. Live streams and videos that haven't loaded yet get notes of their own.
+  - If joining fails or the download stalls for 60 seconds, the reason is shown and no file is left.
+  - Known limits: data that a page reads inside a worker isn't seen. If the clicked video's data wasn't seen but that of another video of the same length (within 0.02 s) was, the other video is saved.
+- **Fixed:** with panels open in two windows, closing one now also removes its collector from the page.
+- No new permissions. Joining uses [Mediabunny](https://github.com/Vanilagy/mediabunny) 1.66.8 (MPL-2.0), included unmodified in `extension/vendor/mediabunny`. It adds about 775 KB to the extension.
+- **Tests:** 25 new unit tests (60 in total) and a new offline end-to-end test, `collect-streamed-offline.mjs` (40 checks). All offline tests pass on Chrome 159.0.8154.113 (Windows).
+
+## 1.4.0 — 2026-12-21
+
+- **Videos in collect mode.** Alt+click a video that plays a file (MP4, WebM and others) to collect it, also under an invisible layer. Its tile, badge, name and saving work as for images and video tabs.
+  - Streamed videos can't be collected yet: the page shows a note, and the poster image behind the video is not taken by mistake.
+  - A link that gives an HLS or DASH playlist, or a web page instead of a video, shows an error that says why.
+- A quick second Alt+click, before the panel has answered, is ignored. A double Alt+click now adds an image or video once.
+- No new permissions.
+- **Tests:** 4 new unit tests (35 in total) and a new offline end-to-end test, `collect-video-offline.mjs` (25 checks). All offline tests pass on Chrome 159.0.8154.113 (Windows).
+
+## 1.3.0 — 2026-12-20
+
+- **Video tabs.** A tab that shows a video file (MP4, MOV, WebM, MKV, 3GP or AVI) is now saved too, instead of being skipped as "not an image". The tile shows a frame, with the video's size, length and file size. Formats Chrome can't play are saved without a preview.
+  - The type comes from the file's first bytes, as for images. The rest is only downloaded when you press **Download**. A video that needs the site's cookies is fetched with them.
+  - Videos share the name sequence with images and keep their own extension: `House_01.jpg`, `House_02.mp4`. Counts, the **Download** button and the summary say images, videos or files.
+- **Streamed saves.** Videos and VSCO originals are written to the folder as they download, instead of being held in memory whole.
+  - For large files the progress line shows the megabytes saved and asks you to keep the panel open.
+  - A download now fails after 60 seconds without data, instead of after 60 seconds in total, so large files have time to finish.
+  - A failed save leaves no partial file, and a file it was replacing keeps its old content.
+- No new permissions.
+- **Tests:** 15 new unit tests (31 in total) and a new offline end-to-end test, `video-tabs-offline.mjs` (19 checks). `vsco-offline.mjs` now has 41 checks. All offline tests pass on Chrome 159.0.8154.113 (Windows).
+
 ## 1.2.0 — 2026-12-16
 
 - **Collect mode.** While the panel is open, Alt+click (⌥-click on a Mac) an image on any page to add it to the grid, and Alt+click it again to remove it. No need to open each image in its own tab first. Ticking, reordering, naming, the folder and the existing-file prompt work as for tabs. **Clear and go back to tabs** ends it.
