@@ -3,110 +3,111 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
   <title>Tab Image Downloader</title>
   <link rel="stylesheet" href="sidepanel.css">
   <script type="module" src="sidepanel.js"></script>
 </head>
-<body>
+<body data-source="tabs">
   <header class="top">
-    <h1>Tab Image Downloader</h1>
+    <h1 class="visually-hidden">Tab Image Downloader</h1>
+    <span class="icon source-icon" aria-hidden="true"></span>
     <p class="counts" id="counts" aria-live="polite"></p>
+    <button type="button" class="link" id="reset-order" hidden>Reset order</button>
+    <button type="button" class="link" id="toggle-all">Untick all</button>
+    <button type="button" class="icon-button quiet" id="help-button" popovertarget="help" aria-label="Shortcuts and help"><span class="icon icon-help" aria-hidden="true"></span></button>
+    <div class="menu" id="help" popover role="group" aria-labelledby="help-title">
+      <h2 id="help-title">Shortcuts and help</h2>
+      <ul>
+        <li>Select image or video tabs in the tab strip, or <span class="alt-click">Alt+click</span> images and videos on any page to collect them. Do the same again to remove one.</li>
+        <li>Collecting works in the active tab while this panel is open, and takes the largest size the page offers.</li>
+        <li>Drag tiles to change the save order, or focus a tile and press <span class="alt-key">Alt</span> + arrow keys.</li>
+        <li>Untick a tile to skip it, or press Space on it.</li>
+      </ul>
+    </div>
   </header>
 
-  <section class="source" id="source" hidden>
+  <section class="strip" id="source" hidden>
     <label class="switch">
       <input type="checkbox" id="use-all">
       <span class="switch-track" aria-hidden="true"></span>
       <span id="use-all-label">Use all tabs in this window</span>
     </label>
-    <p class="hint" id="source-hint">Only one tab is selected. ⌘-click tabs in the tab strip to pick several.</p>
+    <p class="hint" id="source-hint">Or select several tabs in the tab strip.</p>
   </section>
 
-  <section class="picks" id="picks" hidden aria-labelledby="picks-title">
-    <div class="section-head">
-      <h2 id="picks-title">Collected from pages</h2>
-      <button type="button" class="link" id="picks-clear">Clear and go back to tabs</button>
-    </div>
-    <p class="hint"><span class="alt-click">Alt+click</span> an image or a video on a page to add it, and again to remove it. The largest size the page offers is saved. Collecting works in the active tab while this panel is open.</p>
+  <section class="strip" id="picks" hidden aria-labelledby="picks-title">
+    <h2 class="visually-hidden" id="picks-title">Collected from pages</h2>
+    <p class="hint"><span class="alt-click">Alt+click</span> to add or remove.</p>
+    <button type="button" class="link" id="picks-clear">Clear and go back to tabs</button>
   </section>
 
-  <section class="vsco" id="vsco" hidden aria-labelledby="vsco-title">
-    <div class="section-head">
-      <h2 id="vsco-title">VSCO gallery</h2>
-      <button type="button" class="link" id="vsco-exit" hidden>Back to tabs</button>
-    </div>
-    <p class="hint" id="vsco-hint">Collect every photo in this gallery at full size, newest first.</p>
-    <div class="vsco-row">
-      <button type="button" class="secondary" id="vsco-collect">Collect all photos</button>
-      <button type="button" class="secondary" id="vsco-cancel" hidden>Stop</button>
-    </div>
+  <section class="strip" id="vsco" hidden aria-labelledby="vsco-title">
+    <h2 id="vsco-title">VSCO gallery</h2>
+    <button type="button" class="link" id="vsco-exit" hidden>Back to tabs</button>
+    <button type="button" class="secondary" id="vsco-collect">Collect all photos</button>
+    <button type="button" class="secondary" id="vsco-cancel" hidden>Stop</button>
+    <p class="hint" id="vsco-hint">Every photo in this gallery at full size, newest first.</p>
     <p class="vsco-status" id="vsco-status" aria-live="polite" hidden></p>
     <p class="warn" id="vsco-note" hidden></p>
   </section>
 
   <section class="grid-section" aria-labelledby="grid-heading">
-    <div class="section-head">
-      <h2 id="grid-heading">Images <span class="muted">in save order</span></h2>
-      <div class="grid-tools">
-        <button type="button" class="link" id="toggle-all">Untick all</button>
-        <button type="button" class="link" id="reset-order" hidden>Reset order</button>
-      </div>
-    </div>
-    <p class="hint">Drag tiles to reorder (or focus a tile and press ⌥ + arrow keys). Untick to skip.</p>
-    <ol class="grid" id="grid" aria-describedby="grid-heading"></ol>
+    <h2 class="visually-hidden" id="grid-heading">Images in save order</h2>
+    <ol class="grid" id="grid" aria-labelledby="grid-heading"></ol>
     <div class="empty" id="empty" hidden>
-      <p><strong>No tabs selected.</strong></p>
-      <p>⌘-click the image tabs in the tab strip. They appear here in tab order.</p>
+      <p><strong>No tabs selected</strong></p>
+      <p>Select image or video tabs in the tab strip. They appear here in tab order.</p>
       <p>Or <span class="alt-click">Alt+click</span> images on any page to collect them here, without opening them in tabs.</p>
     </div>
   </section>
 
-  <section class="naming" aria-labelledby="naming-heading">
-    <h2 id="naming-heading">File names</h2>
-    <div class="fields">
-      <label class="field field-prefix">
+  <footer class="actions" id="actions">
+    <h2 class="visually-hidden">File names and folder</h2>
+    <p class="warn" id="name-warning" hidden></p>
+    <p class="warn" id="folder-hint" role="alert" hidden></p>
+    <div class="name-row">
+      <label class="prefix-field">
         <span>Prefix</span>
         <input type="text" id="prefix" autocomplete="off" spellcheck="false" maxlength="120" placeholder="House">
       </label>
-      <label class="field">
-        <span>Separator</span>
-        <select id="separator"></select>
-      </label>
-      <fieldset class="field">
-        <legend>Start at</legend>
-        <div class="segmented" id="start">
-          <label><input type="radio" name="start" value="0"><span>0</span></label>
-          <label><input type="radio" name="start" value="1"><span>1</span></label>
-        </div>
-      </fieldset>
-      <fieldset class="field">
-        <legend>Digits</legend>
-        <div class="segmented" id="digits">
-          <label><input type="radio" name="digits" value="1"><span>1</span></label>
-          <label><input type="radio" name="digits" value="2"><span>2</span></label>
-          <label><input type="radio" name="digits" value="3"><span>3</span></label>
-        </div>
-      </fieldset>
+      <button type="button" class="secondary folder-button" id="choose-folder">
+        <span class="icon icon-folder" aria-hidden="true"></span>
+        <span class="folder-name" id="folder-name"></span>
+        <span class="icon icon-edit" aria-hidden="true"></span>
+      </button>
+      <button type="button" class="icon-button secondary" id="numbering-button" popovertarget="numbering" aria-label="Numbering"><span class="icon icon-tune" aria-hidden="true"></span></button>
+      <div class="menu" id="numbering" popover role="group" aria-labelledby="numbering-title">
+        <h2 id="numbering-title">Numbering</h2>
+        <label class="field">
+          <span>Separator</span>
+          <select id="separator"></select>
+        </label>
+        <fieldset class="field" aria-labelledby="start-label">
+          <span id="start-label">Start at</span>
+          <div class="segmented" id="start">
+            <label><input type="radio" name="start" value="0"><span>0</span></label>
+            <label><input type="radio" name="start" value="1"><span>1</span></label>
+          </div>
+        </fieldset>
+        <fieldset class="field" aria-labelledby="digits-label">
+          <span id="digits-label">Digits</span>
+          <div class="segmented" id="digits">
+            <label><input type="radio" name="digits" value="1"><span>1</span></label>
+            <label><input type="radio" name="digits" value="2"><span>2</span></label>
+            <label><input type="radio" name="digits" value="3"><span>3</span></label>
+          </div>
+        </fieldset>
+      </div>
     </div>
-    <p class="preview" id="name-preview" aria-live="polite"></p>
-    <p class="warn" id="name-warning" hidden></p>
-  </section>
-
-  <section class="folder" aria-labelledby="folder-heading">
-    <h2 id="folder-heading">Folder</h2>
-    <div class="folder-row">
-      <div class="folder-name" id="folder-name">No folder chosen</div>
-      <button type="button" class="secondary" id="choose-folder">Choose…</button>
+    <div class="save-row">
+      <p class="preview" id="name-preview" aria-live="polite"></p>
+      <button type="button" class="primary" id="download" disabled>Download</button>
     </div>
-    <p class="hint" id="folder-hint"></p>
-  </section>
-
-  <footer class="actions">
     <div class="progress" id="progress" hidden>
       <div class="progress-bar"><div class="progress-fill" id="progress-fill"></div></div>
       <p class="progress-text" id="progress-text" aria-live="polite"></p>
     </div>
-    <button type="button" class="primary" id="download" disabled>Download</button>
   </footer>
 
   <dialog id="conflict-dialog" aria-labelledby="conflict-title">
@@ -115,9 +116,9 @@
       <p id="conflict-text"></p>
       <ul class="conflict-list" id="conflict-list"></ul>
       <div class="dialog-buttons stacked">
-        <button value="overwrite" class="secondary">Overwrite them</button>
-        <button value="skip" class="secondary">Skip those images</button>
         <button value="continue" class="primary" id="conflict-continue">Continue numbering</button>
+        <button value="skip" class="secondary">Skip those images</button>
+        <button value="overwrite" class="secondary">Overwrite them</button>
         <button value="cancel" class="link">Cancel</button>
       </div>
     </form>
@@ -139,18 +140,21 @@
       <div class="thumb">
         <img alt="" decoding="async" draggable="false">
         <video muted preload="metadata" playsinline disablepictureinpicture disableremoteplayback draggable="false" tabindex="-1"></video>
-        <span class="state-icon" aria-hidden="true"></span>
-        <span class="num"></span>
+        <span class="icon state-icon" aria-hidden="true"></span>
       </div>
-      <label class="check">
-        <input type="checkbox" checked>
-        <span class="visually-hidden">Include this image</span>
-      </label>
+      <div class="tile-row">
+        <span class="num"></span>
+        <span class="icon kind-icon" aria-hidden="true"></span>
+        <button type="button" class="retry link" hidden>Retry</button>
+        <label class="check">
+          <input type="checkbox" checked>
+          <span class="visually-hidden">Include this image</span>
+        </label>
+      </div>
       <div class="meta">
         <span class="fname"></span>
         <span class="info"></span>
       </div>
-      <button type="button" class="retry link" hidden>Retry</button>
     </li>
   </template>
 </body>

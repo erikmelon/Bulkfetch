@@ -212,9 +212,12 @@ try {
 
   // ---------------------------------------------------------------- collecting
   check('tabs mode shows the hint about Alt+click', /Alt\+click images on any page/.test(await panel.$eval('#empty', (e) => e.innerText)) || (await tiles()).length > 0);
+  const sourceIcon = () => panel.$eval('.source-icon', (e) => getComputedStyle(e).webkitMaskImage);
+  const tabsIcon = await sourceIcon();
   await altClick('#layer');
   await waitTiles(1);
   let t = await tiles();
+  check('the source icon changes from tabs to the collection', tabsIcon.startsWith('url(') && (await sourceIcon()).startsWith('url(') && (await sourceIcon()) !== tabsIcon);
   check('Alt+click under an invisible layer collects the photo', t.length === 1 && t[0].key.startsWith('pick:'), JSON.stringify(t));
   check('the largest srcset size is chosen and its URL kept exactly', t[0]?.key === `pick:${IMG}/img/big.jpg?oh=x&oe=y` && t[0]?.info === '1080 × 1350 · JPG', `${t[0]?.key} ${t[0]?.info}`);
   check('the page never saw the Alt+click', (await pageCounts()) === 'clicks 0 · likes 0', await pageCounts());

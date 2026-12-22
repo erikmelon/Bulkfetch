@@ -32,7 +32,7 @@ While the panel is open, **Alt+click** (⌥-click on a Mac) an image on a page t
 
 ## VSCO gallery mode
 
-When the one selected tab is a VSCO profile gallery (`https://vsco.co/<username>/gallery`), the panel shows a **VSCO gallery** section with **Collect all photos from @username**.
+When the one selected tab is a VSCO profile gallery (`https://vsco.co/<username>/gallery`), the panel shows a **VSCO gallery** strip with **Collect all photos from @username**.
 
 - **Collecting** reads every photo in the gallery, newest first, as the page shows them. Progress shows as "Collected 120 / ?". **Stop** ends early and keeps what was found.
 - **The grid** then shows the whole gallery as tiles. Ticking, reordering, the name settings, the folder and the existing-file prompt work as for tabs. Tiles show VSCO's small 480 px versions. The full-size originals are downloaded only when you press **Download**, one at a time with a short pause.
@@ -46,21 +46,21 @@ If VSCO's page changes and the photo list can't be found, or the endpoint stops 
 
 ## Use
 
-1. **Select tabs.** ⌘-click the image tabs in the tab strip.
+1. **Select tabs.** Ctrl-click (⌘-click on a Mac) the image tabs in the tab strip.
 2. **Open the panel.** Click the extension icon. The side panel shows one tile per selected tab, in tab-strip order, with a thumbnail, the pixel size and the file type. If you change the selection while the panel is open, the grid updates.
-3. **Untick and reorder.** Untick tiles to skip them. Drag tiles to change the order, or focus a tile and press ⌥ + arrow keys. The blue badge shows the number each image will get. **Reset order** goes back to tab-strip order.
-4. **Set the names.** Enter a prefix and choose a separator, a start number (0 or 1) and the number of digits (1–3). The preview shows the first and last file name.
-5. **Choose a folder and download.** Click **Choose…** to pick any folder, then press **Download**. The folder is remembered. After a Chrome restart, Chrome may ask you to allow access to it again.
+3. **Untick and reorder.** Untick tiles to skip them. Drag tiles to change the order, or focus a tile and press Alt (⌥) + arrow keys. The number under each image is the one it will get. **Reset order** goes back to tab-strip order.
+4. **Set the names.** Enter a prefix. The button with the sliders opens the numbering: the separator, the start number (0 or 1) and the number of digits (1–3). The line beside **Download** shows the first and last file name.
+5. **Choose a folder and download.** Click the folder button to pick any folder, then press **Download** (with no folder chosen, **Download** asks for one first). The folder is remembered. After a Chrome restart, Chrome may ask you to allow access to it again.
 
-If only one tab is selected, the panel offers **Use all tabs in this window**.
+If only one tab is selected, the panel offers **Use all tabs in this window**. The **?** button shows the shortcuts.
 
 Tiles:
 
 - **Video:** the tab shows a video file (MP4, MOV, WebM, MKV and other containers). The tile shows a frame from it, with its size, length and file size. It is numbered with the images and keeps its own extension (`House_02.mp4` between `House_01.jpg` and `House_03.jpg`). The video is only downloaded when you press **Download**, straight into the folder.
-- **Greyed out:** the tab isn't an image or a video (for example a normal web page). It is skipped.
+- **Grey, with a crossed circle:** the tab isn't an image or a video (for example a normal web page). It is skipped.
 - **Red:** the image couldn't be loaded (for example an expired link). It is skipped, the reason is shown, and it is listed in the summary. **Retry** tries again.
 
-If file names already exist in the folder, you're asked to **overwrite** them, **skip** those images, or **continue numbering** after the highest existing number (`House_11.jpg` …).
+If file names already exist in the folder, you're asked to **continue numbering** after the highest existing number (`House_11.jpg` …), **skip** those images, or **overwrite** them.
 
 When it finishes, a summary shows how many images were saved, how many failed, and why each one failed.
 
@@ -121,8 +121,10 @@ tools/collect-probe.js   console script: lists every size a page offers for an A
   - **Last runs:** testaccount88 passed in full (all 5 photos at full size: 4× 1366×2048, 1× 4072×6108). On 2026-12-05 a live run on a large gallery collected all 66 photos across several pages, with no errors and no HTTP 403.
   - If `npm install` fails with `EACCES`, your npm cache contains files owned by root. Use `npm install --cache "$TMPDIR/npmcache"`.
 
-- **Collect mode, offline:** `node collect-offline.mjs` in `tests/e2e` (needs only `npm install`; Chrome draws its own test images). Pages on localhost with images on 127.0.0.1, so the images are cross-site. 32 checks: a photo under an invisible layer with several `srcset` sizes, a CSS background, a photo inside a link, removing with a second Alt+click, a double Alt+click that must not "like", badges and their numbers, normal clicks still reaching the page, switching tabs, saving the full-size bytes, an Alt+click to remove while the panel is busy (the photo and its badge stay, and the page says to wait), removing and collecting again on a page reloaded with the panel open, clearing, and the collector leaving the page when the panel closes.
-  - **Last run:** 2026-12-21 on Chrome 159.0.8154.113 (Windows). All 32 passed.
+- **Collect mode, offline:** `node collect-offline.mjs` in `tests/e2e` (needs only `npm install`; Chrome draws its own test images). Pages on localhost with images on 127.0.0.1, so the images are cross-site. 33 checks: a photo under an invisible layer with several `srcset` sizes, a CSS background, a photo inside a link, removing with a second Alt+click, a double Alt+click that must not "like", badges and their numbers, the panel's source icon, normal clicks still reaching the page, switching tabs, saving the full-size bytes, an Alt+click to remove while the panel is busy (the photo and its badge stay, and the page says to wait), removing and collecting again on a page reloaded with the panel open, clearing, and the collector leaving the page when the panel closes.
+  - **Last run:** 2026-12-22 on Chrome 159.0.8154.113 (Windows). All 33 passed.
+- **The panel, offline:** `node panel-offline.mjs` in `tests/e2e` (needs only `npm install`; the test makes its own images). 28 checks: that only the grid scrolls and **Download** stays in the window, the columns at three widths, the height of the bottom bar when idle and while saving, the numbering and help menus, a counts line that is never cut off, the digits warning, an empty prefix, ticking and moving tiles with the keyboard, **Download** with no folder chosen, Enter when files already exist, refused folder access, a save that stops, and that the controls are locked while saving. Its Chrome profile lives in the system temp folder.
+  - **Last run:** 2026-12-22 on Chrome 159.0.8154.113 (Windows). All 28 passed.
 - **Video tabs, offline:** `node video-tabs-offline.mjs` in `tests/e2e` (needs only `npm install`). Chrome records its own MP4 and WebM clips, and a local server serves them with Range support. 19 checks: video tiles with a frame, size, length and container next to an image and a normal page, that loading a video tab cancels the download after the first bytes, names in one sequence, counts and button text for images, videos and a mix, byte-for-byte saves (also a 20 MB file with progress, and a video that needs cookies), and a link that stops giving a video. Its Chrome profile lives in the system temp folder.
   - **Last run:** 2026-12-20 on Chrome 159.0.8154.113 (Windows). All 19 passed.
 - **Collect mode on videos, offline:** `node collect-video-offline.mjs` in `tests/e2e` (needs only `npm install`). Chrome records its own MP4 and WebM clips; the page is on localhost and the files on 127.0.0.1. 29 checks: a video under an invisible layer, a video with `<source>` children, one whose file Chrome can't play, a `blob:` stream with no page data over a poster image (not collected, with a note), a live `srcObject` stream and a streamed video that hasn't loaded yet (notes of their own), an image next to the videos, removing and a double Alt+click, badges, a file only the player may fetch (an error, never read inside the page), HLS and DASH playlists and a link that answers with a web page (errors that say why), that videos are never loaded as images to measure them, byte-for-byte saves in click order, and closing the panel while it saves a large video on a slow line (the reopened panel leaves no empty file, and keeps every finished one). Its Chrome profile lives in the system temp folder.
