@@ -607,12 +607,30 @@ function setupReordering() {
   });
 }
 
-// Only the grid scrolls, so with nothing focused the scroll keys would do nothing.
-// Focusing it first makes the browser scroll it.
-const SCROLL_KEYS = new Set(['PageDown', 'PageUp', 'Home', 'End', 'ArrowDown', 'ArrowUp', ' ']);
+// Only the grid scrolls, and the browser sends the scroll keys there only when
+// the focus is inside it. From anywhere else they are passed on here, except
+// keys the focused control uses itself.
+const PAGE_SCROLL = 0.875;
+const LINE_SCROLL_PX = 40;
 function setupScrollKeys() {
   document.addEventListener('keydown', (e) => {
-    if (e.target === document.body && SCROLL_KEYS.has(e.key)) els.gridSection.focus({ preventScroll: true });
+    const { target, key } = e;
+    const grid = els.gridSection;
+    if (e.altKey || e.ctrlKey || e.metaKey || grid.contains(target)) return;
+    if (document.querySelector('dialog[open], :popover-open')) return;
+    const page = grid.clientHeight * PAGE_SCROLL;
+    const inText = target === els.prefix;
+    let top;
+    if (key === 'PageDown') top = page;
+    else if (key === 'PageUp') top = -page;
+    else if (key === ' ' && target === document.body) top = e.shiftKey ? -page : page;
+    else if (key === 'ArrowDown' && !inText) top = LINE_SCROLL_PX;
+    else if (key === 'ArrowUp' && !inText) top = -LINE_SCROLL_PX;
+    else if (key === 'Home' && !inText) top = -grid.scrollHeight;
+    else if (key === 'End' && !inText) top = grid.scrollHeight;
+    else return;
+    e.preventDefault();
+    grid.scrollBy({ top });
   });
 }
 

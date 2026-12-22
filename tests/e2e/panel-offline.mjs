@@ -240,19 +240,39 @@ try {
   await closeMenus();
 
   // ---------------------------------------------------------------- scrolling with the keyboard, system settings
-  await panel.evaluate(() => {
-    document.activeElement.blur();
-    document.querySelector('.grid-section').scrollTop = 0;
-  });
-  const scrolled = {};
-  for (const key of ['PageDown', 'End', 'Home', 'ArrowDown', 'Space']) {
-    const from = await panel.$eval('.grid-section', (e) => { document.activeElement.blur(); return e.scrollTop; });
-    await panel.keyboard.press(key);
-    scrolled[key] = await panel.waitForFunction((was) => document.querySelector('.grid-section').scrollTop !== was, { timeout: 2000, polling: 50 }, from).then(() => true, () => false);
-    await sleep(300); // smooth scrolling ends
+  // Measured by where the tiles are, so it doesn't matter what scrolls.
+  const gridTop = () => panel.$eval('#grid', (e) => e.getBoundingClientRect().top);
+  const toTop = () => panel.$eval('#grid .tile', (e) => e.scrollIntoView({ block: 'end' }));
+  async function scrollsWith(keys) {
+    const stuck = [];
+    for (const key of keys) {
+      const from = await gridTop();
+      await panel.keyboard.press(key);
+      let moved = false;
+      for (let i = 0; i < 30 && !moved; i++) { await sleep(50); moved = await gridTop() !== from; }
+      if (!moved) stuck.push(key);
+      await sleep(250); // smooth scrolling ends
+    }
+    return stuck;
   }
-  check('[guard] scroll keys move the grid when nothing has the focus', Object.values(scrolled).every(Boolean), JSON.stringify(scrolled));
-  await panel.evaluate(() => { document.activeElement.blur(); document.querySelector('.grid-section').scrollTop = 0; });
+  await toTop();
+  await panel.evaluate(() => document.activeElement.blur());
+  let stuck = await scrollsWith(['PageDown', 'PageUp', 'End', 'Home', 'ArrowDown', 'ArrowUp', 'Space']);
+  check('[guard] scroll keys move the grid when nothing has the focus', stuck.length === 0, `stuck: ${stuck.join(', ') || 'none'}`);
+  await toTop();
+  await panel.focus('#toggle-all');
+  stuck = await scrollsWith(['PageDown', 'PageUp', 'End', 'Home', 'ArrowDown', 'ArrowUp']);
+  check('[guard] scroll keys move the grid from a button, which keeps the focus',
+    stuck.length === 0 && await panel.evaluate(() => document.activeElement.id === 'toggle-all'), `stuck: ${stuck.join(', ') || 'none'}`);
+  await panel.focus('#prefix');
+  stuck = await scrollsWith(['PageDown', 'PageUp']);
+  const stays = await scrollsWith(['Home', 'ArrowDown', 'End']);
+  check('[new] in the prefix field, Page Up and Page Down move the grid and the other keys do not', stuck.length === 0 && stays.length === 3, `stuck: ${stuck.join(', ') || 'none'}; stay: ${stays.join(', ')}`);
+  await panel.click('#numbering-button');
+  const inMenu = await scrollsWith(['PageDown', 'End']);
+  check('[new] scroll keys leave the grid alone while a menu is open', inMenu.length === 2, `stay: ${inMenu.join(', ')}`);
+  await closeMenus();
+  await toTop();
 
   const cdp = await panel.createCDPSession();
   const emulate = (name, value) => cdp.send('Emulation.setEmulatedMedia', { features: [{ name, value }] });
@@ -265,6 +285,20 @@ try {
     return icons.filter(([, icon, behind]) => icon === behind).map(([name]) => name);
   });
   check('[new] icons are drawn in a high-contrast theme', blank.length === 0, `blank: ${blank.join(', ') || 'none'}`);
+
+  const chosen = await panel.evaluate(() => {
+    const look = (e) => getComputedStyle(e).backgroundColor;
+    const [off, on] = [':not(:checked)', ':checked'].map((state) => look(document.querySelector(`#digits input${state} + span`)));
+    const track = document.querySelector('.switch-track');
+    const box = document.querySelector('#use-all');
+    const before = look(track);
+    const outlined = parseFloat(getComputedStyle(track).borderTopWidth) > 0;
+    box.checked = true;
+    const after = look(track);
+    box.checked = false;
+    return { digits: on !== off, switchOutlined: outlined, switchChanges: before !== after };
+  });
+  check('[new] chosen values show in a high-contrast theme', Object.values(chosen).every(Boolean), JSON.stringify(chosen));
 
   await emulate('prefers-reduced-motion', 'reduce');
   const moving = await panel.evaluate(() => [['.tile'], ['.switch-track'], ['.switch-track', '::after'], ['.progress-fill']]

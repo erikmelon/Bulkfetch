@@ -88,10 +88,6 @@ p { margin: 0; }
   background: currentColor;
   -webkit-mask: var(--icon) center / contain no-repeat;
 }
-/* A contrast theme repaints backgrounds in the page's colour, which would hide the icons. */
-@media (forced-colors: active) {
-  .icon, #download::before, .saved-all::before { forced-color-adjust: none; background: CanvasText; }
-}
 .icon-help { --icon: var(--icon-help); width: 18px; height: 18px; }
 .icon-folder { --icon: var(--icon-folder); }
 .icon-edit { --icon: var(--icon-edit); width: 14px; height: 14px; }
@@ -185,7 +181,6 @@ button:disabled { cursor: default; }
 
 /* Grid */
 .grid-section { position: relative; flex: 1; min-height: 0; overflow-y: auto; padding: var(--margin); }
-.grid-section:focus { outline: none; }
 .grid {
   list-style: none; margin: 0; padding: 0;
   display: grid; gap: 8px;
@@ -374,4 +369,15 @@ dialog .secondary { background: var(--color-surface-container-highest); }
 
 @media (prefers-reduced-motion: reduce) {
   *, ::before, ::after { transition: none !important; }
+}
+
+/* A contrast theme repaints backgrounds in the page's colour, which would hide
+   the icons and which values are chosen. */
+@media (forced-colors: active) {
+  .icon, #download::before, .saved-all::before { forced-color-adjust: none; background: CanvasText; }
+  .segmented input:checked + span { forced-color-adjust: none; background: Highlight; color: HighlightText; }
+  .switch-track { forced-color-adjust: none; background: Canvas; border: 1px solid CanvasText; }
+  .switch-track::after { top: 1px; left: 1px; background: CanvasText; }
+  .switch input:checked + .switch-track { background: Highlight; }
+  .switch input:checked + .switch-track::after { background: HighlightText; }
 }
