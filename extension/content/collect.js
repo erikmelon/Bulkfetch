@@ -112,15 +112,17 @@
   host.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:2147483647;';
   const root = host.attachShadow({ mode: 'closed' });
   root.innerHTML = `<style>
-    .b { position: fixed; min-width: 24px; height: 24px; padding: 0 7px; box-sizing: border-box;
-         border-radius: 12px; background: #2563eb; color: #fff; font: 600 13px/24px system-ui, sans-serif;
-         text-align: center; box-shadow: 0 1px 5px rgba(0,0,0,.45); border: 2px solid #fff; }
-    .b.muted { background: #5f6673; }
-    .b.err { background: #c62828; }
-    .flash { position: fixed; border: 3px solid #2563eb; border-radius: 4px; box-sizing: border-box;
+    .b { position: fixed; min-width: 24px; height: 24px; padding: 0 6px; box-sizing: border-box;
+         border: 2px solid #fff; border-radius: 12px; background: #111113; color: #ececef;
+         font: 600 13px/20px system-ui, sans-serif; text-align: center; box-shadow: 0 2px 8px rgba(0,0,0,.4); }
+    .b.muted { color: #a8a8b2; }
+    .b.loading { background: #243b6b; color: #dce6ff; }
+    .b.err { background: #fa746f; color: #490006; }
+    .flash { position: fixed; border: 3px solid #7da6ff; border-radius: 4px; box-sizing: border-box;
              transition: opacity .5s; }
-    .note { position: fixed; max-width: 280px; padding: 6px 10px; border-radius: 6px;
-            background: rgba(20,22,26,.92); color: #fff; font: 13px/1.35 system-ui, sans-serif; }
+    .note { position: fixed; max-width: 296px; padding: 6px 10px; box-sizing: border-box;
+            border: 2px solid #fff; border-radius: 12px; background: #111113; color: #ececef;
+            font: 13px/1.35 system-ui, sans-serif; box-shadow: 0 2px 8px rgba(0,0,0,.4); }
   </style>`;
   document.documentElement.append(host);
   const badges = new Map();
@@ -167,7 +169,8 @@
         badges.set(url, b);
       }
       b.textContent = text;
-      b.classList.toggle('muted', text === '–' || text === '…');
+      b.classList.toggle('muted', text === '–');
+      b.classList.toggle('loading', text === '…');
       b.classList.toggle('err', text === '!');
       const visible = el.isConnected && stillShows(el, url) && topmostAt(el);
       b.hidden = !visible;
