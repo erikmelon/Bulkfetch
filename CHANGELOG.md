@@ -11,7 +11,7 @@
 - **Safer Enter key:** when files already exist, **Continue numbering** is now the first choice. Before, pressing Enter overwrote them.
 - Transparent images are shown on a plain background instead of a checkerboard.
 - No new permissions.
-- **Tests:** a new offline end-to-end test of the panel, `panel-offline.mjs` (37 checks). `collect-offline.mjs` now has 33 checks and `vsco-offline.mjs` 43. All offline tests pass on Chrome 159 (Windows).
+- **Tests:** a new offline end-to-end test of the panel, `panel-offline.mjs` (38 checks). `collect-offline.mjs` now has 33 checks and `vsco-offline.mjs` 43. All offline tests pass on Chrome 159 (Windows).
 
 ## 1.6.0 — 2026-12-21
 

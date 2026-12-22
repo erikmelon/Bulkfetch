@@ -300,6 +300,16 @@ try {
   });
   check('[new] chosen values show in a high-contrast theme', Object.values(chosen).every(Boolean), JSON.stringify(chosen));
 
+  await panel.focus('#numbering-button');
+  await panel.keyboard.press('Enter');
+  await panel.focus('#digits input:checked');
+  const ring = await panel.$eval('#digits input:checked + span', (e) => {
+    const { outlineStyle, outlineColor, color } = getComputedStyle(e);
+    return { outlineStyle, outlineColor, color };
+  });
+  check('[new] the focus ring on a chosen value is as clear as its text in a high-contrast theme', ring.outlineStyle === 'solid' && ring.outlineColor === ring.color, JSON.stringify(ring));
+  await closeMenus();
+
   await emulate('prefers-reduced-motion', 'reduce');
   const moving = await panel.evaluate(() => [['.tile'], ['.switch-track'], ['.switch-track', '::after'], ['.progress-fill']]
     .filter(([sel, pseudo]) => getComputedStyle(document.querySelector(sel), pseudo).transitionProperty !== 'none').map((x) => x.join('')));

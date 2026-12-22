@@ -375,8 +375,9 @@ dialog .secondary { background: var(--color-surface-container-highest); }
    the icons and which values are chosen. */
 @media (forced-colors: active) {
   .icon, #download::before, .saved-all::before { forced-color-adjust: none; background: CanvasText; }
-  .segmented input:checked + span { forced-color-adjust: none; background: Highlight; color: HighlightText; }
+  .segmented input:checked + span { forced-color-adjust: none; background: Highlight; color: HighlightText; outline-color: HighlightText; }
   .switch-track { forced-color-adjust: none; background: Canvas; border: 1px solid CanvasText; }
+  .switch input:focus-visible + .switch-track { outline-color: CanvasText; }
   .switch-track::after { top: 1px; left: 1px; background: CanvasText; }
   .switch input:checked + .switch-track { background: Highlight; }
   .switch input:checked + .switch-track::after { background: HighlightText; }
