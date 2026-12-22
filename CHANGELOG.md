@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.7.0 — 2026-12-22
+
+- **A more compact panel.** The images get the space: the top and bottom bars stay in place and only the grid scrolls, in 2, 3 or 4 columns depending on the panel's width. New colours, icons and light and dark themes that follow the system.
+  - Each tile's number and tick box are in a row under the image, so they no longer cover it.
+  - The prefix and the folder stay visible. Separator, start number and digits are behind the numbering button next to them.
+  - While files are saved, the progress takes the place of the **Download** button. When it's done, only the summary shows.
+  - A **?** button shows the shortcuts.
+  - The panel says something about the folder only when something went wrong.
+- **Safer Enter key:** when files already exist, **Continue numbering** is now the first choice. Before, pressing Enter overwrote them.
+- Transparent images are shown on a plain background instead of a checkerboard.
+- No new permissions.
+- **Tests:** a new offline end-to-end test of the panel, `panel-offline.mjs` (38 checks). `collect-offline.mjs` now has 33 checks and `vsco-offline.mjs` 43. All offline tests pass on Chrome 159 (Windows).
+
 ## 1.6.0 — 2026-12-21
 
 - **Videos a site only gives to its own pages.** Some servers refuse the extension's own requests. Collect mode then downloads the video through an open tab of that site, piece by piece, so a large file is never held in memory whole. Keep a tab of the site open until the download has finished; any page of it will do. The tile shows a still of the video as you clicked it.

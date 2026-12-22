@@ -33,6 +33,7 @@ const els = {
   source: $('source'),
   useAll: $('use-all'),
   useAllLabel: $('use-all-label'),
+  gridSection: $('grid-section'),
   grid: $('grid'),
   empty: $('empty'),
   toggleAll: $('toggle-all'),
@@ -44,6 +45,9 @@ const els = {
   folderName: $('folder-name'),
   folderHint: $('folder-hint'),
   chooseFolder: $('choose-folder'),
+  numberingButton: $('numbering-button'),
+  numbering: $('numbering'),
+  actions: $('actions'),
   download: $('download'),
   progress: $('progress'),
   progressFill: $('progress-fill'),
@@ -456,7 +460,8 @@ function updateDerived() {
     else fname.textContent = 'Can’t load';
   }
 
-  // Header counts
+  // Top bar: the counts line names the source, the icon follows it
+  document.body.dataset.source = state.mode;
   const shown = state.order.map((id) => state.entries.get(id));
   const count = (s) => shown.filter((e) => e.status === s).length;
   const parts = [];
@@ -495,6 +500,7 @@ function updateDerived() {
   } else {
     els.namePreview.textContent = `${names[0]} … ${names[names.length - 1]}  (${items.length} files)`;
   }
+  els.namePreview.title = els.namePreview.textContent;
   const warnings = [];
   if (els.prefix.value && sanitizePrefix(els.prefix.value) !== els.prefix.value.trim()) {
     warnings.push('Characters that can’t be used in file names (/ : \\ * ? " < > |) are left out.');
@@ -564,7 +570,7 @@ function setupReordering() {
     commitDomOrder();
   });
 
-  // Keyboard: ⌥ + arrow keys move the focused tile, Space toggles it.
+  // Keyboard: Alt (⌥) + arrow keys move the focused tile, Space toggles it.
   els.grid.addEventListener('keydown', (e) => {
     const tile = e.target.closest?.('.tile');
     if (!tile || e.target !== tile || state.busy) return;
@@ -598,6 +604,33 @@ function setupReordering() {
       updateTile(e);
     }
     updateDerived();
+  });
+}
+
+// Only the grid scrolls, and the browser sends the scroll keys there only when
+// the focus is inside it. From anywhere else they are passed on here, except
+// keys the focused control uses itself.
+const PAGE_SCROLL = 0.875;
+const LINE_SCROLL_PX = 40;
+function setupScrollKeys() {
+  document.addEventListener('keydown', (e) => {
+    const { target, key } = e;
+    const grid = els.gridSection;
+    if (e.altKey || e.ctrlKey || e.metaKey || grid.contains(target)) return;
+    if (document.querySelector('dialog[open], :popover-open')) return;
+    const page = grid.clientHeight * PAGE_SCROLL;
+    const inText = target === els.prefix;
+    let top;
+    if (key === 'PageDown') top = page;
+    else if (key === 'PageUp') top = -page;
+    else if (key === ' ' && target === document.body) top = e.shiftKey ? -page : page;
+    else if (key === 'ArrowDown' && !inText) top = LINE_SCROLL_PX;
+    else if (key === 'ArrowUp' && !inText) top = -LINE_SCROLL_PX;
+    else if (key === 'Home' && !inText) top = -grid.scrollHeight;
+    else if (key === 'End' && !inText) top = grid.scrollHeight;
+    else return;
+    e.preventDefault();
+    grid.scrollBy({ top });
   });
 }
 
@@ -642,21 +675,14 @@ function setupNaming() {
 
 // ---------------------------------------------------------------- folder
 
-async function renderFolder(message = '', isError = false) {
-  const handle = state.folder;
-  els.folderName.textContent = handle ? handle.name : 'No folder chosen';
-  els.folderName.classList.toggle('unset', !handle);
-  els.folderName.title = handle ? handle.name : '';
-  els.chooseFolder.textContent = handle ? 'Change…' : 'Choose…';
-  let hint = message;
-  if (!hint) {
-    if (!handle) hint = 'Pick any folder. It is remembered for next time.';
-    else if ((await folder.permissionState(handle)) === 'granted') hint = 'Images are saved straight into this folder.';
-    else hint = 'Chrome will ask you to allow access to this folder again when you download.';
-  }
-  els.folderHint.textContent = hint;
-  els.folderHint.classList.toggle('warn', isError);
-  els.folderHint.classList.toggle('hint', !isError);
+/** Shows the chosen folder, and `problem` when something went wrong. */
+function renderFolder(problem = '') {
+  const name = state.folder?.name;
+  els.folderName.textContent = name ?? 'Choose folder';
+  els.chooseFolder.title = name ?? '';
+  els.chooseFolder.setAttribute('aria-label', name ? `Folder: ${name}. Change` : 'Choose folder');
+  els.folderHint.textContent = problem;
+  els.folderHint.hidden = !problem;
 }
 
 /** Opens the folder dialog. Must be called from a click handler. */
@@ -666,11 +692,11 @@ async function chooseFolder() {
     if (!handle) return null;
     state.folder = handle;
     await folder.saveFolder(handle);
-    await renderFolder();
+    renderFolder();
     return handle;
   } catch (err) {
     console.error(err);
-    await renderFolder(`Could not use that folder: ${err?.message || err}`, true);
+    renderFolder(`Could not use that folder: ${err?.message || err}`);
     return null;
   }
 }
@@ -680,10 +706,11 @@ async function chooseFolder() {
 function setBusy(busy) {
   state.busy = busy;
   document.body.classList.toggle('panel-busy', busy);
-  for (const el of [els.prefix, els.separator, els.chooseFolder, els.useAll, els.toggleAll, els.resetOrder,
+  for (const el of [els.prefix, els.separator, els.chooseFolder, els.numberingButton, els.useAll, els.toggleAll, els.resetOrder,
     ...document.querySelectorAll('input[name=start], input[name=digits]')]) {
     el.disabled = busy;
   }
+  if (busy && els.numbering.matches(':popover-open')) els.numbering.hidePopover();
   renderVsco();
   renderPicks();
   for (const id of state.order) updateTile(state.entries.get(id));
@@ -794,6 +821,7 @@ function showSummary({ saved, attempted, failures, skippedExisting, notImages, v
     li.append(name, reason);
     return li;
   }));
+  els.summaryTitle.classList.toggle('saved-all', !cancelledMessage && failures.length === 0 && saved > 0);
   els.summaryDialog.showModal();
 }
 
@@ -808,14 +836,14 @@ async function onDownload() {
   }
   try {
     if (!(await folder.ensureWritePermission(dir))) {
-      await renderFolder('Chrome was not allowed to write to this folder. Press Download again and choose “Allow”, or pick another folder.', true);
+      renderFolder('Chrome was not allowed to write to this folder. Press Download again and choose “Allow”, or pick another folder.');
       return;
     }
   } catch (err) {
-    await renderFolder(`Could not get access to the folder: ${err?.message || err}`, true);
+    renderFolder(`Could not get access to the folder: ${err?.message || err}`);
     return;
   }
-  await renderFolder();
+  renderFolder();
   await folder.removeUnfinished();
 
   setBusy(true);
@@ -843,7 +871,6 @@ async function onDownload() {
     const summaryBase = { saved: 0, attempted: items.length + failures.length, failures, skippedExisting: 0, notImages, videos, noun: itemNoun(items), folderName: dir.name };
 
     if (!items.length) {
-      els.progress.hidden = true;
       showSummary({ ...summaryBase, cancelledMessage: failures.length ? 'None of the selected images could be loaded.' : 'No images are ticked.' });
       return;
     }
@@ -852,10 +879,9 @@ async function onDownload() {
     try {
       existing = await folder.listFileNames(dir);
     } catch (err) {
-      els.progress.hidden = true;
-      await renderFolder(err?.name === 'NotFoundError'
+      renderFolder(err?.name === 'NotFoundError'
         ? `The folder “${dir.name}” no longer exists. Choose another folder.`
-        : `Could not read the folder: ${err?.message || err}`, true);
+        : `Could not read the folder: ${err?.message || err}`);
       return;
     }
 
@@ -864,10 +890,7 @@ async function onDownload() {
     let choice = 'overwrite';
     if (conflicts.length) {
       choice = await askConflict(conflicts, existing, dir.name);
-      if (choice === 'cancel') {
-        els.progress.hidden = true;
-        return;
-      }
+      if (choice === 'cancel') return;
     }
     const plan = resolvePlan(items, state.settings, existing, choice);
 
@@ -925,13 +948,13 @@ async function onDownload() {
         idle?.done();
       }
     }
-    showProgress(plan.length, plan.length,
-      `Done: ${saved} saved${failures.length ? `, ${failures.length} failed` : ''}${skippedExisting ? `, ${skippedExisting} skipped` : ''}.`);
     showSummary({ ...summaryBase, saved, failures, skippedExisting });
   } catch (err) {
     console.error(err);
-    showProgress(0, 0, `Stopped: ${err?.message || err}`);
+    // No dialog follows this one, so it goes in the message line.
+    renderFolder(`Stopped: ${err?.message || err}`);
   } finally {
+    els.progress.hidden = true;
     setBusy(false);
     if (state.refreshPending) {
       state.refreshPending = false;
@@ -1162,7 +1185,8 @@ async function collectFromPage(v, stale) {
 // reordering, naming, the folder and the existing-file prompt work as for
 // tabs. The panel sends back each image's number for the badge on the page.
 
-const ALT_CLICK = /Mac/i.test(navigator.platform) ? '⌥-click' : 'Alt+click';
+const IS_MAC = /Mac/i.test(navigator.platform);
+const ALT_CLICK = IS_MAC ? '⌥-click' : 'Alt+click';
 const FOREIGN_PORT_RELEASE_MS = 1000;
 /** @type {Set<chrome.runtime.Port>} */
 const collectPorts = new Set();
@@ -1347,12 +1371,17 @@ async function init() {
   fillNamingForm();
   setupNaming();
   setupReordering();
+  setupScrollKeys();
 
   els.useAll.addEventListener('change', () => {
     state.useAll = els.useAll.checked;
     refresh();
   });
   els.chooseFolder.addEventListener('click', chooseFolder);
+  // The numbering menu sits just above the bottom bar, whose height changes with its messages.
+  new ResizeObserver(() => {
+    document.documentElement.style.setProperty('--bar-height', `${els.actions.offsetHeight}px`);
+  }).observe(els.actions);
   els.vscoCollect.addEventListener('click', collectVsco);
   els.vscoCancel.addEventListener('click', () => {
     if (state.vsco) state.vsco.cancelled = true;
@@ -1367,9 +1396,10 @@ async function init() {
     refresh();
   });
   for (const el of document.querySelectorAll('.alt-click')) el.textContent = ALT_CLICK;
+  if (IS_MAC) for (const el of document.querySelectorAll('.alt-key')) el.textContent = '⌥';
 
   state.folder = await folder.loadSavedFolder();
-  await renderFolder();
+  renderFolder();
   // An empty file a closed panel left mid-save; without folder access, the next Download tries again.
   await folder.removeUnfinished();
 

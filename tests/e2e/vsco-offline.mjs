@@ -265,9 +265,12 @@ try {
   const ids = (t) => t.map((x) => x.key.replace('vsco:', '')).join(',');
 
   // ---------------------------------------------------------------- gallery with 3 pages
+  const sourceIcon = () => panel.$eval('.source-icon', (e) => getComputedStyle(e).webkitMaskImage);
+  const tabsIcon = await sourceIcon();
   check('VSCO section offered for the gallery tab', (await text('#vsco-title')).includes('@fakeuser'));
   check('tabs mode still shows the tab itself before collecting', (await tiles()).length === 1);
   let r = await collect();
+  check('the source icon changes from tabs to the gallery', (await sourceIcon()).startsWith('url(') && (await sourceIcon()) !== tabsIcon);
   check('all pages collected, repeat removed: 10 photos in gallery order', ids(r.tiles) === 'm01,m02,m03,m04,m05,m06,m07,m08,m09,m10', ids(r.tiles));
   check('status shows count and skipped videos', /Collected 10 photos\. 2 videos skipped\./.test(r.status), r.status);
   check('counts line shows the account and skipped videos', /@fakeuser · 10 photos · 2 videos skipped/.test(await text('#counts')), await text('#counts'));
@@ -363,6 +366,7 @@ try {
   check('large file saved byte for byte', files['bigone_02.jpg'] === sha(bigOriginal));
   check('small original still saved', files['bigone_01.jpg'] === hashes[1]);
   check('summary: 2 saved, 2 failed', /Saved 2 · Failed 2/.test(summary), summary.replace(/\n+/g, ' | '));
+  check('a save with failures gets no success mark', await panel.$eval('#summary-title', (e) => getComputedStyle(e, '::before').content === 'none'));
   check('a download cut off mid-way fails and leaves no file', !('bigone_03.jpg' in files) && /bigone_03\.jpg/.test(summary));
   check('a non-image original fails before a file is made', !('bigone_04.jpg' in files) && /not an image/.test(summary));
 
