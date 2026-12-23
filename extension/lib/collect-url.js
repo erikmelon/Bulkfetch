@@ -1,4 +1,4 @@
-// URL validation and credential scoping for Collect mode.
+// URL validation for Collect mode.
 //
 // Collect mode takes URLs from web pages (DOM attributes, CSS backgrounds,
 // and MAIN-world video data). Because the extension holds <all_urls> host
@@ -7,8 +7,6 @@
 // 1. Restrict Collect mode URLs to http: / https:.
 // 2. Block loopback, link-local, and private-network hosts when the page
 //    itself is a public (or unknown) origin.
-// 3. Restrict extension-context `credentials: 'include'` fetches to strict
-//    same-origin URLs matching the page the media was collected from.
 
 function isPrivateIPv4(a, b, c) {
   if (a === 0) return true; // 0.0.0.0/8 (unspecified / "this network")
@@ -140,18 +138,4 @@ export function isAllowedCollectUrl(targetUrl, pageUrl) {
   if (!isPrivateOrLocalHost(target.hostname)) return true;
   const page = parseHttpUrl(pageUrl);
   return Boolean(page && isPrivateOrLocalHost(page.hostname));
-}
-
-/**
- * True when the privileged extension context may attach browser cookies
- * (`credentials: 'include'`) for `targetUrl` collected from `pageUrl`.
- * Restricted to strict same-origin HTTP(S) URLs; cross-origin media uses
- * `credentials: 'omit'` or in-tab CORS fetches.
- */
-export function canUseExtensionCookies(targetUrl, pageUrl) {
-  const target = parseHttpUrl(targetUrl);
-  const page = parseHttpUrl(pageUrl);
-  if (!target || !page) return false;
-  if (target.origin === 'null' || page.origin === 'null') return false;
-  return target.origin === page.origin;
 }

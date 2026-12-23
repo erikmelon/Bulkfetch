@@ -12,7 +12,7 @@
 import { extensionFor, isImageMime, isVideoMime, normalizeMime, resolveType } from './imagetype.js';
 import { peekBytes, bodySize } from './stream.js';
 import { tabFetch } from './tabfetch.js';
-import { isAllowedCollectUrl, canUseExtensionCookies } from './collect-url.js';
+import { isAllowedCollectUrl } from './collect-url.js';
 
 const FETCH_TIMEOUT_MS = 30_000;
 const PROBE_TIMEOUT_MS = FETCH_TIMEOUT_MS; // the in-tab fetch may be just as slow
@@ -75,7 +75,8 @@ export async function loadTabImage(tab) {
  * Loads an image URL collected from a page (collect mode). The URL is used
  * exactly as the page gave it.
  * 1. Plain fetch from the extension, without cookies.
- * 2. For same-origin URLs only, the same with the browser's cookies.
+ * 2. The same with the browser's cookies for that site, which is often
+ *    another one than the page's: sites keep their files on a CDN.
  * 3. A fetch from inside the page it was collected from, with the page's
  *    cookies and referrer. Files of another site only load this way if their
  *    server allows it (CORS). An image is read whole; a video is saved
@@ -85,27 +86,23 @@ export async function loadTabImage(tab) {
  * @returns {Promise<LoadResult>}
  */
 export async function loadImageUrl(url, page, kind) {
-  if (!isAllowedCollectUrl(url, page?.url)) {
+  if (!isAllowedCollectUrl(url, page.url)) {
     return { status: 'error', reason: 'Blocked URL: only allowed HTTP(S) media addresses can be collected.' };
   }
-  const direct = await fetchDirect(url);
-  if (direct.status === 'ready') return direct;
-  let lastDirect = direct;
-  if (canUseExtensionCookies(url, page?.url)) {
-    const second = await fetchDirect(url, withCookies);
-    if (second.status === 'ready') return second;
-    lastDirect = second;
-  }
+  const direct = await fetchDirect(url, notPrivate(withoutCookies, page));
+  if (direct.status === 'ready' || direct.blocked) return direct;
+  const second = await fetchDirect(url, notPrivate(withCookies, page));
+  if (second.status === 'ready' || second.blocked) return second;
   if (kind === 'video') {
     const throughPage = await fetchDirect(url, tabFetch(page));
     if (throughPage.status === 'ready') return { ...throughPage, source: 'tab' };
     // The page played it, so anything else is an error worth a Retry, not "not an image".
-    if (lastDirect.status === 'not-image') return { status: 'error', reason: notVideoFile(lastDirect.mime) };
+    if (second.status === 'not-image') return { status: 'error', reason: notVideoFile(second.mime) };
     // Refused by the server both ways: the link may have expired. Otherwise the page's own trouble is what to act on.
-    if (throughPage.httpStatus) return { status: 'error', reason: describeFailure(url, lastDirect, null) };
-    return { status: 'error', reason: `${lastDirect.reason}. Downloading it through the page failed too: ${throughPage.reason}` };
+    if (throughPage.httpStatus) return { status: 'error', reason: describeFailure(url, second, null) };
+    return { status: 'error', reason: `${second.reason}. Downloading it through the page failed too: ${throughPage.reason}` };
   }
-  const inTab = await fetchInTab(page?.id, url);
+  const inTab = await fetchInTab(page.id, url);
   if (inTab?.dataUrl) {
     const blob = await (await fetch(inTab.dataUrl)).blob();
     const head = new Uint8Array(await blob.slice(0, 1024).arrayBuffer());
@@ -113,8 +110,8 @@ export async function loadImageUrl(url, page, kind) {
     if (type.isImage) return ready(blob, type.mime, 'tab');
     return notImage(type.mime);
   }
-  if (lastDirect.status === 'not-image') return notImage(lastDirect.mime);
-  return { status: 'error', reason: describeFailure(url, lastDirect, inTab) };
+  if (direct.status === 'not-image') return notImage(direct.mime);
+  return { status: 'error', reason: describeFailure(url, direct, inTab) };
 }
 
 /**
@@ -125,10 +122,10 @@ export async function loadImageUrl(url, page, kind) {
  * @returns {Promise<LoadResult & {audioUrl?: string, fetchAudio?: Fetch}>}
  */
 export async function loadVideoParts(video, audio, page) {
-  if (!isAllowedCollectUrl(video, page?.url)) {
+  if (!isAllowedCollectUrl(video, page.url)) {
     return { status: 'error', reason: 'Blocked URL: only allowed HTTP(S) media addresses can be collected.' };
   }
-  if (audio != null && audio !== '' && !isAllowedCollectUrl(audio, page?.url)) {
+  if (audio != null && audio !== '' && !isAllowedCollectUrl(audio, page.url)) {
     return { status: 'error', reason: 'The audio file: Blocked URL: only allowed HTTP(S) media addresses can be collected.' };
   }
   const picture = await loadImageUrl(video, page, 'video');
@@ -157,13 +154,31 @@ function notImage(mime) {
   return { status: 'not-image', mime: mime || '', reason: mime ? `Not an image (${mime})` : 'Not an image' };
 }
 
+class BlockedError extends Error {}
+
+/**
+ * `fetchFile`, but a redirect from a public address to a private one fails.
+ * fetch() doesn't tell where a redirect leads before following it, so that
+ * one request is made; its answer is never read or saved.
+ */
+function notPrivate(fetchFile, page) {
+  return async (url, init) => {
+    const res = await fetchFile(url, init);
+    if (res.url && !isAllowedCollectUrl(res.url, page.url)) {
+      res.body?.cancel().catch(() => {});
+      throw new BlockedError('Blocked URL: it leads to an address on a private network');
+    }
+    return res;
+  };
+}
+
 async function fetchDirect(url, fetchFile = withoutCookies) {
   let res;
   try {
     res = await fetchFile(url, { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
   } catch (err) {
     const reason = err?.name === 'TimeoutError' ? 'timed out' : (err?.message || String(err));
-    return { status: 'error', httpStatus: 0, reason };
+    return { status: 'error', httpStatus: 0, reason, blocked: err instanceof BlockedError };
   }
   if (!res.ok) {
     return { status: 'error', httpStatus: res.status, reason: `HTTP ${res.status}${res.statusText ? ' ' + res.statusText : ''}` };
