@@ -29,6 +29,18 @@ test('existing numbers are found across extensions and case', () => {
   assert.equal(numberInName('House_14.webp', S), 14);
   assert.equal(highestNumber(names, S), 14);
   assert.equal(highestNumber(['a.txt'], S), null);
+
+  // Regex metacharacters in prefix and dot separator match literally.
+  const meta = normalizeSettings({ prefix: 'My.House (1)+[a]', separator: '.', start: 1, digits: 2 });
+  assert.equal(numberInName('My.House (1)+[a].05.jpg', meta), 5);
+  assert.equal(numberInName('MyXHouse (1)+[a]X05.jpg', meta), null);
+  assert.equal(highestNumber(['MyXHouse (1)+[a].99.jpg', 'my.house (1)+[a].03.PNG', 'My.House (1)+[a]X50.jpg', 'My.House (1)+[a].12.webp'], meta), 12);
+
+  // Empty prefix matches bare numbered files only.
+  const bare = normalizeSettings({ prefix: '', separator: '_', start: 1, digits: 2 });
+  assert.equal(numberInName('07.jpg', bare), 7);
+  assert.equal(numberInName('House_99.jpg', bare), null);
+  assert.equal(highestNumber(['House_99.jpg', '02.png', '15.JPG', '_20.jpg'], bare), 15);
 });
 
 test('conflict choices: overwrite, skip, continue', () => {
@@ -41,6 +53,19 @@ test('conflict choices: overwrite, skip, continue', () => {
     [['House_01.jpg', 'skip'], ['House_02.jpg', 'write'], ['House_03.jpg', 'skip']]);
   assert.deepEqual(resolvePlan(items, S, existing, 'continue').map((p) => p.name),
     ['House_04.jpg', 'House_05.jpg', 'House_06.jpg']);
+
+  // Precomputed highest is reused without rescanning, including null and 0.
+  assert.deepEqual(resolvePlan(items, S, existing, 'continue', { highest: 10 }).map((p) => p.name),
+    ['House_11.jpg', 'House_12.jpg', 'House_13.jpg']);
+  assert.deepEqual(resolvePlan(items, S, existing, 'continue', { highest: null }).map((p) => p.name),
+    ['House_01.jpg', 'House_02.jpg', 'House_03.jpg']);
+  assert.deepEqual(resolvePlan(items, S, existing, 'continue', { highest: undefined }).map((p) => p.name),
+    ['House_04.jpg', 'House_05.jpg', 'House_06.jpg']);
+  const s0 = normalizeSettings({ prefix: 'House', separator: '_', start: 0, digits: 2 });
+  assert.deepEqual(resolvePlan(jpgs(2), s0, ['House_00.jpg'], 'continue', { highest: 0 }).map((p) => p.name),
+    ['House_01.jpg', 'House_02.jpg']);
+  assert.deepEqual(resolvePlan(jpgs(2), s0, ['House_05.jpg'], 'continue', { highest: null }).map((p) => p.name),
+    ['House_00.jpg', 'House_01.jpg']);
 });
 
 test('image types come from bytes, not from the URL or a wrong header', () => {
@@ -80,9 +105,10 @@ test('withTimeout passes results through and gives up on a promise that never se
 
 // ------------------------------------------------------------ VSCO
 import {
-  parseGalleryUrl, originalUrl, thumbUrl, extFromUrl, mediaIdFromHref, parseStateText,
+  isVscoUrl, isVscoImageUrl, parseGalleryUrl, originalUrl, thumbUrl, extFromUrl, mediaIdFromHref, parseStateText,
   readGalleryState, readApiPage, itemsFromDomLinks, addNew,
 } from '../extension/lib/vsco.js';
+import * as vscoTab from '../extension/lib/vsco-tab.js';
 
 // Trimmed from the real testaccount88 page (2026-12-04), plus one video.
 const VSCO_STATE = 'window.__PRELOADED_STATE__ = {"companionApp":{"appName":""},"rudderStack":{"dataStorage":undefined,"note":"undefined in a string stays"},'
@@ -183,6 +209,123 @@ test('VSCO API page and page-link fallback give the same item shape', () => {
   ]);
   assert.deepEqual(dom.map((i) => i.mediaId), ['a', 'b', 'e']);
   assert.equal(dom[0].originalUrl, 'https://im.vsco.co/x/a/1.jpg');
+});
+
+test('VSCO origin and image host checks reject non-VSCO hosts', () => {
+  assert.equal(isVscoUrl('https://vsco.co/testaccount88/gallery'), true);
+  assert.equal(isVscoUrl('https://www.vsco.co/testaccount88/media/123'), true);
+  assert.equal(isVscoUrl('http://VSCO.CO/feed'), true);
+  assert.equal(isVscoUrl('https://other.example/profile'), false);
+  assert.equal(isVscoUrl('https://vsco.co.evil.example/a/gallery'), false);
+  assert.equal(isVscoUrl('https://evil.vsco.co/a/gallery'), false);
+  assert.equal(isVscoUrl('https://im.vsco.co/a/b.jpg'), false);
+  assert.equal(isVscoUrl('chrome://extensions/'), false);
+  assert.equal(isVscoUrl('javascript:alert(1)'), false);
+  assert.equal(isVscoUrl(''), false);
+
+  assert.equal(isVscoImageUrl('https://im.vsco.co/a/b.jpg'), true);
+  assert.equal(isVscoImageUrl('https://img.vsco.co/a/b.jpg'), true);
+  assert.equal(isVscoImageUrl('http://i.vsco.co/a/b.jpg'), true);
+  assert.equal(isVscoImageUrl('https://127.0.0.1:8080/canary.jpg'), false);
+  assert.equal(isVscoImageUrl('https://im.vsco.co.evil.example/a/b.jpg'), false);
+  assert.equal(isVscoImageUrl('https://user:pass@im.vsco.co/a/b.jpg'), false);
+  assert.equal(isVscoImageUrl('data:image/png;base64,AAAA'), false);
+
+  assert.equal(originalUrl('127.0.0.1:8080/canary.jpg'), '');
+  assert.equal(originalUrl('https://other.example/photo.jpg?w=480'), '');
+  assert.equal(originalUrl('im.vsco.co@evil.example/photo.jpg'), '');
+  assert.equal(originalUrl('https://im.vsco.co.evil.example/photo.jpg'), '');
+  assert.equal(originalUrl('javascript:alert(1)'), '');
+  assert.equal(originalUrl('img.vsco.co/a/b.jpg?w=480'), 'https://img.vsco.co/a/b.jpg');
+  assert.equal(originalUrl('i.vsco.co/a/b.jpg?w=480'), 'https://i.vsco.co/a/b.jpg');
+
+  const parsedPage = readApiPage({
+    media: [
+      { type: 'image', image: { _id: 'canary1', responsive_url: '127.0.0.1:8080/canary.jpg', is_video: false } },
+      { type: 'image', image: { _id: 'evil2', responsive_url: 'https://evil.example/pic.jpg', is_video: false } },
+    ],
+  });
+  assert.deepEqual(parsedPage.items, []);
+
+  const stateWithCanary = {
+    entities: { images: { canary1: { id: 'canary1', isVideo: false, responsiveUrl: '127.0.0.1:8080/canary.jpg' } } },
+    medias: { bySiteId: { 1: { medias: [{ type: 'image', image: 'canary1' }], nextCursor: '' } } },
+    sites: { siteByUsername: { testuser: { error: '', site: { id: 1 } } } },
+  };
+  assert.deepEqual(readGalleryState(stateWithCanary, 'testuser').items, []);
+});
+
+test('vsco-tab refuses to inject or fetch when tab is not on VSCO (pre-check and TOCTOU)', async () => {
+  const prevChrome = globalThis.chrome;
+  try {
+    // 1. Pre-injection guard blocks non-VSCO tab.url and non-VSCO tab.pendingUrl.
+    let executeCalls = 0;
+    let fetchCalls = 0;
+    const mockTab = { id: 1, url: 'https://other.example/profile' };
+    globalThis.chrome = {
+      tabs: { get: async () => mockTab },
+      scripting: {
+        executeScript: async () => {
+          executeCalls++;
+          return [{ result: null }];
+        },
+      },
+    };
+    await assert.rejects(vscoTab.readStateScript(1, 'alice'), /VSCO/);
+    await assert.rejects(vscoTab.fetchApiPage(1, 'site123', 'cursor1'), /VSCO/);
+    await assert.rejects(vscoTab.scrollAndRead(1, 0), /VSCO/);
+    assert.equal(executeCalls, 0);
+
+    // In-flight navigation away from VSCO via pendingUrl is also rejected.
+    mockTab.url = 'https://vsco.co/alice/gallery';
+    mockTab.pendingUrl = 'https://other.example/profile';
+    await assert.rejects(vscoTab.fetchApiPage(1, 'site123', 'cursor1'), /VSCO/);
+    assert.equal(executeCalls, 0);
+    delete mockTab.pendingUrl;
+
+    // 2. TOCTOU guard inside each injected function blocks execution if location changed.
+    let scrolled = false;
+    let injectedLocation = new URL('https://other.example/profile');
+    globalThis.chrome = {
+      tabs: { get: async () => ({ id: 1, url: 'https://vsco.co/alice/gallery' }) },
+      scripting: {
+        executeScript: async ({ func, args }) => {
+          executeCalls++;
+          const sandbox = {
+            location: injectedLocation,
+            URLSearchParams,
+            setTimeout,
+            fetch: async () => {
+              fetchCalls++;
+              return { ok: true, status: 200, json: async () => ({ media: [], next_cursor: '' }), text: async () => '' };
+            },
+            window: { scrollTo: () => { scrolled = true; }, innerHeight: 800, scrollY: 0, scrollX: 0 },
+            document: { scripts: [], documentElement: { scrollHeight: 800 }, querySelectorAll: () => [] },
+          };
+          const fn = vm.runInNewContext(`(${func.toString()})`, sandbox);
+          try {
+            return [{ result: await fn(...args) }];
+          } catch (err) {
+            return [{ error: { message: err.message } }];
+          }
+        },
+      },
+    };
+    await assert.rejects(vscoTab.readStateScript(1, 'alice'), /VSCO/);
+    await assert.rejects(vscoTab.fetchApiPage(1, 'site123', 'cursor1'), /VSCO/);
+    await assert.rejects(vscoTab.scrollAndRead(1, 0), /VSCO/);
+    assert.equal(fetchCalls, 0);
+    assert.equal(scrolled, false);
+
+    // 3. Valid VSCO origin succeeds.
+    injectedLocation = new URL('https://vsco.co/alice/gallery');
+    const ok = await vscoTab.fetchApiPage(1, 'site123', 'cursor1');
+    assert.deepEqual(JSON.parse(JSON.stringify(ok)), { httpStatus: 200, json: { media: [], next_cursor: '' } });
+    assert.equal(fetchCalls, 1);
+  } finally {
+    if (prevChrome === undefined) delete globalThis.chrome;
+    else globalThis.chrome = prevChrome;
+  }
 });
 
 // Chrome and the Web Store refuse a manifest whose name or description is too long.
@@ -972,5 +1115,407 @@ test('spoofed video/html and image/png responses with HTML bytes are rejected', 
   } finally {
     server.closeAllConnections();
     server.close();
+  }
+});
+
+// ------------------------------------------------------------ tabFetch (multiplexed port + fast codec)
+import { tabFetch, toBase64, fromBase64 } from '../extension/lib/tabfetch.js';
+
+function createTabFetchHarness({ tabs, pageFetch }) {
+  const tabMap = new Map(tabs.map((t) => [t.id, { ...t }]));
+  const tabStates = new Map();
+  const calls = { tabsGet: [], tabsQuery: [], executeScript: [], tabsConnect: [], pageMessages: [], panelMessages: [] };
+
+  const chrome = {
+    runtime: { lastError: null },
+    tabs: {
+      async get(id) {
+        calls.tabsGet.push(id);
+        const tab = tabMap.get(id);
+        if (!tab) throw new Error(`No tab with id: ${id}`);
+        return { ...tab };
+      },
+      async query(filter) {
+        calls.tabsQuery.push(filter);
+        return [...tabMap.values()].map((t) => ({ ...t }));
+      },
+      connect(tabId, opts) {
+        calls.tabsConnect.push({ tabId, ...opts });
+        const state = tabStates.get(tabId);
+        const panelOnMsg = new Set();
+        const pageOnMsg = new Set();
+        const panelOnDisc = new Set();
+        const pageOnDisc = new Set();
+        let closed = false;
+
+        const panelPort = {
+          name: opts.name,
+          onMessage: { addListener: (fn) => panelOnMsg.add(fn) },
+          onDisconnect: { addListener: (fn) => panelOnDisc.add(fn) },
+          postMessage(msg) {
+            if (closed) throw new Error('Attempting to use a disconnected port object');
+            const copy = structuredClone(msg);
+            calls.pageMessages.push(copy);
+            queueMicrotask(() => { if (!closed) for (const fn of pageOnMsg) fn(copy); });
+          },
+          disconnect() {
+            if (closed) return;
+            closed = true;
+            for (const fn of pageOnDisc) fn();
+          },
+        };
+        const pagePort = {
+          name: opts.name,
+          onMessage: { addListener: (fn) => pageOnMsg.add(fn) },
+          onDisconnect: { addListener: (fn) => pageOnDisc.add(fn) },
+          postMessage(msg) {
+            if (closed) throw new Error('Attempting to use a disconnected port object');
+            const copy = structuredClone(msg);
+            calls.panelMessages.push(copy);
+            queueMicrotask(() => { if (!closed) for (const fn of panelOnMsg) fn(copy); });
+          },
+          disconnect() {
+            if (closed) return;
+            closed = true;
+            for (const fn of panelOnDisc) fn();
+          },
+        };
+        if (state) {
+          state.ports.push({ panelPort, pagePort });
+          for (const fn of [...state.connectListeners]) fn(pagePort);
+        }
+        return panelPort;
+      },
+    },
+    scripting: {
+      async executeScript({ target: { tabId }, func, args = [] }) {
+        calls.executeScript.push(tabId);
+        let state = tabStates.get(tabId);
+        if (!state) {
+          state = { pageGlobal: {}, connectListeners: new Set(), ports: [] };
+          tabStates.set(tabId, state);
+        }
+        const pageChrome = {
+          runtime: {
+            onConnect: {
+              addListener: (fn) => state.connectListeners.add(fn),
+              removeListener: (fn) => state.connectListeners.delete(fn),
+            },
+          },
+        };
+        // Execute serialized function in isolation to verify self-containment.
+        const isolated = new Function('chrome', 'fetch', 'globalThis', `return (${func.toString()})`)(
+          pageChrome, pageFetch, state.pageGlobal,
+        );
+        isolated(...args);
+        return [{ result: undefined }];
+      },
+    },
+  };
+
+  return {
+    chrome,
+    calls,
+    tabMap,
+    tabStates,
+    disconnectTab(tabId) {
+      const state = tabStates.get(tabId);
+      if (!state) return;
+      for (const { pagePort } of state.ports) pagePort.disconnect();
+    },
+    disconnectAll() {
+      for (const tabId of tabStates.keys()) this.disconnectTab(tabId);
+    },
+  };
+}
+
+test('tabFetch base64 codec: fast lookup-table and native paths round-trip exact bytes', () => {
+  const sizes = [0, 1, 2, 3, 4, 5, 6, 255, 256, 257, 4097, 262144, 300001];
+  for (const len of sizes) {
+    const input = new Uint8Array(len);
+    for (let i = 0; i < len; i++) input[i] = i & 0xff;
+    const encoded = toBase64(input);
+    assert.equal(encoded, Buffer.from(input).toString('base64'), `encode mismatch at length ${len}`);
+    const decoded = fromBase64(encoded);
+    assert.deepEqual(decoded, input, `decode mismatch at length ${len}`);
+  }
+  // Verify native Uint8Array.{toBase64,fromBase64} fast path is used when present.
+  let nativeToCalls = 0;
+  let nativeFromCalls = 0;
+  const origTo = Uint8Array.prototype.toBase64;
+  const origFrom = Uint8Array.fromBase64;
+  Uint8Array.prototype.toBase64 = function () {
+    nativeToCalls++;
+    return Buffer.from(this.buffer, this.byteOffset, this.byteLength).toString('base64');
+  };
+  Uint8Array.fromBase64 = function (s) {
+    nativeFromCalls++;
+    const b = Buffer.from(s, 'base64');
+    return new Uint8Array(b.buffer, b.byteOffset, b.byteLength);
+  };
+  try {
+    const sample = new Uint8Array([0, 1, 2, 127, 128, 254, 255]);
+    const encStr = toBase64(sample);
+    const decBytes = fromBase64(encStr);
+    assert.equal(nativeToCalls, 1);
+    assert.equal(nativeFromCalls, 1);
+    assert.deepEqual(decBytes, sample);
+  } finally {
+    if (origTo === undefined) delete Uint8Array.prototype.toBase64;
+    else Uint8Array.prototype.toBase64 = origTo;
+    if (origFrom === undefined) delete Uint8Array.fromBase64;
+    else Uint8Array.fromBase64 = origFrom;
+  }
+});
+
+test('tabFetch: prefers direct tabs.get(page.id) and falls back to origin-scoped tabs.query', async () => {
+  const prevChrome = globalThis.chrome;
+  const harness = createTabFetchHarness({
+    tabs: [
+      { id: 1001, url: 'https://video.example:8443/watch/1', discarded: false, frozen: false },
+      { id: 1002, url: 'https://video.example:9999/other-port', discarded: false, frozen: false },
+      { id: 1003, url: 'https://video.example:8443/watch/2', discarded: false, frozen: false },
+    ],
+    pageFetch: async () => new Response('ok', { status: 200, headers: { 'content-type': 'text/plain' } }),
+  });
+  globalThis.chrome = harness.chrome;
+  try {
+    const f = tabFetch({ id: 1001, url: 'https://video.example:8443/watch/1' });
+    const r1 = await f('https://cdn.example/a.mp4');
+    assert.equal(await r1.text(), 'ok');
+    assert.deepEqual(harness.calls.tabsGet, [1001]);
+    assert.equal(harness.calls.tabsQuery.length, 0);
+
+    // Preferred tab becomes discarded -> falls back to origin-scoped query (without port in pattern) and picks exact-origin tab 1003.
+    harness.tabMap.get(1001).discarded = true;
+    const r2 = await f('https://cdn.example/b.mp4');
+    assert.equal(await r2.text(), 'ok');
+    assert.deepEqual(harness.calls.tabsQuery, [{ url: 'https://video.example/*' }]);
+    assert.deepEqual(harness.calls.tabsConnect.map((c) => c.tabId), [1001, 1003]);
+
+    // No usable tabs left on that origin -> descriptive error.
+    harness.tabMap.get(1003).frozen = true;
+    await assert.rejects(
+      f('https://cdn.example/c.mp4'),
+      /Open or switch to a page on video\.example:8443/,
+    );
+  } finally {
+    harness.disconnectAll();
+    globalThis.chrome = prevChrome;
+  }
+});
+
+test('tabFetch: multiplexes 8 parallel Range requests with 1 script injection and 1 port connection', async () => {
+  const prevChrome = globalThis.chrome;
+  const TOTAL = 2 * 1024 * 1024;
+  const payload = new Uint8Array(TOTAL);
+  for (let i = 0; i < TOTAL; i++) payload[i] = (i * 37 + 13) & 0xff;
+  const seenInits = [];
+
+  const harness = createTabFetchHarness({
+    tabs: [{ id: 1010, url: 'https://site.example/v/1', discarded: false, frozen: false }],
+    pageFetch: async (url, init = {}) => {
+      seenInits.push({ url, credentials: init.credentials, headers: [...new Headers(init.headers)] });
+      const range = new Headers(init.headers).get('range');
+      const m = /^bytes=(\d+)-(\d+)$/.exec(range || '');
+      const start = m ? Number(m[1]) : 0;
+      const end = m ? Number(m[2]) : TOTAL - 1;
+      const slice = payload.subarray(start, end + 1);
+      let off = 0;
+      const body = new ReadableStream({
+        pull(c) {
+          if (off >= slice.length) return c.close();
+          const next = Math.min(off + 16 * 1024, slice.length);
+          c.enqueue(slice.subarray(off, next));
+          off = next;
+        },
+      });
+      return new Response(body, {
+        status: 206,
+        statusText: 'Partial Content',
+        headers: { 'content-type': 'video/mp4', 'content-range': `bytes ${start}-${end}/${TOTAL}` },
+      });
+    },
+  });
+  globalThis.chrome = harness.chrome;
+  try {
+    const f = tabFetch({ id: 1010, url: 'https://site.example/v/1' });
+    const ranges = Array.from({ length: 8 }, (_, i) => [i * 256 * 1024, (i + 1) * 256 * 1024 - 1]);
+    const results = await Promise.all(ranges.map(async ([s, e], idx) => {
+      const res = await f(`https://cdn.example/${idx < 4 ? 'video' : 'audio'}.mp4`, {
+        headers: { Range: `bytes=${s}-${e}`, 'X-Track': idx < 4 ? 'v' : 'a' },
+      });
+      assert.equal(res.status, 206);
+      assert.equal(res.headers.get('content-range'), `bytes ${s}-${e}/${TOTAL}`);
+      return new Uint8Array(await res.arrayBuffer());
+    }));
+    assert.equal(harness.calls.executeScript.length, 1);
+    assert.equal(harness.calls.tabsConnect.length, 1);
+    assert.equal(harness.calls.tabsQuery.length, 0);
+    assert.equal(seenInits.length, 8);
+    assert.ok(seenInits.every((x) => x.credentials === 'include'));
+    for (let i = 0; i < 8; i++) {
+      const [s, e] = ranges[i];
+      assert.deepEqual(results[i], payload.subarray(s, e + 1));
+    }
+  } finally {
+    harness.disconnectAll();
+    globalThis.chrome = prevChrome;
+  }
+});
+
+test('tabFetch: credit backpressure bounds in-flight bytes and coalesces small reads', async () => {
+  const prevChrome = globalThis.chrome;
+  const TOTAL = 4 * 1024 * 1024;
+  const payload = new Uint8Array(TOTAL);
+  for (let i = 0; i < TOTAL; i++) payload[i] = (i * 17) & 0xff;
+  let sourceBytesRead = 0;
+
+  const harness = createTabFetchHarness({
+    tabs: [{ id: 1020, url: 'https://site.example/v/2', discarded: false, frozen: false }],
+    pageFetch: async () => {
+      let off = 0;
+      const body = new ReadableStream({
+        pull(c) {
+          if (off >= TOTAL) return c.close();
+          const next = Math.min(off + 16 * 1024, TOTAL);
+          sourceBytesRead = next;
+          c.enqueue(payload.subarray(off, next));
+          off = next;
+        },
+      });
+      return new Response(body, { status: 200, headers: { 'content-type': 'video/mp4' } });
+    },
+  });
+  globalThis.chrome = harness.chrome;
+  try {
+    const f = tabFetch({ id: 1020, url: 'https://site.example/v/2' });
+    const res = await f('https://cdn.example/big.mp4');
+    const reader = res.body.getReader();
+    const first = await reader.read();
+    assert.equal(first.done, false);
+
+    // Pause reading and let the page pump until its 1 MiB credit window is exhausted.
+    await sleepMs(40);
+    const dataMsgsWhilePaused = harness.calls.panelMessages.filter((m) => m.type === 'data');
+    const bytesSentWhilePaused = dataMsgsWhilePaused.reduce((sum, m) => sum + fromBase64(m.data).byteLength, 0);
+    // Bounded to 1 MiB credit window (+ at most one 256 KiB chunk in flight).
+    assert.ok(bytesSentWhilePaused <= 1024 * 1024 + 256 * 1024, `sent ${bytesSentWhilePaused} bytes while paused`);
+    assert.ok(sourceBytesRead < TOTAL, `source read all ${sourceBytesRead} bytes despite backpressure`);
+
+    // Drain the rest and verify exact byte-for-byte output and chunk coalescing.
+    const received = new Uint8Array(TOTAL);
+    received.set(first.value, 0);
+    let pos = first.value.byteLength;
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      received.set(value, pos);
+      pos += value.byteLength;
+    }
+    assert.equal(pos, TOTAL);
+    assert.deepEqual(received, payload);
+    const totalDataMsgs = harness.calls.panelMessages.filter((m) => m.type === 'data').length;
+    // 4 MiB in 16 KiB reads is 256 reads; coalescing to 256 KiB should produce ~17 messages.
+    assert.ok(totalDataMsgs <= 36, `expected coalesced IPC messages, got ${totalDataMsgs}`);
+  } finally {
+    harness.disconnectAll();
+    globalThis.chrome = prevChrome;
+  }
+});
+
+test('tabFetch: cancelling ReadableStream or AbortSignal aborts only that requestId', async () => {
+  const prevChrome = globalThis.chrome;
+  const abortedUrls = [];
+  const harness = createTabFetchHarness({
+    tabs: [{ id: 1030, url: 'https://site.example/v/3', discarded: false, frozen: false }],
+    pageFetch: async (url, init = {}) => {
+      init.signal?.addEventListener('abort', () => abortedUrls.push(url));
+      if (url.includes('hang')) {
+        const body = new ReadableStream({
+          start(c) { c.enqueue(new Uint8Array([1, 2, 3, 4])); },
+        });
+        return new Response(body, { status: 200 });
+      }
+      await sleepMs(30);
+      return new Response(new Uint8Array([9, 8, 7, 6]), { status: 200 });
+    },
+  });
+  globalThis.chrome = harness.chrome;
+  try {
+    const f = tabFetch({ id: 1030, url: 'https://site.example/v/3' });
+    // 1. Cancel via ReadableStream.cancel() while a sibling request is active.
+    const hangRes = await f('https://cdn.example/hang-cancel.mp4');
+    const siblingP = f('https://cdn.example/sibling-1.mp4').then((r) => r.arrayBuffer());
+    await hangRes.body.cancel();
+    const sib1 = new Uint8Array(await siblingP);
+    assert.deepEqual(sib1, new Uint8Array([9, 8, 7, 6]));
+    await sleepMs(10);
+    assert.ok(abortedUrls.includes('https://cdn.example/hang-cancel.mp4'));
+
+    // 2. Abort via AbortSignal mid-stream while another sibling request runs on the same port.
+    const ac = new AbortController();
+    const hangRes2 = await f('https://cdn.example/hang-abort.mp4', { signal: ac.signal });
+    const sibling2P = f('https://cdn.example/sibling-2.mp4').then((r) => r.arrayBuffer());
+    const reader2 = hangRes2.body.getReader();
+    await reader2.read();
+    ac.abort(new Error('user cancelled'));
+    await assert.rejects(reader2.read(), /user cancelled/);
+    const sib2 = new Uint8Array(await sibling2P);
+    assert.deepEqual(sib2, new Uint8Array([9, 8, 7, 6]));
+    await sleepMs(10);
+    assert.ok(abortedUrls.includes('https://cdn.example/hang-abort.mp4'));
+    assert.equal(harness.calls.tabsConnect.length, 1);
+  } finally {
+    harness.disconnectAll();
+    globalThis.chrome = prevChrome;
+  }
+});
+
+test('tabFetch: tab disconnect rejects in-flight requests, evicts bridge, and recovers on another tab', async () => {
+  const prevChrome = globalThis.chrome;
+  const harness = createTabFetchHarness({
+    tabs: [
+      { id: 1040, url: 'https://site.example/v/4', discarded: false, frozen: false },
+      { id: 1041, url: 'https://site.example/v/5', discarded: false, frozen: false },
+    ],
+    pageFetch: async (url) => {
+      if (url.includes('stall')) {
+        const body = new ReadableStream({ start(c) { c.enqueue(new Uint8Array([1, 2])); } });
+        return new Response(body, { status: 200 });
+      }
+      return new Response('recovered', { status: 200 });
+    },
+  });
+  globalThis.chrome = harness.chrome;
+  try {
+    const f = tabFetch({ id: 1040, url: 'https://site.example/v/4' });
+    const r1 = await f('https://cdn.example/stall-1.mp4');
+    const r2 = await f('https://cdn.example/stall-2.mp4');
+    const rd1 = r1.body.getReader();
+    const rd2 = r2.body.getReader();
+    await rd1.read();
+    await rd2.read();
+
+    // Simulate tab 1040 closing.
+    harness.tabMap.delete(1040);
+    harness.disconnectTab(1040);
+
+    await assert.rejects(rd1.read(), /The page it is downloaded through was closed or left/);
+    await assert.rejects(rd2.read(), /The page it is downloaded through was closed or left/);
+
+    // Next request resolves tab 1041 and succeeds.
+    const r3 = await f('https://cdn.example/after-close.mp4');
+    assert.equal(await r3.text(), 'recovered');
+    assert.deepEqual(harness.calls.tabsConnect.map((c) => c.tabId), [1040, 1041]);
+
+    // If tab 1041's port disconnects while the page stays open, reconnecting hits the page sentinel without duplicating listeners.
+    harness.disconnectTab(1041);
+    const r4 = await f('https://cdn.example/reconnect-same-tab.mp4');
+    assert.equal(await r4.text(), 'recovered');
+    assert.equal(harness.tabStates.get(1041).connectListeners.size, 1);
+  } finally {
+    harness.disconnectAll();
+    globalThis.chrome = prevChrome;
   }
 });
