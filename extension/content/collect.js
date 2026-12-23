@@ -240,8 +240,12 @@
   document.documentElement.append(host);
   const badges = new Map();
 
-  /** video element -> cached player container element (or null when none has an id) */
-  const playerContainer = new WeakMap();
+  /**
+   * video element -> its player's box (null when none has an id), so that
+   * scrolling doesn't search the page again for every frame. Emptied by each
+   * poll and click: a player may get its post's id, or another box, later on.
+   */
+  let playerContainer = new WeakMap();
 
   function topmostAt(el, r) {
     if (r.width <= 0 || r.height <= 0 || r.right <= 0 || r.left >= innerWidth || r.bottom <= 0 || r.top >= innerHeight) {
@@ -322,15 +326,23 @@
   let frame = 0;
   let timer = 0;
   const scheduleDraw = () => {
-    if (disconnected || document.hidden || frame) return;
-    frame = requestAnimationFrame(() => { frame = 0; drawBadges(); });
+    if (disconnected) return;
+    // Hidden tabs get no animation frames; draw at once so the badges are
+    // right when the tab is shown again. Only the panel's messages get here then.
+    if (document.hidden) drawBadges();
+    else if (!frame) frame = requestAnimationFrame(() => { frame = 0; drawBadges(); });
+  };
+  const poll = () => {
+    if (document.hidden) return;
+    playerContainer = new WeakMap();
+    scheduleDraw();
   };
   // Pages that build themselves with scripts move images without scrolling, so
   // redraw now and then too — only while visible and at least one item is picked.
   const syncTimer = () => {
     const want = !disconnected && picked.size > 0 && !document.hidden;
     if (want && !timer) {
-      timer = setInterval(scheduleDraw, 500);
+      timer = setInterval(poll, 500);
     } else if (!want && timer) {
       clearInterval(timer);
       timer = 0;
@@ -341,7 +353,7 @@
   };
   const onVisibilityChange = () => {
     syncTimer();
-    if (!document.hidden) scheduleDraw();
+    poll();
   };
   // Tells the video data hook (content/videodata.js) that collect mode is still on in this tab.
   const ALIVE_EVERY_MS = 5000;
@@ -547,6 +559,7 @@
     if (!e.altKey || e.button !== 0) return;
     swallow(e);
     lastPoint = { x: e.clientX, y: e.clientY };
+    playerContainer = new WeakMap();
     const hit = imageAt(e.clientX, e.clientY);
     if (!hit) {
       note('No image here.');

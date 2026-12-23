@@ -1974,6 +1974,38 @@ test('collect badges: 50 depth-10 videos cache player containers, detect SPA id 
   assert.equal(h.stats.videoQueries, 0);
 });
 
+test('collect badges: a player that gets its post id later is seen as the next post', async () => {
+  const h = createCollectHarness();
+  const box = new h.MockElement('div');
+  const video = new h.MockVideoElement('https://cdn.test/v.mp4', { left: 20, top: 20, width: 300, height: 200 });
+  box.append(video);
+  h.setElementsAtPoint(() => [video]);
+  await h.pickElement(video);
+  h.sendLabels({ 'https://cdn.test/v.mp4': '1' });
+  h.flushRafs();
+  assert.equal(h.badges()[0].hidden, false);
+
+  box.setAttribute('id', 'post-7234567890123');
+  h.pollIntervals()[0].fn();
+  h.flushRafs();
+  assert.equal(h.badges()[0].hidden, true);
+});
+
+test('collect badges: the panel\'s labels reach a hidden tab at once', async () => {
+  const h = createCollectHarness();
+  const img = new h.MockImageElement('https://cdn.test/a.jpg', { left: 20, top: 20, width: 200, height: 150 });
+  h.setElementsAtPoint(() => [img]);
+  await h.pickElement(img);
+  h.sendLabels({ 'https://cdn.test/a.jpg': '1' });
+  h.flushRafs();
+  assert.equal(h.badges().length, 1);
+
+  h.doc.hidden = true;
+  h.emitDoc('visibilitychange');
+  h.sendLabels({});
+  assert.equal(h.badges().length, 0);
+});
+
 test('collect badges: timer and listeners are gated by picked.size and document.hidden and cleaned up on disconnect', async () => {
   const h = createCollectHarness();
 
