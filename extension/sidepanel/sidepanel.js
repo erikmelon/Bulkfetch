@@ -3,6 +3,7 @@ import {
   planNames, findConflicts, resolvePlan, highestNumber, fileNameFor, formatDuration, formatSize, itemNoun,
 } from '../lib/naming.js';
 import { loadTabImage, loadImageUrl, loadVideoParts } from '../lib/loader.js';
+import { isAllowedCollectUrl } from '../lib/collect-url.js';
 import { joinTracks } from '../lib/mux.js';
 import { extensionFor, resolveType } from '../lib/imagetype.js';
 import * as folder from '../lib/folder.js';
@@ -1434,10 +1435,17 @@ function onCollectMessage(port, msg) {
     const refuse = (text) => port.postMessage({ type: 'refused', url: msg.url, text });
     if (state.busy) return refuse(BUSY_NOTE);
     if (state.mode === 'vsco') return refuse('Leave VSCO mode in the panel first (Back to tabs).');
+    const pageUrl = port.sender?.tab?.url || msg.pageUrl;
+    if (!isAllowedCollectUrl(msg.url, pageUrl)) {
+      return refuse('This address cannot be collected from this page.');
+    }
+    if (msg.audio != null && msg.audio !== '' && !isAllowedCollectUrl(msg.audio, pageUrl)) {
+      return refuse('This video’s audio address cannot be collected from this page.');
+    }
     const key = pickKey(msg.url);
     // Alt+clicking a photo that is already collected removes it.
     if (state.entries.has(key) && state.picks.includes(key)) removePick(key);
-    else addPick(msg, port.sender.tab.id);
+    else addPick({ ...msg, pageUrl }, port.sender.tab.id);
   } else if (msg?.type === 'unpick') {
     // The page keeps the photo's badge until the labels drop it, so a refusal only needs a note.
     if (state.busy) return port.postMessage({ type: 'note', text: BUSY_NOTE });
@@ -1468,6 +1476,8 @@ function exitPicks() {
 }
 
 function addPick(msg, tabId) {
+  if (!isAllowedCollectUrl(msg?.url, msg?.pageUrl)) return;
+  if (msg.audio != null && msg.audio !== '' && !isAllowedCollectUrl(msg.audio, msg.pageUrl)) return;
   if (state.mode !== 'picks') enterPicks();
   const key = pickKey(msg.url);
   const entry = createEntry(key);

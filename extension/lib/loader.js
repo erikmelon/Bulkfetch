@@ -12,6 +12,7 @@
 import { extensionFor, isImageMime, isVideoMime, normalizeMime, resolveType } from './imagetype.js';
 import { peekBytes, bodySize } from './stream.js';
 import { tabFetch } from './tabfetch.js';
+import { isAllowedCollectUrl, canUseExtensionCookies } from './collect-url.js';
 
 const FETCH_TIMEOUT_MS = 30_000;
 const PROBE_TIMEOUT_MS = FETCH_TIMEOUT_MS; // the in-tab fetch may be just as slow
@@ -74,7 +75,7 @@ export async function loadTabImage(tab) {
  * Loads an image URL collected from a page (collect mode). The URL is used
  * exactly as the page gave it.
  * 1. Plain fetch from the extension, without cookies.
- * 2. The same with the browser's cookies for that site.
+ * 2. For same-origin URLs only, the same with the browser's cookies.
  * 3. A fetch from inside the page it was collected from, with the page's
  *    cookies and referrer. Files of another site only load this way if their
  *    server allows it (CORS). An image is read whole; a video is saved
@@ -84,20 +85,27 @@ export async function loadTabImage(tab) {
  * @returns {Promise<LoadResult>}
  */
 export async function loadImageUrl(url, page, kind) {
+  if (!isAllowedCollectUrl(url, page?.url)) {
+    return { status: 'error', reason: 'Blocked URL: only allowed HTTP(S) media addresses can be collected.' };
+  }
   const direct = await fetchDirect(url);
   if (direct.status === 'ready') return direct;
-  const second = await fetchDirect(url, withCookies);
-  if (second.status === 'ready') return second;
+  let lastDirect = direct;
+  if (canUseExtensionCookies(url, page?.url)) {
+    const second = await fetchDirect(url, withCookies);
+    if (second.status === 'ready') return second;
+    lastDirect = second;
+  }
   if (kind === 'video') {
     const throughPage = await fetchDirect(url, tabFetch(page));
     if (throughPage.status === 'ready') return { ...throughPage, source: 'tab' };
     // The page played it, so anything else is an error worth a Retry, not "not an image".
-    if (second.status === 'not-image') return { status: 'error', reason: notVideoFile(second.mime) };
+    if (lastDirect.status === 'not-image') return { status: 'error', reason: notVideoFile(lastDirect.mime) };
     // Refused by the server both ways: the link may have expired. Otherwise the page's own trouble is what to act on.
-    if (throughPage.httpStatus) return { status: 'error', reason: describeFailure(url, second, null) };
-    return { status: 'error', reason: `${second.reason}. Downloading it through the page failed too: ${throughPage.reason}` };
+    if (throughPage.httpStatus) return { status: 'error', reason: describeFailure(url, lastDirect, null) };
+    return { status: 'error', reason: `${lastDirect.reason}. Downloading it through the page failed too: ${throughPage.reason}` };
   }
-  const inTab = await fetchInTab(page.id, url);
+  const inTab = await fetchInTab(page?.id, url);
   if (inTab?.dataUrl) {
     const blob = await (await fetch(inTab.dataUrl)).blob();
     const head = new Uint8Array(await blob.slice(0, 1024).arrayBuffer());
@@ -105,8 +113,8 @@ export async function loadImageUrl(url, page, kind) {
     if (type.isImage) return ready(blob, type.mime, 'tab');
     return notImage(type.mime);
   }
-  if (direct.status === 'not-image') return notImage(direct.mime);
-  return { status: 'error', reason: describeFailure(url, direct, inTab) };
+  if (lastDirect.status === 'not-image') return notImage(lastDirect.mime);
+  return { status: 'error', reason: describeFailure(url, lastDirect, inTab) };
 }
 
 /**
@@ -117,6 +125,12 @@ export async function loadImageUrl(url, page, kind) {
  * @returns {Promise<LoadResult & {audioUrl?: string, fetchAudio?: Fetch}>}
  */
 export async function loadVideoParts(video, audio, page) {
+  if (!isAllowedCollectUrl(video, page?.url)) {
+    return { status: 'error', reason: 'Blocked URL: only allowed HTTP(S) media addresses can be collected.' };
+  }
+  if (audio != null && audio !== '' && !isAllowedCollectUrl(audio, page?.url)) {
+    return { status: 'error', reason: 'The audio file: Blocked URL: only allowed HTTP(S) media addresses can be collected.' };
+  }
   const picture = await loadImageUrl(video, page, 'video');
   if (picture.status !== 'ready' || !audio) return picture;
   const sound = await loadImageUrl(audio, page, 'video');
