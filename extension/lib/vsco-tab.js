@@ -5,10 +5,15 @@
 // progress, pause between requests and stop when asked.
 
 import { withTimeout } from './loader.js';
+import { isVscoUrl } from './vsco.js';
 
 const INJECT_TIMEOUT_MS = 30_000;
 
 async function run(tabId, func, args = []) {
+  const tab = await chrome.tabs.get(tabId);
+  if (!isVscoUrl(tab?.url || '') || (tab?.pendingUrl && !isVscoUrl(tab.pendingUrl))) {
+    throw new Error('The tab is no longer on VSCO');
+  }
   const [injection] = await withTimeout(
     chrome.scripting.executeScript({ target: { tabId }, func, args }),
     INJECT_TIMEOUT_MS,
@@ -24,6 +29,10 @@ async function run(tabId, func, args = []) {
  * tab's own document.
  */
 async function tabReadStateScript(username) {
+  const host = location.hostname.toLowerCase();
+  if ((location.protocol !== 'https:' && location.protocol !== 'http:') || (host !== 'vsco.co' && host !== 'www.vsco.co')) {
+    throw new Error('The tab is no longer on VSCO');
+  }
   const find = (doc) => [...doc.scripts].find((s) => s.textContent.includes('__PRELOADED_STATE__'))?.textContent || '';
   const out = { text: '', source: '', httpStatus: 0 };
   try {
@@ -44,6 +53,10 @@ async function tabReadStateScript(username) {
 
 /** Runs in the tab: one page of the gallery from VSCO's own API, with the tab's cookies. */
 async function tabFetchApiPage(siteId, cursor, limit) {
+  const host = location.hostname.toLowerCase();
+  if ((location.protocol !== 'https:' && location.protocol !== 'http:') || (host !== 'vsco.co' && host !== 'www.vsco.co')) {
+    throw new Error('The tab is no longer on VSCO');
+  }
   const q = new URLSearchParams({ site_id: siteId, limit: String(limit), cursor });
   try {
     const res = await fetch(`/api/3.0/medias/profile?${q}`, { credentials: 'include', headers: { accept: 'application/json' } });
@@ -59,6 +72,10 @@ async function tabFetchApiPage(siteId, cursor, limit) {
  * load, and reports every photo link now on the page with its position.
  */
 async function tabScrollAndRead(waitMs) {
+  const host = location.hostname.toLowerCase();
+  if ((location.protocol !== 'https:' && location.protocol !== 'http:') || (host !== 'vsco.co' && host !== 'www.vsco.co')) {
+    throw new Error('The tab is no longer on VSCO');
+  }
   window.scrollTo(0, document.documentElement.scrollHeight);
   await new Promise((r) => setTimeout(r, waitMs));
   const links = [];
