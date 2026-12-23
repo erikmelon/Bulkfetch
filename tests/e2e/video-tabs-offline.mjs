@@ -200,15 +200,18 @@ try {
       frame: v.getAttribute('src') ? { readyState: v.readyState, width: v.videoWidth } : null,
     };
   }));
+  /** The panel updates names and counts once per frame, so wait for one before reading them. */
+  const nextFrame = () => panel.evaluate(() => new Promise((r) => requestAnimationFrame(() => setTimeout(r))));
   async function settled(count) {
     let t = [];
     for (let i = 0; i < 150; i++) {
       t = await tiles();
       const framesIn = t.every((x) => !x.video || !x.frame || x.frame.readyState >= 2 || /no preview/.test(x.info));
-      if (t.length === count && t.every((x) => x.status !== 'loading') && framesIn) return t;
+      if (t.length === count && t.every((x) => x.status !== 'loading') && framesIn) break;
       await sleep(100);
     }
-    return t;
+    await nextFrame();
+    return tiles();
   }
   const readFolder = () => panel.evaluate(async () => {
     const dir = await (await navigator.storage.getDirectory()).getDirectoryHandle('Videos');

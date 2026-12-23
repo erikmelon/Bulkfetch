@@ -239,15 +239,18 @@ try {
     info: e.querySelector('.info').textContent,
   })));
   const short = (t) => t.map((x) => `${x.key.replace(`pick:${MED}`, '')} ${x.status}${x.video ? '/video' : ''} ${x.fname} [${x.info}]`).join(' | ');
+  /** The panel updates names and counts once per frame, so wait for one before reading them. */
+  const nextFrame = () => panel.evaluate(() => new Promise((r) => requestAnimationFrame(() => setTimeout(r))));
   async function settled(n) {
     let t = [];
     for (let i = 0; i < 150; i++) {
       t = await tiles();
       // Video tiles read their size from the tile's own player.
-      if (t.length === n && t.every((x) => x.status !== 'loading' && (!x.video || /×/.test(x.info)))) return t;
+      if (t.length === n && t.every((x) => x.status !== 'loading' && (!x.video || /×/.test(x.info)))) break;
       await sleep(100);
     }
-    return t;
+    await nextFrame();
+    return tiles();
   }
   const pageCounts = () => site.$eval('#counts', (e) => e.textContent);
   const centre = (sel) => site.$eval(sel, (e) => {

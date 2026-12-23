@@ -188,10 +188,12 @@ try {
     }
     await p.keyboard.up('Alt');
   }
+  /** The panel updates names and counts once per frame, so wait for one before reading them. */
+  const nextFrame = () => panel.evaluate(() => new Promise((r) => requestAnimationFrame(() => setTimeout(r))));
   const waitTiles = (n, ready = true) => panel.waitForFunction((n, ready) => {
     const t = document.querySelectorAll('#grid .tile');
     return t.length === n && (!ready || [...t].every((e) => e.classList.contains('ready')));
-  }, { timeout: 20000, polling: 100 }, n, ready).catch(() => {});
+  }, { timeout: 20000, polling: 100 }, n, ready).catch(() => {}).then(nextFrame);
   // Badge and note texts in the closed shadow root, read through the DevTools protocol.
   async function overlay() {
     const cdp = await site.createCDPSession();

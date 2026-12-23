@@ -121,9 +121,10 @@ async function tiles(panel) {
 async function waitSettled(panel, count) {
   for (let i = 0; i < 150; i++) {
     const t = await tiles(panel);
-    if ((count === undefined || t.length === count) && t.every((x) => x.status !== 'loading')) return t;
+    if ((count === undefined || t.length === count) && t.every((x) => x.status !== 'loading')) break;
     await sleep(100);
   }
+  await nextFrame(panel);
   return tiles(panel);
 }
 

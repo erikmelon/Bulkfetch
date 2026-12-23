@@ -134,16 +134,17 @@ try {
     await panel.setViewport({ width, height });
     await sleep(150);
   };
+  /** The panel updates names and counts once per frame, so wait for one before reading them. */
+  const nextFrame = () => panel.evaluate(() => new Promise((r) => requestAnimationFrame(() => setTimeout(r))));
   const settled = (count) => panel.waitForFunction((n) => {
     const tiles = [...document.querySelectorAll('#grid .tile')];
     return tiles.length === n && tiles.every((t) => !t.classList.contains('loading'));
-  }, { timeout: 15000 }, count);
+  }, { timeout: 15000 }, count).then(nextFrame);
   const setPrefix = async (prefix) => {
     await panel.click('#prefix', { count: 3 });
     await panel.keyboard.press('Backspace');
     if (prefix) await panel.type('#prefix', prefix);
-    // The panel updates names once per frame.
-    await panel.evaluate(() => new Promise((r) => requestAnimationFrame(() => setTimeout(r))));
+    await nextFrame();
   };
   /** Height of the bottom bar, and whether it holds the name and the folder as well as Download. */
   const bar = () => panel.$eval('.actions', (e) => ({

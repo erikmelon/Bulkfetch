@@ -406,14 +406,17 @@ try {
     info: e.querySelector('.info').textContent,
   })));
   const short = (t) => t.map((x) => `${x.key.replace(`pick:${MED}/cdn/`, '')} ${x.status}${x.video ? '/video' : ''} ${x.fname} [${x.info}]`).join(' | ');
+  /** The panel updates names and counts once per frame, so wait for one before reading them. */
+  const nextFrame = () => panel.evaluate(() => new Promise((r) => requestAnimationFrame(() => setTimeout(r))));
   async function settled(n) {
     let t = [];
     for (let i = 0; i < 150; i++) {
       t = await tiles();
-      if (t.length === n && t.every((x) => x.status !== 'loading' && (!x.video || /×/.test(x.info)))) return t;
+      if (t.length === n && t.every((x) => x.status !== 'loading' && (!x.video || /×/.test(x.info)))) break;
       await sleep(100);
     }
-    return t;
+    await nextFrame();
+    return tiles();
   }
   const centre = (p, sel) => p.$eval(sel, (e) => {
     e.scrollIntoView({ block: 'center' });
