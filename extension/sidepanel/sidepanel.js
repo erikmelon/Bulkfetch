@@ -610,8 +610,8 @@ function setupReordering() {
   });
 }
 
-// Only the grid scrolls, and the browser sends the scroll keys there only when
-// the focus is inside it. From anywhere else they are passed on here, except
+// In pinned mode only the grid scrolls; in unpinned mode the document scrolls.
+// Scroll keys from outside the grid are passed on to the active scroller, except
 // keys the focused control uses itself.
 const PAGE_SCROLL = 0.875;
 const LINE_SCROLL_PX = 40;
@@ -621,7 +621,10 @@ function setupScrollKeys() {
     const grid = els.gridSection;
     if (e.altKey || e.ctrlKey || e.metaKey || grid.contains(target)) return;
     if (document.querySelector('dialog[open], :popover-open')) return;
-    const page = grid.clientHeight * PAGE_SCROLL;
+    const scroller = getComputedStyle(grid).overflowY !== 'visible' && grid.scrollHeight > grid.clientHeight
+      ? grid : document.scrollingElement;
+    if (!scroller) return;
+    const page = scroller.clientHeight * PAGE_SCROLL;
     const inText = target === els.prefix;
     let top;
     if (key === 'PageDown') top = page;
@@ -629,11 +632,11 @@ function setupScrollKeys() {
     else if (key === ' ' && target === document.body) top = e.shiftKey ? -page : page;
     else if (key === 'ArrowDown' && !inText) top = LINE_SCROLL_PX;
     else if (key === 'ArrowUp' && !inText) top = -LINE_SCROLL_PX;
-    else if (key === 'Home' && !inText) top = -grid.scrollHeight;
-    else if (key === 'End' && !inText) top = grid.scrollHeight;
+    else if (key === 'Home' && !inText) top = -scroller.scrollHeight;
+    else if (key === 'End' && !inText) top = scroller.scrollHeight;
     else return;
     e.preventDefault();
-    grid.scrollBy({ top });
+    scroller.scrollBy({ top });
   });
 }
 
@@ -1383,9 +1386,15 @@ async function init() {
   });
   els.chooseFolder.addEventListener('click', chooseFolder);
   // The numbering menu sits just above the bottom bar, whose height changes with its messages.
-  new ResizeObserver(() => {
+  // Also mirror the 28em unpin threshold when root font-size is scaled via CSS.
+  const updateLayoutMetrics = () => {
+    const rootFontSize = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
+    document.documentElement.classList.toggle('unpinned', innerHeight <= 28 * rootFontSize);
     document.documentElement.style.setProperty('--bar-height', `${els.actions.offsetHeight}px`);
-  }).observe(els.actions);
+  };
+  new ResizeObserver(updateLayoutMetrics).observe(els.actions);
+  addEventListener('resize', updateLayoutMetrics);
+  updateLayoutMetrics();
   els.vscoCollect.addEventListener('click', collectVsco);
   els.vscoCancel.addEventListener('click', () => {
     if (state.vsco) state.vsco.cancelled = true;
