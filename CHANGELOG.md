@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Better text scaling and narrow/short panel reflow:** the panel's typography and controls now scale with the browser's text size up to 200%, toolbars wrap cleanly instead of clipping, and short viewports unpin the top and bottom bars so the grid stays usable with vertical scrolling alone.
+
 ## 1.7.1 — 2026-12-22
 
 - **New look for the badges and messages on pages** in collect mode, to match the panel: dark with a white ring, so they show on light pages, dark pages and busy photos.
