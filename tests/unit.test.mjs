@@ -29,6 +29,18 @@ test('existing numbers are found across extensions and case', () => {
   assert.equal(numberInName('House_14.webp', S), 14);
   assert.equal(highestNumber(names, S), 14);
   assert.equal(highestNumber(['a.txt'], S), null);
+
+  // Regex metacharacters in prefix and dot separator match literally.
+  const meta = normalizeSettings({ prefix: 'My.House (1)+[a]', separator: '.', start: 1, digits: 2 });
+  assert.equal(numberInName('My.House (1)+[a].05.jpg', meta), 5);
+  assert.equal(numberInName('MyXHouse (1)+[a]X05.jpg', meta), null);
+  assert.equal(highestNumber(['MyXHouse (1)+[a].99.jpg', 'my.house (1)+[a].03.PNG', 'My.House (1)+[a]X50.jpg', 'My.House (1)+[a].12.webp'], meta), 12);
+
+  // Empty prefix matches bare numbered files only.
+  const bare = normalizeSettings({ prefix: '', separator: '_', start: 1, digits: 2 });
+  assert.equal(numberInName('07.jpg', bare), 7);
+  assert.equal(numberInName('House_99.jpg', bare), null);
+  assert.equal(highestNumber(['House_99.jpg', '02.png', '15.JPG', '_20.jpg'], bare), 15);
 });
 
 test('conflict choices: overwrite, skip, continue', () => {
@@ -41,6 +53,19 @@ test('conflict choices: overwrite, skip, continue', () => {
     [['House_01.jpg', 'skip'], ['House_02.jpg', 'write'], ['House_03.jpg', 'skip']]);
   assert.deepEqual(resolvePlan(items, S, existing, 'continue').map((p) => p.name),
     ['House_04.jpg', 'House_05.jpg', 'House_06.jpg']);
+
+  // Precomputed highest is reused without rescanning, including null and 0.
+  assert.deepEqual(resolvePlan(items, S, existing, 'continue', { highest: 10 }).map((p) => p.name),
+    ['House_11.jpg', 'House_12.jpg', 'House_13.jpg']);
+  assert.deepEqual(resolvePlan(items, S, existing, 'continue', { highest: null }).map((p) => p.name),
+    ['House_01.jpg', 'House_02.jpg', 'House_03.jpg']);
+  assert.deepEqual(resolvePlan(items, S, existing, 'continue', { highest: undefined }).map((p) => p.name),
+    ['House_04.jpg', 'House_05.jpg', 'House_06.jpg']);
+  const s0 = normalizeSettings({ prefix: 'House', separator: '_', start: 0, digits: 2 });
+  assert.deepEqual(resolvePlan(jpgs(2), s0, ['House_00.jpg'], 'continue', { highest: 0 }).map((p) => p.name),
+    ['House_01.jpg', 'House_02.jpg']);
+  assert.deepEqual(resolvePlan(jpgs(2), s0, ['House_05.jpg'], 'continue', { highest: null }).map((p) => p.name),
+    ['House_00.jpg', 'House_01.jpg']);
 });
 
 test('image types come from bytes, not from the URL or a wrong header', () => {
