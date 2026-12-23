@@ -22,6 +22,116 @@
     try { return new URL(u, base).href; } catch { return u; }
   }
 
+  function isPrivateIPv4(a, b, c) {
+    if (a === 0 || a === 10 || a === 127 || a >= 224) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 0 && c === 0) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 198 && (b === 18 || b === 19)) return true;
+    return false;
+  }
+
+  function parseIPv4(host) {
+    const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+    if (!m) return null;
+    const octets = m.slice(1).map(Number);
+    return octets.some((n) => n < 0 || n > 255) ? null : octets;
+  }
+
+  function parseIPv6(addr) {
+    const clean = addr.split('%')[0].toLowerCase();
+    if (!clean) return null;
+    const halves = clean.split('::');
+    if (halves.length > 2) return null;
+    const parseSide = (side) => {
+      if (!side) return [];
+      const parts = side.split(':');
+      const words = [];
+      for (let i = 0; i < parts.length; i++) {
+        const part = parts[i];
+        if (part.includes('.')) {
+          if (i !== parts.length - 1) return null;
+          const v4 = parseIPv4(part);
+          if (!v4) return null;
+          words.push((v4[0] << 8) | v4[1], (v4[2] << 8) | v4[3]);
+        } else {
+          if (!/^[0-9a-f]{1,4}$/.test(part)) return null;
+          words.push(Number.parseInt(part, 16));
+        }
+      }
+      return words;
+    };
+    const left = parseSide(halves[0]);
+    const right = halves.length === 2 ? parseSide(halves[1]) : [];
+    if (!left || !right) return null;
+    if (halves.length === 1) return left.length === 8 ? left : null;
+    const missing = 8 - (left.length + right.length);
+    return missing < 1 ? null : [...left, ...Array(missing).fill(0), ...right];
+  }
+
+  function isPrivateIPv6(addr) {
+    const w = parseIPv6(addr);
+    if (!w) return true;
+    if (w.every((x) => x === 0)) return true;
+    const prefixZero6 = w[0] === 0 && w[1] === 0 && w[2] === 0 && w[3] === 0 && w[4] === 0 && w[5] === 0;
+    if (prefixZero6 && w[6] === 0 && w[7] === 1) return true;
+    if (w[0] === 0 && w[1] === 0 && w[2] === 0 && w[3] === 0 && w[4] === 0 && w[5] === 0xffff) {
+      return isPrivateIPv4(w[6] >> 8, w[6] & 0xff, w[7] >> 8);
+    }
+    if (prefixZero6) return isPrivateIPv4(w[6] >> 8, w[6] & 0xff, w[7] >> 8);
+    if (w[0] === 0x0064 && w[1] === 0xff9b && w[2] === 0 && w[3] === 0 && w[4] === 0 && w[5] === 0) {
+      return isPrivateIPv4(w[6] >> 8, w[6] & 0xff, w[7] >> 8);
+    }
+    if ((w[0] & 0xfe00) === 0xfc00) return true;
+    if ((w[0] & 0xffc0) === 0xfe80) return true;
+    if ((w[0] & 0xffc0) === 0xfec0) return true;
+    if ((w[0] & 0xff00) === 0xff00) return true;
+    return false;
+  }
+
+  function isPrivateOrLocalHost(hostname) {
+    if (typeof hostname !== 'string' || !hostname) return true;
+    const raw = hostname.trim().toLowerCase();
+    if (!raw) return true;
+    if (raw.startsWith('[') && raw.endsWith(']')) return isPrivateIPv6(raw.slice(1, -1));
+    if (raw.includes(':')) return isPrivateIPv6(raw);
+    const host = raw.replace(/\.+$/, '');
+    if (!host) return true;
+    if (host === 'localhost' || host.endsWith('.localhost') || host === 'local' || host.endsWith('.local')) return true;
+    const v4 = parseIPv4(host);
+    return v4 ? isPrivateIPv4(v4[0], v4[1], v4[2]) : false;
+  }
+
+  function parseHttpUrl(url) {
+    if (typeof url !== 'string' || !url) return null;
+    try {
+      const u = new URL(url);
+      if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
+      return u.hostname ? u : null;
+    } catch { return null; }
+  }
+
+  /** Allows only http:/https: URLs and blocks private/local hosts from public pages. */
+  function isAllowedCollectUrl(targetUrl, pageUrl) {
+    const target = parseHttpUrl(targetUrl);
+    if (!target) return false;
+    if (!isPrivateOrLocalHost(target.hostname)) return true;
+    const page = parseHttpUrl(pageUrl);
+    return Boolean(page && isPrivateOrLocalHost(page.hostname));
+  }
+
+  /** Validates video/audio URLs returned by the MAIN-world video data hook. */
+  function validateVideoParts(parts, pageUrl) {
+    if (!parts || typeof parts.video !== 'string') return null;
+    if (!isAllowedCollectUrl(parts.video, pageUrl)) return null;
+    if (parts.audio != null && parts.audio !== '') {
+      if (typeof parts.audio !== 'string' || !isAllowedCollectUrl(parts.audio, pageUrl)) return null;
+    }
+    return parts;
+  }
+
   /**
    * Parses a srcset attribute. Splits only at commas that start a new URL,
    * because Instagram writes "a 1080w,b 750w" and URLs may contain commas.
@@ -67,17 +177,19 @@
    *   sources: the src of each <source> child, in order
    * @returns {{url: string} | {streamed: true} | null}
    */
-  function videoFile(v, base) {
+  function videoFile(v, base, pageUrl = base) {
     if (v.srcObject) return { streamed: true };
     // What plays wins. When Chrome can play none of the <source> files,
     // currentSrc stays empty and the first one is still worth saving.
     const url = v.currentSrc || v.sources.find(Boolean);
     if (!url) return null;
     if (/^(blob|data):/i.test(url)) return { streamed: true };
-    return { url: absUrl(url, base) };
+    const resolved = absUrl(url, base);
+    if (!isAllowedCollectUrl(resolved, pageUrl)) return null;
+    return { url: resolved };
   }
 
-  const api = { parseSrcset, originalVariants, chooseLargest, videoFile };
+  const api = { parseSrcset, originalVariants, chooseLargest, videoFile, isAllowedCollectUrl, validateVideoParts };
   if (typeof chrome === 'undefined' || !chrome.runtime?.id) {
     globalThis.TidCollectTest = api;
     return;
@@ -128,9 +240,17 @@
   document.documentElement.append(host);
   const badges = new Map();
 
-  function topmostAt(el) {
-    const r = el.getBoundingClientRect();
-    if (!r.width || !r.height) return false;
+  /**
+   * video element -> its player's box (null when none has an id), so that
+   * scrolling doesn't search the page again for every frame. Emptied by each
+   * poll and click: a player may get its post's id, or another box, later on.
+   */
+  let playerContainer = new WeakMap();
+
+  function topmostAt(el, r) {
+    if (r.width <= 0 || r.height <= 0 || r.right <= 0 || r.left >= innerWidth || r.bottom <= 0 || r.top >= innerHeight) {
+      return false;
+    }
     const x = Math.min(Math.max(r.left + r.width / 2, 1), innerWidth - 1);
     const y = Math.min(Math.max(r.top + Math.min(r.height / 2, 40), 1), innerHeight - 1);
     // Clipped elements (carousel slides off to the side) are not hit here.
@@ -155,13 +275,30 @@
       const text = pending.has(url) ? '…' : labels[url];
       if (text) wanted.set(url, { el, text });
     }
+    // Read phase: measure geometry and visibility before any DOM writes.
+    const updates = [];
+    for (const [url, { el, text }] of wanted) {
+      let visible = false;
+      let left = '';
+      let top = '';
+      if (el.isConnected && stillShows(el, url)) {
+        const r = el.getBoundingClientRect();
+        if (topmostAt(el, r)) {
+          visible = true;
+          left = `${Math.max(r.left, 0) + 8}px`;
+          top = `${Math.max(r.top, 0) + 8}px`;
+        }
+      }
+      updates.push({ url, text, visible, left, top });
+    }
+    // Write phase: remove stale badges and apply only changed badge properties.
     for (const [url, b] of badges) {
       if (!wanted.has(url)) {
         b.remove();
         badges.delete(url);
       }
     }
-    for (const [url, { el, text }] of wanted) {
+    for (const { url, text, visible, left, top } of updates) {
       let b = badges.get(url);
       if (!b) {
         b = document.createElement('div');
@@ -169,29 +306,55 @@
         root.append(b);
         badges.set(url, b);
       }
-      b.textContent = text;
-      b.classList.toggle('muted', text === '–');
-      b.classList.toggle('loading', text === '…');
-      b.classList.toggle('err', text === '!');
-      const visible = el.isConnected && stillShows(el, url) && topmostAt(el);
-      b.hidden = !visible;
+      if (b.textContent !== text) b.textContent = text;
+      const muted = text === '–';
+      if (b.classList.contains('muted') !== muted) b.classList.toggle('muted', muted);
+      const loading = text === '…';
+      if (b.classList.contains('loading') !== loading) b.classList.toggle('loading', loading);
+      const err = text === '!';
+      if (b.classList.contains('err') !== err) b.classList.toggle('err', err);
+      const hidden = !visible;
+      if (b.hidden !== hidden) b.hidden = hidden;
       if (visible) {
-        const r = el.getBoundingClientRect();
-        b.style.left = `${Math.max(r.left, 0) + 8}px`;
-        b.style.top = `${Math.max(r.top, 0) + 8}px`;
+        if (b.style.left !== left) b.style.left = left;
+        if (b.style.top !== top) b.style.top = top;
       }
     }
   }
 
+  let disconnected = false;
   let frame = 0;
+  let timer = 0;
   const scheduleDraw = () => {
+    if (disconnected) return;
     // Hidden tabs get no animation frames; draw at once so the badges are
-    // right when the tab is shown again.
+    // right when the tab is shown again. Only the panel's messages get here then.
     if (document.hidden) drawBadges();
     else if (!frame) frame = requestAnimationFrame(() => { frame = 0; drawBadges(); });
   };
-  // Pages that build themselves with scripts move images without scrolling, so redraw now and then too.
-  const timer = setInterval(scheduleDraw, 500);
+  const poll = () => {
+    if (document.hidden) return;
+    playerContainer = new WeakMap();
+    scheduleDraw();
+  };
+  // Pages that build themselves with scripts move images without scrolling, so
+  // redraw now and then too — only while visible and at least one item is picked.
+  const syncTimer = () => {
+    const want = !disconnected && picked.size > 0 && !document.hidden;
+    if (want && !timer) {
+      timer = setInterval(poll, 500);
+    } else if (!want && timer) {
+      clearInterval(timer);
+      timer = 0;
+    }
+  };
+  const onViewportChange = () => {
+    if (picked.size > 0 && !document.hidden) scheduleDraw();
+  };
+  const onVisibilityChange = () => {
+    syncTimer();
+    poll();
+  };
   // Tells the video data hook (content/videodata.js) that collect mode is still on in this tab.
   const ALIVE_EVERY_MS = 5000;
   const sayAlive = () => dispatchEvent(new CustomEvent('tid-video-alive'));
@@ -223,12 +386,14 @@
   /** The image element under the point and every URL the page offers for it. */
   function imageAt(x, y) {
     const base = document.baseURI;
+    const pageUrl = location.href;
     for (const el of document.elementsFromPoint(x, y)) {
       if (el === host) continue;
       const found = new Map();
       const add = (url, shown = false) => {
         if (!url || /^(data|blob):/i.test(url)) return;
         const u = absUrl(url, base);
+        if (!isAllowedCollectUrl(u, pageUrl)) return;
         const c = found.get(u);
         if (c) c.shown ||= shown;
         else found.set(u, { url: u, shown, width: 0, height: 0 });
@@ -248,7 +413,7 @@
           currentSrc: el.currentSrc,
           sources: [...el.querySelectorAll('source')].map((s) => s.getAttribute('src')),
           srcObject: !!el.srcObject,
-        }, base);
+        }, base, pageUrl);
         // A streamed video is the click's target: don't take the poster behind it.
         if (file?.streamed) return { el, streamed: true };
         // The panel's tile reads the video's size itself.
@@ -307,12 +472,26 @@
    * one: players are often named after their post. A box that holds other
    * videos too isn't the player.
    */
-  function playerIds(el) {
+  function findPlayerContainer(el) {
     for (let box = el; box && box.querySelectorAll('video').length <= 1; box = box.parentElement) {
-      const ids = box.getAttribute('id')?.match(/\d{8,}/g);
-      if (ids) return ids;
+      if (box.getAttribute('id')?.match(/\d{8,}/g)) return box;
     }
-    return [];
+    return null;
+  }
+
+  function playerIds(el) {
+    let box;
+    if (playerContainer.has(el)) {
+      box = playerContainer.get(el);
+      if (box ? (!box.isConnected || (box !== el && !box.contains(el))) : !el.isConnected) {
+        box = findPlayerContainer(el);
+        playerContainer.set(el, box);
+      }
+    } else {
+      box = findPlayerContainer(el);
+      playerContainer.set(el, box);
+    }
+    return box?.getAttribute('id')?.match(/\d{8,}/g) || [];
   }
 
   const STILL_SIZE = 320;
@@ -342,7 +521,7 @@
       function onAnswer(e) {
         let answer;
         try { answer = JSON.parse(e.detail); } catch { return; }
-        if (answer?.id === id) finish(answer.parts && typeof answer.parts.video === 'string' ? answer.parts : null);
+        if (answer?.id === id) finish(validateVideoParts(answer.parts, location.href));
       }
       const timer = setTimeout(() => finish(null), ASK_TIMEOUT_MS);
       addEventListener('tid-video-answer', onAnswer);
@@ -380,6 +559,7 @@
     if (!e.altKey || e.button !== 0) return;
     swallow(e);
     lastPoint = { x: e.clientX, y: e.clientY };
+    playerContainer = new WeakMap();
     const hit = imageAt(e.clientX, e.clientY);
     if (!hit) {
       note('No image here.');
@@ -410,6 +590,7 @@
     const placeholder = `pending:${Math.random()}`;
     picked.set(placeholder, hit.el);
     pending.add(placeholder);
+    syncTimer();
     scheduleDraw();
     let best = null;
     if (hit.streamed) {
@@ -425,6 +606,7 @@
     pending.delete(placeholder);
     if (!best) {
       if (hit.streamed) note(NOT_FOUND_NOTE);
+      syncTimer();
       scheduleDraw();
       return;
     }
@@ -433,6 +615,7 @@
     picked.set(best.url, hit.el);
     urlOf.set(hit.el, best.url);
     shownFor.set(best.url, shown);
+    syncTimer();
     scheduleDraw();
     port.postMessage({
       type: 'pick',
@@ -457,8 +640,9 @@
 
   window.addEventListener('click', onClick, true);
   for (const t of BLOCKED) window.addEventListener(t, onOther, true);
-  addEventListener('scroll', scheduleDraw, { capture: true, passive: true });
-  addEventListener('resize', scheduleDraw, { passive: true });
+  addEventListener('scroll', onViewportChange, { capture: true, passive: true });
+  addEventListener('resize', onViewportChange, { passive: true });
+  document.addEventListener('visibilitychange', onVisibilityChange);
 
   port.onMessage.addListener((msg) => {
     if (msg?.type === 'labels') {
@@ -470,9 +654,11 @@
       for (const url of [...picked.keys()]) {
         if (url in listed && !(url in labels)) picked.delete(url);
       }
+      syncTimer();
       scheduleDraw();
     } else if (msg?.type === 'refused') {
       picked.delete(msg.url);
+      syncTimer();
       scheduleDraw();
       note(msg.text);
     } else if (msg?.type === 'note') {
@@ -482,14 +668,22 @@
 
   port.onDisconnect.addListener(() => {
     void chrome.runtime.lastError;
+    disconnected = true;
     // The panel closed (or this page went into the back/forward cache): stop catching clicks and remove everything this script added.
     window.removeEventListener('click', onClick, true);
     for (const t of BLOCKED) window.removeEventListener(t, onOther, true);
-    removeEventListener('scroll', scheduleDraw, { capture: true });
-    removeEventListener('resize', scheduleDraw);
-    clearInterval(timer);
+    removeEventListener('scroll', onViewportChange, { capture: true });
+    removeEventListener('resize', onViewportChange);
+    document.removeEventListener('visibilitychange', onVisibilityChange);
+    if (timer) {
+      clearInterval(timer);
+      timer = 0;
+    }
     clearInterval(aliveTimer);
-    if (frame) cancelAnimationFrame(frame);
+    if (frame) {
+      cancelAnimationFrame(frame);
+      frame = 0;
+    }
     host.remove();
     // Collect mode is over: the video data hook restores the page's fetch and XHR.
     dispatchEvent(new CustomEvent('tid-video-stop'));

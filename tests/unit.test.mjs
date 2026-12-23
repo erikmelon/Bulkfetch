@@ -24,6 +24,15 @@ test('settings are clamped and prefixes sanitized', () => {
   assert.equal(sanitizePrefix('  ..My/Ho:use*?  '), 'MyHouse');
 });
 
+test('an image whose type may change conflicts with every image of that name', () => {
+  const settings = { prefix: 'House', separator: '_', start: 1, digits: 2 };
+  const items = [{ ext: 'jpg', extMayChange: true }, { ext: 'jpg', extMayChange: true }, { ext: 'jpg' }];
+  const names = planNames(items, settings);
+  const existing = ['house_01.webp', 'House_02.mp4', 'House_03.webp'];
+  assert.deepEqual(findConflicts(names, existing, items), ['house_01.webp']);
+  assert.deepEqual(resolvePlan(items, settings, existing, 'skip').map((p) => p.action), ['skip', 'write', 'write']);
+});
+
 test('existing numbers are found across extensions and case', () => {
   const names = ['House_01.jpg', 'house_14.WEBP', 'House_x.jpg', 'Other_99.jpg', 'House_007.png', '.DS_Store'];
   assert.equal(numberInName('House_14.webp', S), 14);
@@ -85,7 +94,10 @@ test('image types come from bytes, not from the URL or a wrong header', () => {
   assert.deepEqual(resolveType(str('<html>'), 'text/html; charset=utf-8'), { mime: 'text/html', kind: null, isImage: false, sniffed: false });
   assert.equal(extensionFor('image/jpeg'), 'jpg');
   assert.equal(extensionFor('image/svg+xml'), 'svg');
-  assert.equal(extensionFor('image/x-portable-pixmap'), 'porta');
+  assert.equal(extensionFor('image/x-portable-pixmap'), null);
+  assert.equal(extensionFor('video/html'), null);
+  assert.equal(extensionFor('video/exe'), null);
+  assert.equal(extensionFor('__proto__'), null);
 });
 
 test('Instagram oe parameter is read as an expiry time', () => {
@@ -138,6 +150,9 @@ test('VSCO URLs: original without ?w=, thumbnail, extension, media id', () => {
   assert.equal(extFromUrl('https://im.vsco.co/a/b/IMG_1.PNG'), 'png');
   assert.equal(extFromUrl('https://im.vsco.co/a/b/photo.jpeg'), 'jpg');
   assert.equal(extFromUrl('https://im.vsco.co/a/b/noext'), 'jpg');
+  assert.equal(extFromUrl('https://im.vsco.co/a/b/file.html'), 'jpg');
+  assert.equal(extFromUrl('https://im.vsco.co/a/b/file.exe'), 'jpg');
+  assert.equal(extFromUrl('https://im.vsco.co/a/b/file.svg'), 'jpg');
   assert.equal(mediaIdFromHref('/testaccount88/media/690d409d9131a7adc1e970bf'), '690d409d9131a7adc1e970bf');
 });
 
@@ -531,6 +546,72 @@ test('video data: data a script assigns (window.__STATE__ = {...}) is read too',
   assert.ok(plain(listsFromText(literal)).some((l) => l.ids.includes('ReelKKK2')));
 });
 
+test('video data: regular expressions before the data on the same line do not hide it', () => {
+  const data = `window.__STATE__ = ${igResponse(igMedia('ReelRGX1', 9, 'r'))};`;
+  for (const code of [
+    'u.replace(/^https?:\\/\\//, "");', // its end looks like a comment
+    's.replace(/"/g, "");', "s.replace(/'/g, '');", 'var q = /[/"]/;', // quotes that open no string
+    'if (x) /"/.test(y);', 'return /\\/*"/.test(s);',
+    'x = (a + b) / 2; y = "/";', 'x = a[0] / 2; z = b / 3;', 'x = i++ / 2;', // divisions
+  ]) {
+    for (const script of [`${code}${data}`, `(function () { ${code}${data} })();`]) {
+      assert.equal(plain(listsFromText(script)).length, 1, script.slice(0, 60));
+    }
+  }
+});
+
+test('video data: deeply nested JS wrappers around valid JSON extract cleanly without quadratic stalls', () => {
+  const payload = JSON.stringify({
+    meta: { flag: true, empty: null, disabled: false, rate: 1.5e-2, count: 2E+3, note: 'escaped \\"quote\\" and \\\\' },
+    data: { connection: { edges: [{ node: { media: igMedia('ReelNEST1', 14.25, 'n') } }] } },
+  });
+  const depth = 250;
+  const open = '{ fn: function() { return '.repeat(depth);
+  const close = '; } }'.repeat(depth);
+  const script = `// don't break on comment apostrophe {\nwindow.__BOOT__ = ${open}${payload}${' '.repeat(200_000)}${close};`;
+  const t0 = performance.now();
+  const lists = plain(listsFromText(script));
+  const elapsedMs = performance.now() - t0;
+  assert.equal(lists.length, 1);
+  assert.ok(lists[0].ids.includes('ReelNEST1'));
+  assert.ok(lists[0].durations.some((d) => Math.abs(d - 14.25) < 1e-9));
+  assert.equal(lists[0].singles.length, 1);
+  assert.ok(elapsedMs < 1000, `expected linear scan (< 1000 ms), took ${elapsedMs.toFixed(1)} ms`);
+});
+
+test('video data: multiple JSON assignments in one script yield each outermost object once', () => {
+  const script = [
+    `window.__A__ = ${igResponse(igMedia('ReelMMM1', 10, 'm1'))};`,
+    `window.__B__ = ${igResponse(igMedia('ReelMMM2', 20, 'm2'))};`,
+  ].join('\n');
+  const lists = plain(listsFromText(script));
+  assert.equal(lists.length, 2);
+  assert.ok(lists[0].ids.includes('ReelMMM1'));
+  assert.ok(lists[1].ids.includes('ReelMMM2'));
+});
+
+test('video data: non-JSON JS literals with LIST_HINT are skipped while inner valid JSON still extracts', () => {
+  const valid = igResponse(igMedia('ReelNNN1', 12, 'n1'));
+  // Single quotes, template literals, trailing comma, unquoted `true` key, and mismatched brackets.
+  const script = [
+    `const a = { tag: 'MPD', tpl: \`base_url \${1}\` };`,
+    `const b = { true: "MPD", nested: ${valid}, };`,
+    `const c = [ { "bad": "bitrateInfo" ] };`,
+  ].join('\n');
+  const lists = plain(listsFromText(script));
+  assert.equal(lists.length, 1);
+  assert.ok(lists[0].ids.includes('ReelNNN1'));
+});
+
+test('video data: unclosed outer brackets still allow valid inner JSON objects to extract', () => {
+  const valid = igResponse(igMedia('ReelUUU1', 16.5, 'u1'));
+  const script = `function boot() { const cfg = [ { state: ${valid} `;
+  const lists = plain(listsFromText(script));
+  assert.equal(lists.length, 1);
+  assert.ok(lists[0].ids.includes('ReelUUU1'));
+  assert.ok(lists[0].durations.some((d) => Math.abs(d - 16.5) < 1e-9));
+});
+
 test('video data: a thumbnail track in the manifest is not a video', () => {
   const manifest = '<MPD mediaPresentationDuration="PT9S"><Period>'
     + '<AdaptationSet contentType="image" mimeType="image/jpeg"><Representation width="3840" height="2160"><BaseURL>https://cdn.test/v/tiles.jpg</BaseURL></Representation></AdaptationSet>'
@@ -840,14 +921,26 @@ test('writeFile: a Response is streamed in chunks, with progress against Content
 test('writeFile: total is unknown (0) for compressed or unsized bodies; a ReadableStream takes an explicit total', async () => {
   const dir = fakeDir();
   let last;
-  await writeFile(dir, 'a.bin', new Response(chunked(bytesOf(50), 20), { headers: { 'content-length': '30', 'content-encoding': 'gzip' } }),
+  await writeFile(dir, 'a.mp4', new Response(chunked(bytesOf(50), 20), { headers: { 'content-length': '30', 'content-encoding': 'gzip' } }),
     { onProgress: (...a) => { last = a; } });
   assert.deepEqual(last, [50, 0]);
-  await writeFile(dir, 'b.bin', new Response(chunked(bytesOf(50), 20)), { onProgress: (...a) => { last = a; } });
+  await writeFile(dir, 'b.mp4', new Response(chunked(bytesOf(50), 20)), { onProgress: (...a) => { last = a; } });
   assert.deepEqual(last, [50, 0]);
-  await writeFile(dir, 'c.bin', chunked(bytesOf(50), 20), { total: 50, onProgress: (...a) => { last = a; } });
+  await writeFile(dir, 'c.mp4', chunked(bytesOf(50), 20), { total: 50, onProgress: (...a) => { last = a; } });
   assert.deepEqual(last, [50, 50]);
-  assert.deepEqual(dir.files.get('c.bin'), bytesOf(50));
+  assert.deepEqual(dir.files.get('c.mp4'), bytesOf(50));
+});
+
+test('writeFile: refuses file names outside the allowlisted media extensions', async () => {
+  const dir = fakeDir();
+  for (const bad of ['House_01.html', 'House_01.HTML', 'House_01.exe', 'House_01.bin', 'House_01', 'House_01.jpg.html']) {
+    await assert.rejects(writeFile(dir, bad, new Blob([bytesOf(10)])), /unsupported file type/i);
+    assert.equal(dir.files.has(bad), false);
+  }
+  const src = chunked(bytesOf(100), 20);
+  await assert.rejects(writeFile(dir, 'evil.html', src), /unsupported file type/i);
+  assert.equal(src.state.cancelled, true);
+  assert.equal(dir.files.size, 0);
 });
 
 test('writeFile: a download that breaks off leaves no new file and keeps an old one', async () => {
@@ -958,7 +1051,7 @@ test('sizeProgress: MB with one decimal, "of" only when the total is known', asy
 
 // ------------------------------------------------------------ videos in tabs
 import { sniffVideoType } from '../extension/lib/imagetype.js';
-import { loadTabImage } from '../extension/lib/loader.js';
+import { loadTabImage, loadImageUrl } from '../extension/lib/loader.js';
 import { formatDuration, formatSize, itemNoun } from '../extension/lib/naming.js';
 import http from 'node:http';
 
@@ -971,12 +1064,21 @@ test('video containers are recognised from their first bytes', () => {
   assert.equal(sniffVideoType(box(0x18, 'ftypmp42', [0, 0, 0, 0], 'mp42isom')), 'video/mp4');
   assert.equal(sniffVideoType(box(0x18, 'ftypdash', [0, 0, 0, 0], 'iso6mp41')), 'video/mp4');
   assert.equal(sniffVideoType(box(0x14, 'ftypqt  ', [0, 0, 2, 0], 'qt  ')), 'video/quicktime');
+  assert.equal(sniffVideoType(box(0x14, 'ftypM4V ', [0, 0, 0, 0], 'M4V ')), 'video/x-m4v');
   assert.equal(sniffVideoType(box(0x14, 'ftyp3gp4', [0, 0, 0, 0], '3gp4')), 'video/3gpp');
   assert.equal(sniffVideoType(ebml('webm')), 'video/webm');
   assert.equal(sniffVideoType(ebml('matroska')), 'video/x-matroska');
   assert.equal(sniffVideoType(enc('RIFF\0\0\0\0AVI LIST')), 'video/x-msvideo');
-  // Not videos: audio-only MP4, HEIC/AVIF images, a web page.
+  assert.equal(sniffVideoType(new Uint8Array([0x4f, 0x67, 0x67, 0x53, 0x00, 0x02, ...new Uint8Array(22), 0x80, ...enc('theora')])), 'video/ogg');
+  assert.equal(sniffVideoType(new Uint8Array([0x00, 0x00, 0x01, 0xba, 0x44, 0x00, 0x04, 0x00, 0x04, 0x01, 0x01, 0x89])), 'video/mpeg');
+  const mpegTs = new Uint8Array(188 * 2 + 1);
+  mpegTs[0] = 0x47;
+  mpegTs[188] = 0x47;
+  mpegTs[376] = 0x47;
+  assert.equal(sniffVideoType(mpegTs), 'video/mp2t');
+  // Not videos: audio-only MP4/Ogg, HEIC/AVIF images, a web page.
   assert.equal(sniffVideoType(box(0x14, 'ftypM4A ', [0, 0, 0, 0], 'M4A ')), null);
+  assert.equal(sniffVideoType(new Uint8Array([0x4f, 0x67, 0x67, 0x53, 0x00, 0x02, ...new Uint8Array(22), ...enc('OpusHead')])), null);
   assert.equal(sniffVideoType(box(0x18, 'ftypheic', [0, 0, 0, 0], 'mif1heic')), null);
   assert.equal(sniffVideoType(box(0x1c, 'ftypavif', [0, 0, 0, 0], 'avifmif1miaf')), null);
   assert.equal(sniffVideoType(enc('<!doctype html>')), null);
@@ -985,7 +1087,9 @@ test('video containers are recognised from their first bytes', () => {
 test('resolveType tells images and videos apart; the bytes win over the header', () => {
   const mp4 = box(0x18, 'ftypisom', [0, 0, 2, 0], 'isommp41');
   assert.deepEqual(resolveType(mp4, 'image/jpeg'), { mime: 'video/mp4', kind: 'video', isImage: false, sniffed: true });
-  assert.deepEqual(resolveType(enc('????'), 'video/webm'), { mime: 'video/webm', kind: 'video', isImage: false, sniffed: false });
+  assert.deepEqual(resolveType(enc('????'), 'video/webm'), { mime: 'video/webm', kind: null, isImage: false, sniffed: false });
+  assert.deepEqual(resolveType(enc('<!doctype html><p>INERT_CANARY</p>'), 'video/html'), { mime: 'video/html', kind: null, isImage: false, sniffed: false });
+  assert.deepEqual(resolveType(enc('<!doctype html><p>INERT_CANARY</p>'), 'image/png'), { mime: 'image/png', kind: null, isImage: false, sniffed: false });
   assert.equal(resolveType(new Uint8Array([0xff, 0xd8, 0xff, 0xe0]), 'video/mp4').kind, 'image');
   assert.equal(resolveType(enc('<html>'), 'text/html').kind, null);
   assert.equal(resolveType(box(0x14, 'ftypM4A ', [0, 0, 0, 0], 'M4A '), 'audio/mp4').kind, null);
@@ -993,12 +1097,16 @@ test('resolveType tells images and videos apart; the bytes win over the header',
 
 test('video extensions come from the container', () => {
   assert.equal(extensionFor('video/mp4'), 'mp4');
+  assert.equal(extensionFor('video/x-m4v'), 'm4v');
   assert.equal(extensionFor('video/quicktime'), 'mov');
   assert.equal(extensionFor('video/webm'), 'webm');
   assert.equal(extensionFor('video/x-matroska'), 'mkv');
   assert.equal(extensionFor('video/3gpp'), '3gp');
   assert.equal(extensionFor('video/x-msvideo'), 'avi');
-  assert.equal(extensionFor('video/x-flv'), 'flv');
+  assert.equal(extensionFor('video/mpeg'), 'mpg');
+  assert.equal(extensionFor('video/mp2t'), 'ts');
+  assert.equal(extensionFor('video/ogg'), 'ogv');
+  assert.equal(extensionFor('video/x-flv'), null);
 });
 
 test('formatSize: KB below 1 MB, then MB and GB', () => {
@@ -1057,6 +1165,1087 @@ test('a tab showing a video becomes a video item without downloading the whole f
   } finally {
     server.closeAllConnections();
     server.close();
+  }
+});
+
+// ------------------------------------------------------------ sidepanel incremental DOM updates
+test('sidepanel: incremental appends skip unchanged tiles, coalesce derived state, debounce prefix storage, and keep collect labels accurate', async () => {
+  const savedGlobals = new Map();
+  const setGlobal = (key, value) => {
+    if (!savedGlobals.has(key)) savedGlobals.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
+    Object.defineProperty(globalThis, key, { value, configurable: true, writable: true });
+  };
+
+  class MockClassList {
+    constructor(el) { this.el = el; this.set = new Set(); }
+    add(...cls) { for (const c of cls) { this.set.add(c); this.el._tileUpdates++; } }
+    remove(...cls) { for (const c of cls) { this.set.delete(c); this.el._tileUpdates++; } }
+    toggle(c, force) {
+      const next = force === undefined ? !this.set.has(c) : !!force;
+      if (next) this.set.add(c); else this.set.delete(c);
+      this.el._tileUpdates++;
+      return next;
+    }
+    contains(c) { return this.set.has(c); }
+  }
+
+  class MockEl {
+    constructor(tag, id = '') {
+      this.tagName = tag.toUpperCase();
+      this.id = id;
+      this.dataset = {};
+      this.style = { setProperty() {} };
+      this.classList = new MockClassList(this);
+      this.attrs = new Map();
+      this.listeners = new Map();
+      this.children = [];
+      this.parentNode = null;
+      this._tileUpdates = 0;
+      this._runtimeQs = 0;
+      this._created = false;
+      this._textContent = '';
+      this._hidden = false;
+      this._disabled = false;
+      this._checked = false;
+      this._draggable = false;
+      this._title = '';
+      this._value = '';
+      this._loading = 'eager';
+      this.offsetHeight = 80;
+    }
+    get textContent() { return this._textContent; }
+    set textContent(v) { this._textContent = String(v ?? ''); if (this._tile && this._isInfo) this._tile._tileUpdates++; }
+    get hidden() { return this._hidden; }
+    set hidden(v) { this._hidden = !!v; }
+    get disabled() { return this._disabled; }
+    set disabled(v) { this._disabled = !!v; }
+    get checked() { return this._checked; }
+    set checked(v) { this._checked = !!v; }
+    get draggable() { return this._draggable; }
+    set draggable(v) { this._draggable = !!v; this._tileUpdates++; }
+    get title() { return this._title; }
+    set title(v) { this._title = String(v ?? ''); this._tileUpdates++; }
+    get value() { return this._value; }
+    set value(v) { this._value = String(v ?? ''); }
+    get loading() { return this._loading; }
+    set loading(v) { this._loading = String(v); }
+    get src() { return this.attrs.get('src') || ''; }
+    set src(v) { this.attrs.set('src', String(v)); if (this._tile) this._tile._tileUpdates++; }
+    get firstElementChild() { return this.children[0] || null; }
+    get nextElementSibling() {
+      if (!this.parentNode) return null;
+      const i = this.parentNode.children.indexOf(this);
+      return i >= 0 ? this.parentNode.children[i + 1] || null : null;
+    }
+    setAttribute(k, v) { this.attrs.set(k, String(v)); this._tileUpdates++; }
+    getAttribute(k) { return this.attrs.has(k) ? this.attrs.get(k) : null; }
+    hasAttribute(k) { return this.attrs.has(k); }
+    removeAttribute(k) { this.attrs.delete(k); this._tileUpdates++; }
+    addEventListener(type, fn) {
+      if (!this.listeners.has(type)) this.listeners.set(type, []);
+      this.listeners.get(type).push(fn);
+    }
+    dispatchEvent(ev) {
+      for (const fn of this.listeners.get(ev.type) || []) fn(ev);
+    }
+    click() { this.dispatchEvent({ type: 'click', target: this, stopPropagation() {}, preventDefault() {} }); }
+    insertBefore(child, ref) {
+      if (child.parentNode) child.remove();
+      child.parentNode = this;
+      if (!ref) this.children.push(child);
+      else {
+        const idx = this.children.indexOf(ref);
+        if (idx >= 0) this.children.splice(idx, 0, child);
+        else this.children.push(child);
+      }
+      return child;
+    }
+    remove() {
+      if (!this.parentNode) return;
+      const i = this.parentNode.children.indexOf(this);
+      if (i >= 0) this.parentNode.children.splice(i, 1);
+      this.parentNode = null;
+    }
+    replaceChildren(...nodes) {
+      for (const c of [...this.children]) c.remove();
+      for (const n of nodes) this.insertBefore(n, null);
+    }
+    matches() { return false; }
+    load() {}
+    querySelector(sel) {
+      if (this._created) this._runtimeQs++;
+      return this._parts?.[sel] || null;
+    }
+    cloneNode() {
+      const li = new MockEl('li');
+      li._draggable = true;
+      const img = new MockEl('img'); img._tile = li;
+      const video = new MockEl('video'); video._tile = li;
+      const checkbox = new MockEl('input'); checkbox._tile = li; checkbox._checked = true;
+      const info = new MockEl('span'); info._tile = li; info._isInfo = true;
+      const retry = new MockEl('button'); retry._tile = li; retry._hidden = true;
+      const fname = new MockEl('span'); fname._tile = li;
+      const num = new MockEl('span'); num._tile = li;
+      li._parts = {
+        img, video, 'input[type=checkbox]': checkbox, '.info': info, '.retry': retry, '.fname': fname, '.num': num,
+      };
+      return li;
+    }
+  }
+
+  const byId = new Map();
+  const makeEl = (tag, id) => { const el = new MockEl(tag, id); byId.set(id, el); return el; };
+  for (const id of [
+    'counts', 'source', 'use-all', 'use-all-label', 'grid-section', 'grid', 'empty',
+    'toggle-all', 'reset-order', 'prefix', 'separator', 'name-preview', 'name-warning',
+    'folder-name', 'folder-hint', 'choose-folder', 'numbering-button', 'numbering',
+    'actions', 'download', 'progress', 'progress-fill', 'progress-text',
+    'conflict-dialog', 'conflict-text', 'conflict-list', 'conflict-continue',
+    'summary-dialog', 'summary-title', 'summary-text', 'summary-list',
+    'vsco', 'vsco-title', 'vsco-hint', 'vsco-collect', 'vsco-cancel', 'vsco-exit',
+    'vsco-status', 'vsco-note', 'picks', 'picks-clear',
+  ]) makeEl('div', id);
+  const tileTemplate = makeEl('template', 'tile-template');
+  tileTemplate.content = { firstElementChild: new MockEl('li') };
+  const startRadios = [0, 1].map((v) => Object.assign(new MockEl('input'), { name: 'start', value: String(v), checked: v === 1 }));
+  const digitRadios = [1, 2, 3].map((v) => Object.assign(new MockEl('input'), { name: 'digits', value: String(v), checked: v === 2 }));
+
+  const rafQueue = new Map();
+  let rafSeq = 1;
+  const flushRaf = () => {
+    let runs = 0;
+    while (rafQueue.size) {
+      const batch = [...rafQueue.entries()];
+      rafQueue.clear();
+      for (const [, cb] of batch) { runs++; cb(performance.now()); }
+    }
+    return runs;
+  };
+
+  const windowListeners = new Map();
+  const storageWrites = [];
+  let currentTabs = [];
+  let onHighlighted = null;
+  let onConnect = null;
+  let scriptingHandler = async () => [{ result: null }];
+  const origSetTimeout = globalThis.setTimeout;
+  const origFetch = globalThis.fetch;
+  const jpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0, 0x10, 0x4a, 0x46, 0x49, 0x46, 0, 1]);
+
+  try {
+    setGlobal('document', {
+      body: new MockEl('body'),
+      documentElement: new MockEl('html'),
+      getElementById: (id) => byId.get(id) || null,
+      querySelector: (sel) => {
+        const m1 = /^input\[name=(start|digits)\]\[value="(\d+)"\]$/.exec(sel);
+        if (m1) return (m1[1] === 'start' ? startRadios : digitRadios).find((r) => r.value === m1[2]) || null;
+        const m2 = /^input\[name=(start|digits)\]:checked$/.exec(sel);
+        if (m2) return (m2[1] === 'start' ? startRadios : digitRadios).find((r) => r.checked) || null;
+        return null;
+      },
+      querySelectorAll: (sel) => (sel.includes('input[name=start]') ? [...startRadios, ...digitRadios] : []),
+      addEventListener: () => {},
+      createElement: (tag) => new MockEl(tag),
+    });
+    setGlobal('Option', class Option extends MockEl {
+      constructor(label, value) { super('option'); this.label = label; this.value = value; }
+    });
+    setGlobal('ResizeObserver', class { observe() {} });
+    setGlobal('location', { search: '?windowId=1' });
+    setGlobal('window', globalThis);
+    setGlobal('addEventListener', (type, fn) => {
+      if (!windowListeners.has(type)) windowListeners.set(type, []);
+      windowListeners.get(type).push(fn);
+    });
+    setGlobal('requestAnimationFrame', (cb) => { const id = rafSeq++; rafQueue.set(id, cb); return id; });
+    setGlobal('cancelAnimationFrame', (id) => { rafQueue.delete(id); });
+    setGlobal('setTimeout', (fn, ms, ...args) => origSetTimeout(fn, ms === 400 ? 0 : ms, ...args));
+    setGlobal('Image', class {
+      constructor() { this.naturalWidth = 800; this.naturalHeight = 600; }
+      async decode() {}
+    });
+    setGlobal('innerHeight', 700);
+    setGlobal('getComputedStyle', () => ({ fontSize: '16px' }));
+    setGlobal('indexedDB', {
+      open: () => {
+        const req = {};
+        queueMicrotask(() => req.onerror?.());
+        return req;
+      },
+    });
+    setGlobal('fetch', async () => new Response(jpeg, { status: 200, headers: { 'content-type': 'image/jpeg' } }));
+    const origCreateObjectURL = URL.createObjectURL;
+    const origRevokeObjectURL = URL.revokeObjectURL;
+    URL.createObjectURL = () => 'blob:mock';
+    URL.revokeObjectURL = () => {};
+
+    setGlobal('chrome', {
+      windows: { getCurrent: async () => ({ id: 1 }) },
+      storage: {
+        local: {
+          get: async () => ({ settings: { prefix: 'House', separator: '_', start: 1, digits: 2 } }),
+          set: async (data) => { storageWrites.push(structuredClone(data)); },
+        },
+      },
+      tabs: {
+        query: async () => currentTabs,
+        get: async (id) => currentTabs.find((t) => t.id === id),
+        onHighlighted: { addListener: (fn) => { onHighlighted = fn; } },
+        onActivated: { addListener: () => {} },
+        onCreated: { addListener: () => {} },
+        onMoved: { addListener: () => {} },
+        onAttached: { addListener: () => {} },
+        onDetached: { addListener: () => {} },
+        onRemoved: { addListener: () => {} },
+        onUpdated: { addListener: () => {} },
+      },
+      scripting: {
+        executeScript: (opts) => scriptingHandler(opts),
+        unregisterContentScripts: async () => {},
+        registerContentScripts: async () => {},
+      },
+      runtime: {
+        lastError: null,
+        onConnect: { addListener: (fn) => { onConnect = fn; } },
+      },
+    });
+
+    await import('../extension/sidepanel/sidepanel.js');
+    await sleepMs(30);
+    flushRaf();
+
+    // 1. VSCO incremental appends do not re-update unchanged tiles or call querySelector after creation.
+    currentTabs = [{ id: 1, index: 0, highlighted: true, active: true, url: 'https://vsco.co/testuser/gallery', title: 'VSCO' }];
+    onHighlighted({ windowId: 1 });
+    await sleepMs(150);
+    flushRaf();
+
+    const makeBatch = (start, count) => Array.from({ length: count }, (_, i) => {
+      const n = start + i;
+      const id = `m${String(n).padStart(3, '0')}`;
+      return { id, responsiveUrl: `im.vsco.co/1/2/${id}/vsco_${n}.jpg`, isVideo: false, width: 1080, height: 1350 };
+    });
+    const pages = [makeBatch(0, 14), makeBatch(14, 14), makeBatch(28, 14)];
+    let pageIdx = 0;
+    let firstBatchTiles = [];
+    let firstBatchUpdatesBeforePage2 = [];
+    scriptingHandler = async ({ args }) => {
+      if (args.length === 1) {
+        const first = pages[0];
+        const st = {
+          entities: { images: Object.fromEntries(first.map((x) => [x.id, x])), videos: {} },
+          medias: { byId: {}, bySiteId: { 123: { medias: first.map((x) => ({ type: 'image', image: x.id })), nextCursor: 'c1' } } },
+          sites: { siteByUsername: { testuser: { error: '', site: { id: 123, name: 'testuser' } } } },
+        };
+        pageIdx = 1;
+        return [{ result: { text: `window.__PRELOADED_STATE__ = ${JSON.stringify(st)};`, source: 'fetch', httpStatus: 200 } }];
+      }
+      if (pageIdx === 1) {
+        // Snapshot first-page tiles right before page 2 arrives.
+        firstBatchTiles = [...byId.get('grid').children];
+        for (const t of firstBatchTiles) t._created = true;
+        firstBatchUpdatesBeforePage2 = firstBatchTiles.map((t) => t._tileUpdates);
+      }
+      const batch = pages[pageIdx++] || [];
+      const media = batch.map((x) => ({
+        type: 'image',
+        image: { _id: x.id, responsive_url: x.responsiveUrl, is_video: false, width: x.width, height: x.height },
+      }));
+      return [{ result: { httpStatus: 200, json: { media, next_cursor: pageIdx < pages.length ? `c${pageIdx}` : '' } } }];
+    };
+
+    byId.get('vsco-collect').click();
+    for (let i = 0; i < 60 && byId.get('grid').children.length < 42; i++) {
+      await sleepMs(10);
+      flushRaf();
+    }
+    flushRaf();
+
+    const grid = byId.get('grid');
+    assert.equal(grid.children.length, 42);
+    assert.equal(firstBatchTiles.length, 14);
+    assert.deepEqual(
+      firstBatchTiles.map((t) => t._tileUpdates),
+      firstBatchUpdatesBeforePage2,
+      'appending pages 2 and 3 must not re-update unchanged tiles from page 1',
+    );
+    assert.equal(
+      firstBatchTiles.reduce((sum, t) => sum + t._runtimeQs, 0),
+      0,
+      'updateTile and updateDerived must perform zero querySelector calls after tile creation',
+    );
+    assert.equal(grid.children[0]._parts['.fname'].textContent, 'testuser_01.jpg');
+    assert.equal(grid.children[41]._parts['.fname'].textContent, 'testuser_42.jpg');
+
+    // 2. Typing a 10-character prefix coalesces updateDerived to 1 rAF and debounces storage writes to 1 call.
+    byId.get('vsco-exit').click();
+    await sleepMs(30);
+    flushRaf();
+    storageWrites.length = 0;
+
+    const prefixEl = byId.get('prefix');
+    for (let i = 1; i <= 10; i++) {
+      prefixEl.value = 'MyVacation'.slice(0, i);
+      prefixEl.dispatchEvent({ type: 'input', target: prefixEl });
+    }
+    assert.equal(flushRaf(), 1, '10 rapid prefix keystrokes should coalesce into one rAF updateDerived pass');
+    assert.equal(storageWrites.length, 0, 'storage write should be debounced during rapid typing');
+    await sleepMs(300);
+    assert.equal(storageWrites.length, 1, 'typing 10 characters should trigger one debounced storage write');
+    assert.equal(storageWrites[0].settings.prefix, 'MyVacation');
+
+    // Immediate flush on pagehide when a debounced write is pending.
+    storageWrites.length = 0;
+    prefixEl.value = 'FlushMe';
+    prefixEl.dispatchEvent({ type: 'input', target: prefixEl });
+    assert.equal(storageWrites.length, 0);
+    for (const fn of windowListeners.get('pagehide') || []) fn();
+    assert.equal(storageWrites.length, 1, 'pagehide must flush pending debounced settings write');
+    assert.equal(storageWrites[0].settings.prefix, 'FlushMe');
+
+    // 3. Collect mode sends accurate badge labels via sendLabels after addPick, checkbox toggle, and removePick.
+    const posted = [];
+    let onPortMessage = null;
+    onConnect({
+      name: 'tid-collect',
+      sender: { tab: { id: 1, windowId: 1 } },
+      onDisconnect: { addListener: () => {} },
+      onMessage: { addListener: (fn) => { onPortMessage = fn; } },
+      postMessage: (msg) => posted.push(msg),
+    });
+    const urlA = 'https://img.test/a.jpg';
+    const urlB = 'https://img.test/b.jpg';
+    onPortMessage({ type: 'pick', url: urlA, pageUrl: 'https://site.test/1', pageTitle: 'A' });
+    onPortMessage({ type: 'pick', url: urlB, pageUrl: 'https://site.test/1', pageTitle: 'B' });
+    await sleepMs(40);
+    flushRaf();
+    assert.deepEqual(posted.at(-1), { type: 'labels', labels: { [urlA]: '1', [urlB]: '2' } });
+
+    // Untick first tile -> '–' and second renumbers to '1'.
+    const firstBox = grid.children[0]._parts['input[type=checkbox]'];
+    firstBox.checked = false;
+    firstBox.dispatchEvent({ type: 'change', target: firstBox });
+    assert.deepEqual(posted.at(-1), { type: 'labels', labels: { [urlA]: '–', [urlB]: '1' } });
+
+    // Remove first pick -> only second remains as '1'.
+    onPortMessage({ type: 'unpick', url: urlA });
+    flushRaf();
+    assert.deepEqual(posted.at(-1), { type: 'labels', labels: { [urlB]: '1' } });
+
+    URL.createObjectURL = origCreateObjectURL;
+    URL.revokeObjectURL = origRevokeObjectURL;
+  } finally {
+    globalThis.fetch = origFetch;
+    for (const [key, desc] of savedGlobals) {
+      if (desc) Object.defineProperty(globalThis, key, desc);
+      else delete globalThis[key];
+    }
+  }
+});
+
+test('spoofed video/html and image/png responses with HTML bytes are rejected', async () => {
+  const server = http.createServer((req, res) => {
+    const ct = req.url === '/img' ? 'image/png' : 'video/html';
+    res.writeHead(200, { 'content-type': ct });
+    res.end('<!doctype html><p>INERT_CANARY</p>');
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  try {
+    const tabResult = await loadTabImage({ id: 1, url: `${base}/vid` });
+    assert.notEqual(tabResult.status, 'ready');
+    assert.equal(tabResult.status, 'not-image');
+
+    const collectVideo = await loadImageUrl(`${base}/vid`, { id: 1, url: `${base}/vid` }, 'video');
+    assert.notEqual(collectVideo.status, 'ready');
+
+    const tabImg = await loadTabImage({ id: 1, url: `${base}/img` });
+    assert.notEqual(tabImg.status, 'ready');
+    assert.equal(tabImg.status, 'not-image');
+  } finally {
+    server.closeAllConnections();
+    server.close();
+  }
+});
+
+// ------------------------------------------------------------ collect mode badge batching & gating
+function createCollectHarness() {
+  const stats = {
+    layoutDirty: false,
+    forcedFlushes: 0,
+    rectReads: 0,
+    hitTests: 0,
+    videoQueries: 0,
+    writes: 0,
+    rafScheduled: 0,
+    rafCancelled: 0,
+    ops: [],
+    reset() {
+      this.layoutDirty = false;
+      this.forcedFlushes = 0;
+      this.rectReads = 0;
+      this.hitTests = 0;
+      this.videoQueries = 0;
+      this.writes = 0;
+      this.rafScheduled = 0;
+      this.rafCancelled = 0;
+      this.ops = [];
+    },
+  };
+  const markWrite = (kind) => {
+    stats.writes++;
+    stats.layoutDirty = true;
+    stats.ops.push(`W:${kind}`);
+  };
+  const markRead = (kind) => {
+    if (stats.layoutDirty) {
+      stats.forcedFlushes++;
+      stats.layoutDirty = false;
+    }
+    stats.ops.push(`R:${kind}`);
+  };
+
+  class MockClassList {
+    constructor(initial = []) {
+      this._set = new Set(initial);
+    }
+    contains(c) { return this._set.has(c); }
+    toggle(c, force) {
+      markWrite(`class:${c}`);
+      const want = force === undefined ? !this._set.has(c) : Boolean(force);
+      if (want) this._set.add(c);
+      else this._set.delete(c);
+      return want;
+    }
+  }
+
+  class MockElement {
+    constructor(tag = 'div', { id = '', rect = null, attrs = {} } = {}) {
+      this.tagName = tag.toUpperCase();
+      this.attrs = { ...attrs };
+      if (id) this.attrs.id = id;
+      this.parentElement = null;
+      this.children = [];
+      this.isConnected = true;
+      this._rect = rect || { left: 20, top: 20, width: 200, height: 150, right: 220, bottom: 170 };
+      this._textContent = '';
+      this._hidden = false;
+      this._className = '';
+      this.classList = new MockClassList();
+      this._style = { left: '', top: '', width: '', height: '', opacity: '', cssText: '' };
+      this.style = new Proxy(this._style, {
+        set: (t, k, v) => {
+          markWrite(`style.${String(k)}`);
+          t[k] = String(v);
+          return true;
+        },
+      });
+    }
+    get textContent() { return this._textContent; }
+    set textContent(v) { markWrite('textContent'); this._textContent = String(v); }
+    get hidden() { return this._hidden; }
+    set hidden(v) { markWrite('hidden'); this._hidden = Boolean(v); }
+    get className() { return this._className; }
+    set className(v) {
+      this._className = String(v);
+      this.classList = new MockClassList(this._className.split(/\s+/).filter(Boolean));
+    }
+    getAttribute(name) { return name in this.attrs ? this.attrs[name] : null; }
+    setAttribute(name, val) { this.attrs[name] = String(val); }
+    append(...nodes) {
+      for (const n of nodes) {
+        if (n.parentElement) n.parentElement.children = n.parentElement.children.filter((c) => c !== n);
+        n.parentElement = this;
+        this.children.push(n);
+      }
+      markWrite('append');
+    }
+    remove() {
+      if (this.parentElement) {
+        this.parentElement.children = this.parentElement.children.filter((c) => c !== this);
+        this.parentElement = null;
+      }
+      this.isConnected = false;
+      markWrite('remove');
+    }
+    contains(node) {
+      for (let cur = node; cur; cur = cur.parentElement) if (cur === this) return true;
+      return false;
+    }
+    closest() { return null; }
+    querySelectorAll(sel) {
+      if (sel === 'video') stats.videoQueries++;
+      const out = [];
+      const walk = (n) => {
+        for (const c of n.children) {
+          if (sel === 'video' && c.tagName === 'VIDEO') out.push(c);
+          walk(c);
+        }
+      };
+      walk(this);
+      return out;
+    }
+    getBoundingClientRect() {
+      stats.rectReads++;
+      markRead('rect');
+      const r = this._rect;
+      return { left: r.left, top: r.top, width: r.width, height: r.height, right: r.left + r.width, bottom: r.top + r.height };
+    }
+    attachShadow() {
+      const sr = new MockElement('shadow-root');
+      this._shadow = sr;
+      return sr;
+    }
+  }
+  class MockImageElement extends MockElement {
+    constructor(src, rect) {
+      super('img', { rect, attrs: { src } });
+      this.currentSrc = src;
+    }
+  }
+  class MockVideoElement extends MockElement {
+    constructor(src, rect) {
+      super('video', { rect, attrs: { src } });
+      this.currentSrc = src;
+      this.duration = 10;
+      this.videoWidth = 0;
+      this.videoHeight = 0;
+      this.srcObject = null;
+    }
+  }
+  class MockSVGImageElement extends MockElement {}
+  class MockAnchorElement extends MockElement {}
+
+  const winListeners = new Map();
+  const docListeners = new Map();
+  const addL = (map, type, fn) => {
+    if (!map.has(type)) map.set(type, new Set());
+    map.get(type).add(fn);
+  };
+  const remL = (map, type, fn) => {
+    map.get(type)?.delete(fn);
+  };
+  const emitL = (map, type, evt = {}) => {
+    for (const fn of [...(map.get(type) || [])]) fn(evt);
+  };
+
+  let nextTimerId = 1;
+  const intervals = new Map();
+  const timeouts = new Map();
+  let nextRafId = 1;
+  const rafs = new Map();
+
+  let hitTarget = null;
+  let elementsAtPoint = (x, y) => (hitTarget ? [hitTarget] : []);
+  let hostEl = null;
+
+  const doc = {
+    hidden: false,
+    title: 'Test Page',
+    baseURI: 'https://site.test/',
+    documentElement: new MockElement('html'),
+    createElement(tag) {
+      const el = new MockElement(tag);
+      if (!hostEl && tag === 'div') hostEl = el;
+      return el;
+    },
+    elementsFromPoint(x, y) {
+      stats.hitTests++;
+      markRead('hit');
+      return elementsAtPoint(x, y);
+    },
+    addEventListener(t, fn) { addL(docListeners, t, fn); },
+    removeEventListener(t, fn) { remL(docListeners, t, fn); },
+  };
+
+  const msgListeners = new Set();
+  const discListeners = new Set();
+  const posted = [];
+  const port = {
+    onMessage: { addListener: (fn) => msgListeners.add(fn) },
+    onDisconnect: { addListener: (fn) => discListeners.add(fn) },
+    postMessage: (m) => posted.push(m),
+  };
+
+  class MockImage {
+    set src(u) {
+      this._src = u;
+      this.naturalWidth = 800;
+      this.naturalHeight = 600;
+      queueMicrotask(() => this.onload?.());
+    }
+  }
+
+  const ctx = {
+    URL,
+    CustomEvent: class CustomEvent { constructor(type, init = {}) { this.type = type; this.detail = init.detail; } },
+    HTMLImageElement: MockImageElement,
+    HTMLVideoElement: MockVideoElement,
+    SVGImageElement: MockSVGImageElement,
+    HTMLAnchorElement: MockAnchorElement,
+    Image: MockImage,
+    innerWidth: 1200,
+    innerHeight: 800,
+    location: { href: 'https://site.test/feed' },
+    document: doc,
+    chrome: { runtime: { id: 'test-ext', lastError: null, connect: () => port } },
+    getComputedStyle: () => ({ backgroundImage: 'none' }),
+    addEventListener: (t, fn) => addL(winListeners, t, fn),
+    removeEventListener: (t, fn) => remL(winListeners, t, fn),
+    dispatchEvent: () => {},
+    setInterval: (fn, ms) => {
+      const id = nextTimerId++;
+      intervals.set(id, { fn, ms });
+      return id;
+    },
+    clearInterval: (id) => { intervals.delete(id); },
+    setTimeout: (fn, ms) => {
+      const id = nextTimerId++;
+      timeouts.set(id, { fn, ms });
+      return id;
+    },
+    clearTimeout: (id) => { timeouts.delete(id); },
+    requestAnimationFrame: (fn) => {
+      stats.rafScheduled++;
+      const id = nextRafId++;
+      rafs.set(id, fn);
+      return id;
+    },
+    cancelAnimationFrame: (id) => {
+      if (rafs.delete(id)) stats.rafCancelled++;
+    },
+  };
+  ctx.window = ctx;
+  ctx.globalThis = ctx;
+
+  vm.runInNewContext(readFileSync(new URL('../extension/content/collect.js', import.meta.url), 'utf8'), ctx);
+
+  const flushRafs = () => {
+    const fns = [...rafs.values()];
+    rafs.clear();
+    for (const fn of fns) fn(0);
+  };
+  const pollIntervals = () => [...intervals.values()].filter((t) => t.ms === 500);
+  const badges = () => (hostEl?._shadow?.children || []).filter((c) => c.classList.contains('b'));
+
+  async function pickElement(el) {
+    hitTarget = el;
+    const prev = posted.length;
+    emitL(winListeners, 'click', {
+      altKey: true, button: 0, clientX: 50, clientY: 50,
+      preventDefault() {}, stopImmediatePropagation() {},
+    });
+    for (let i = 0; i < 10 && posted.length === prev; i++) await Promise.resolve();
+    hitTarget = null;
+    return posted.at(-1);
+  }
+
+  return {
+    ctx, doc, stats, winListeners, docListeners, intervals, rafs, posted,
+    MockElement, MockImageElement, MockVideoElement,
+    setElementsAtPoint: (fn) => { elementsAtPoint = fn; },
+    sendLabels: (labels) => { for (const fn of msgListeners) fn({ type: 'labels', labels }); },
+    disconnect: () => { for (const fn of discListeners) fn(); },
+    emitWin: (t, e) => emitL(winListeners, t, e),
+    emitDoc: (t, e) => emitL(docListeners, t, e),
+    flushRafs, pollIntervals, badges, pickElement,
+  };
+}
+
+test('collect badges: 100 visible images batch all reads before writes with <= 1 forced flush and skip unchanged writes', async () => {
+  const h = createCollectHarness();
+  const imgs = [];
+  const labels = {};
+  for (let i = 0; i < 100; i++) {
+    const img = new h.MockImageElement(`https://cdn.test/img_${i}.jpg`, { left: 10 + (i % 5) * 200, top: 10 + Math.floor(i / 5) * 30, width: 180, height: 120 });
+    imgs.push(img);
+    await h.pickElement(img);
+    labels[`https://cdn.test/img_${i}.jpg`] = String(i + 1);
+  }
+  h.setElementsAtPoint((x, y) => imgs);
+  h.sendLabels(labels);
+  h.flushRafs();
+
+  // Simulate a scroll frame where page dirtied layout beforehand and images moved by 12px.
+  for (const img of imgs) img._rect.top += 12;
+  h.stats.reset();
+  h.stats.layoutDirty = true;
+  h.emitWin('scroll');
+  h.flushRafs();
+
+  assert.ok(h.stats.forcedFlushes <= 1, `expected <= 1 forced flush, got ${h.stats.forcedFlushes}`);
+  assert.equal(h.stats.rectReads, 100);
+  assert.equal(h.stats.hitTests, 100);
+  const firstWrite = h.stats.ops.findIndex((o) => o.startsWith('W:'));
+  const lastRead = h.stats.ops.findLastIndex((o) => o.startsWith('R:'));
+  assert.ok(firstWrite === -1 || lastRead < firstWrite, 'all DOM reads must precede all DOM writes');
+  assert.equal(h.badges().length, 100);
+  assert.equal(h.badges()[0].style.left, '18px');
+  assert.equal(h.badges()[0].style.top, '30px');
+
+  // Unchanged scroll frame performs 0 DOM writes.
+  h.stats.reset();
+  h.emitWin('scroll');
+  h.flushRafs();
+  assert.equal(h.stats.forcedFlushes, 0);
+  assert.equal(h.stats.writes, 0);
+});
+
+test('collect badges: 50 off-screen images cull before elementsFromPoint with 0 hit-tests and 0 forced flushes', async () => {
+  const h = createCollectHarness();
+  const imgs = [];
+  const labels = {};
+  for (let i = 0; i < 50; i++) {
+    const img = new h.MockImageElement(`https://cdn.test/off_${i}.jpg`, { left: 20, top: 5100 + i * 200, width: 180, height: 120 });
+    imgs.push(img);
+    await h.pickElement(img);
+    labels[`https://cdn.test/off_${i}.jpg`] = String(i + 1);
+  }
+  h.setElementsAtPoint(() => imgs);
+  h.sendLabels(labels);
+  h.flushRafs();
+
+  h.stats.reset();
+  h.emitWin('scroll');
+  h.flushRafs();
+
+  assert.equal(h.stats.hitTests, 0);
+  assert.equal(h.stats.forcedFlushes, 0);
+  assert.equal(h.badges().length, 50);
+  assert.ok(h.badges().every((b) => b.hidden === true));
+
+  // Edge viewport bounds: zero-size, left-of-viewport, right-of-viewport, above-viewport.
+  imgs[0]._rect = { left: 10, top: 10, width: 0, height: 100 };
+  imgs[1]._rect = { left: 10, top: 10, width: 100, height: 0 };
+  imgs[2]._rect = { left: -200, top: 10, width: 200, height: 100 };
+  imgs[3]._rect = { left: 1200, top: 10, width: 200, height: 100 };
+  imgs[4]._rect = { left: 10, top: -100, width: 200, height: 100 };
+  h.stats.reset();
+  h.emitWin('scroll');
+  h.flushRafs();
+  assert.equal(h.stats.hitTests, 0);
+});
+
+test('collect badges: 50 depth-10 videos cache player containers, detect SPA id swaps, and re-scan on disconnect', async () => {
+  const h = createCollectHarness();
+  const videos = [];
+  const containers = [];
+  const labels = {};
+  for (let i = 0; i < 50; i++) {
+    const postId = `100000${String(i).padStart(2, '0')}`;
+    const container = new h.MockElement('div', { id: `post-${postId}` });
+    let cur = container;
+    for (let d = 0; d < 10; d++) {
+      const child = new h.MockElement('div');
+      cur.append(child);
+      cur = child;
+    }
+    const video = new h.MockVideoElement(`https://cdn.test/v_${i}.mp4`, { left: 20, top: 20 + i * 10, width: 300, height: 200 });
+    cur.append(video);
+    containers.push(container);
+    videos.push(video);
+    await h.pickElement(video);
+    labels[`https://cdn.test/v_${i}.mp4`] = String(i + 1);
+  }
+  h.setElementsAtPoint(() => videos);
+  h.sendLabels(labels);
+  h.flushRafs();
+
+  // Subsequent scroll frame performs 0 querySelectorAll('video') calls.
+  h.stats.reset();
+  h.emitWin('scroll');
+  h.flushRafs();
+  assert.equal(h.stats.videoQueries, 0);
+  assert.ok(h.badges().every((b) => b.hidden === false));
+
+  // SPA swap: container id changes -> badge hides without re-scanning ancestors.
+  containers[0].setAttribute('id', 'post-99999999');
+  h.stats.reset();
+  h.emitWin('scroll');
+  h.flushRafs();
+  assert.equal(h.stats.videoQueries, 0);
+  assert.equal(h.badges()[0].hidden, true);
+
+  // Cache invalidation: cached container disconnects -> re-scans once, then caches again.
+  containers[1].isConnected = false;
+  const newContainer = new h.MockElement('div', { id: 'post-88888888' });
+  newContainer.append(videos[1]);
+  h.stats.reset();
+  h.emitWin('scroll');
+  h.flushRafs();
+  assert.ok(h.stats.videoQueries > 0);
+  assert.equal(h.badges()[1].hidden, true);
+
+  h.stats.reset();
+  h.emitWin('scroll');
+  h.flushRafs();
+  assert.equal(h.stats.videoQueries, 0);
+});
+
+test('collect badges: a player that gets its post id later is seen as the next post', async () => {
+  const h = createCollectHarness();
+  const box = new h.MockElement('div');
+  const video = new h.MockVideoElement('https://cdn.test/v.mp4', { left: 20, top: 20, width: 300, height: 200 });
+  box.append(video);
+  h.setElementsAtPoint(() => [video]);
+  await h.pickElement(video);
+  h.sendLabels({ 'https://cdn.test/v.mp4': '1' });
+  h.flushRafs();
+  assert.equal(h.badges()[0].hidden, false);
+
+  box.setAttribute('id', 'post-7234567890123');
+  h.pollIntervals()[0].fn();
+  h.flushRafs();
+  assert.equal(h.badges()[0].hidden, true);
+});
+
+test('collect badges: the panel\'s labels reach a hidden tab at once', async () => {
+  const h = createCollectHarness();
+  const img = new h.MockImageElement('https://cdn.test/a.jpg', { left: 20, top: 20, width: 200, height: 150 });
+  h.setElementsAtPoint(() => [img]);
+  await h.pickElement(img);
+  h.sendLabels({ 'https://cdn.test/a.jpg': '1' });
+  h.flushRafs();
+  assert.equal(h.badges().length, 1);
+
+  h.doc.hidden = true;
+  h.emitDoc('visibilitychange');
+  h.sendLabels({});
+  assert.equal(h.badges().length, 0);
+});
+
+test('collect badges: timer and listeners are gated by picked.size and document.hidden and cleaned up on disconnect', async () => {
+  const h = createCollectHarness();
+
+  // Idle startup: no 500ms timer, scroll/resize schedule no frames.
+  assert.equal(h.pollIntervals().length, 0);
+  h.stats.reset();
+  h.emitWin('scroll');
+  h.emitWin('resize');
+  assert.equal(h.stats.rafScheduled, 0);
+
+  // Pick one item: 500ms timer starts.
+  const img = new h.MockImageElement('https://cdn.test/a.jpg', { left: 20, top: 20, width: 200, height: 150 });
+  h.setElementsAtPoint(() => [img]);
+  await h.pickElement(img);
+  h.sendLabels({ 'https://cdn.test/a.jpg': '1' });
+  h.flushRafs();
+  assert.equal(h.pollIntervals().length, 1);
+
+  // Hide tab: timer stops, scroll/resize and forced ticks do 0 layout reads and 0 rAFs.
+  const tickFn = h.pollIntervals()[0].fn;
+  h.doc.hidden = true;
+  h.emitDoc('visibilitychange');
+  assert.equal(h.pollIntervals().length, 0);
+  h.stats.reset();
+  tickFn();
+  h.emitWin('scroll');
+  h.emitWin('resize');
+  assert.equal(h.stats.rafScheduled, 0);
+  assert.equal(h.stats.rectReads, 0);
+  assert.equal(h.stats.hitTests, 0);
+
+  // Return to tab: triggers 1 rAF redraw and restarts 500ms timer.
+  h.doc.hidden = false;
+  h.emitDoc('visibilitychange');
+  assert.equal(h.stats.rafScheduled, 1);
+  assert.equal(h.pollIntervals().length, 1);
+  h.flushRafs();
+
+  // Clear picked items: 500ms timer stops.
+  h.sendLabels({});
+  h.flushRafs();
+  assert.equal(h.pollIntervals().length, 0);
+
+  // Disconnect cleans up visibilitychange listener, timer, and pending rAF.
+  await h.pickElement(img);
+  h.sendLabels({ 'https://cdn.test/a.jpg': '1' });
+  assert.equal(h.pollIntervals().length, 1);
+  assert.equal(h.rafs.size, 1);
+  assert.equal(h.docListeners.get('visibilitychange')?.size, 1);
+  h.disconnect();
+  assert.equal(h.pollIntervals().length, 0);
+  assert.equal(h.rafs.size, 0);
+  assert.equal(h.docListeners.get('visibilitychange')?.size, 0);
+  assert.equal(h.winListeners.get('scroll')?.size, 0);
+  assert.equal(h.winListeners.get('resize')?.size, 0);
+});
+
+// ------------------------------------------------------------ collect URL validation
+import { isAllowedCollectUrl } from '../extension/lib/collect-url.js';
+import { loadVideoParts } from '../extension/lib/loader.js';
+
+test('collect URL policy: allows public HTTP(S) and blocks non-HTTP(S) schemes', () => {
+  const pub = 'https://untrusted.example/gallery';
+  const local = 'http://localhost:8080/page';
+  assert.equal(isAllowedCollectUrl('https://cdn.example/img/photo.jpg', pub), true);
+  assert.equal(isAllowedCollectUrl('http://cdn.example/img/photo.jpg', pub), true);
+  for (const bad of [
+    'file:///tmp/canary.png',
+    'file:///etc/passwd',
+    'chrome-extension://abcdefghijklmnop/icon.png',
+    'chrome://settings/',
+    'ftp://files.example/photo.jpg',
+    'javascript:alert(1)',
+    'data:image/png;base64,AAAA',
+    'blob:https://untrusted.example/1234',
+    '',
+    null,
+    'not a url',
+  ]) {
+    assert.equal(isAllowedCollectUrl(bad, pub), false, `expected blocked from public page: ${bad}`);
+    assert.equal(isAllowedCollectUrl(bad, local), false, `expected blocked from local page: ${bad}`);
+    assert.equal(collectCtx.TidCollectTest.isAllowedCollectUrl(bad, pub), false, `collect.js parity: ${bad}`);
+  }
+});
+
+test('collect URL policy: blocks loopback, link-local, and private-network hosts from public pages', () => {
+  const pub = 'https://untrusted.example/gallery';
+  const blocked = [
+    'http://127.0.0.1:8080/canary-internal',
+    'http://127.255.255.254/a.png',
+    'http://127.1/a.png',
+    'http://0x7f000001/a.png',
+    'http://2130706433/a.png',
+    'http://0.0.0.0/a.png',
+    'http://localhost:3000/a.png',
+    'http://localhost./a.png',
+    'http://sub.localhost/a.png',
+    'http://printer.local/a.png',
+    'http://169.254.169.254/latest/meta-data/',
+    'http://10.0.0.1/secret.jpg',
+    'http://172.16.0.1/secret.jpg',
+    'http://172.31.255.254/secret.jpg',
+    'http://192.168.1.1/secret.jpg',
+    'http://[::1]:8080/secret.png',
+    'http://[::]/secret.png',
+    'http://[fe80::1]/secret.png',
+    'http://[fc00::1]/secret.png',
+    'http://[fd12:3456::1]/secret.png',
+    'http://[::ffff:127.0.0.1]/secret.png',
+    'http://[::ffff:169.254.169.254]/secret.png',
+    'http://[::ffff:10.0.0.1]/secret.png',
+    'http://[::ffff:192.168.1.10]/secret.png',
+  ];
+  for (const url of blocked) {
+    assert.equal(isAllowedCollectUrl(url, pub), false, `expected blocked: ${url}`);
+    assert.equal(isAllowedCollectUrl(url, undefined), false, `expected fail-closed without pageUrl: ${url}`);
+    assert.equal(collectCtx.TidCollectTest.isAllowedCollectUrl(url, pub), false, `collect.js parity: ${url}`);
+  }
+
+  // Public IP literals and public domains remain allowed.
+  for (const ok of [
+    'https://scontent.cdninstagram.com/v/photo.jpg',
+    'http://172.32.0.1/photo.jpg',
+    'http://192.169.1.1/photo.jpg',
+    'https://[2606:4700:4700::1111]/photo.jpg',
+    'http://[::ffff:8.8.8.8]/photo.jpg',
+  ]) {
+    assert.equal(isAllowedCollectUrl(ok, pub), true, `expected allowed: ${ok}`);
+    assert.equal(collectCtx.TidCollectTest.isAllowedCollectUrl(ok, pub), true, `collect.js parity: ${ok}`);
+  }
+
+  // Local development / offline test pages may still collect local media.
+  assert.equal(isAllowedCollectUrl('http://127.0.0.1:8080/img/big.jpg', 'http://localhost:8080/page'), true);
+  assert.equal(isAllowedCollectUrl('http://cdn.tt.localhost:8080/v.mp4', 'http://www.tt.localhost:8080/'), true);
+});
+
+test('collect: videoFile and validateVideoParts reject disallowed schemes and private hosts from public pages', () => {
+  const pub = 'https://untrusted.example/gallery';
+  const { validateVideoParts } = collectCtx.TidCollectTest;
+  assert.equal(videoFile({ currentSrc: 'file:///etc/passwd', sources: [] }, pub), null);
+  assert.equal(videoFile({ currentSrc: 'http://127.0.0.1:8080/v.mp4', sources: [] }, pub), null);
+  assert.equal(videoFile({ currentSrc: '', sources: ['http://169.254.169.254/v.mp4'] }, pub), null);
+  // Spoofed <base href="http://127.0.0.1:8080/"> cannot bypass pageUrl check.
+  assert.equal(videoFile({ currentSrc: '/secret.mp4', sources: [] }, 'http://127.0.0.1:8080/', pub), null);
+
+  assert.equal(validateVideoParts({ video: 'http://127.0.0.1:8080/v.mp4', audio: null }, pub), null);
+  assert.equal(validateVideoParts({ video: 'file:///tmp/v.mp4', audio: null }, pub), null);
+  assert.equal(validateVideoParts({ video: 'https://cdn.example/v.mp4', audio: 'http://127.0.0.1:8080/a.mp4' }, pub), null);
+  assert.equal(validateVideoParts({ video: 'https://cdn.example/v.mp4', audio: 'file:///tmp/a.mp4' }, pub), null);
+  assert.deepEqual(
+    plain(validateVideoParts({ video: 'https://cdn.example/v.mp4', audio: 'https://cdn.example/a.mp4' }, pub)),
+    { video: 'https://cdn.example/v.mp4', audio: 'https://cdn.example/a.mp4' },
+  );
+});
+
+test('loader: loadImageUrl and loadVideoParts block loopback, link-local, and file:// without invoking fetch', async () => {
+  const serverHits = [];
+  const server = http.createServer((req, res) => {
+    serverHits.push(req.url);
+    res.writeHead(200, { 'content-type': 'image/png' });
+    res.end(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const { port } = server.address();
+
+  const origFetch = globalThis.fetch;
+  const fetchCalls = [];
+  globalThis.fetch = async (url, init) => {
+    fetchCalls.push({ url: String(url), credentials: init?.credentials });
+    return origFetch(url, init);
+  };
+
+  try {
+    const untrustedPage = { id: 42, url: 'https://untrusted.example/gallery' };
+    const r1 = await loadImageUrl(`http://127.0.0.1:${port}/canary-internal`, untrustedPage, 'image');
+    const r2 = await loadImageUrl('http://169.254.169.254/latest/meta-data/', untrustedPage, 'image');
+    const r3 = await loadVideoParts(`http://127.0.0.1:${port}/canary-video.mp4`, `http://127.0.0.1:${port}/canary-audio`, untrustedPage);
+    const r4 = await loadVideoParts('https://cdn.example/ok.mp4', `http://127.0.0.1:${port}/canary-audio`, untrustedPage);
+    const r5 = await loadImageUrl('file:///tmp/canary.png', untrustedPage, 'image');
+    for (const r of [r1, r2, r3, r4, r5]) assert.equal(r.status, 'error');
+    assert.equal(serverHits.length, 0);
+    assert.equal(fetchCalls.length, 0);
+  } finally {
+    globalThis.fetch = origFetch;
+    server.closeAllConnections();
+    server.close();
+  }
+});
+
+test('loader: a file on another host that needs cookies is fetched with them', async () => {
+  const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]);
+  const origFetch = globalThis.fetch;
+  const calls = [];
+  globalThis.fetch = async (url, init) => {
+    calls.push(init?.credentials);
+    return init?.credentials === 'include'
+      ? new Response(png, { headers: { 'content-type': 'image/png' } })
+      : new Response('no', { status: 403 });
+  };
+  try {
+    const r = await loadImageUrl('https://cdn.example/photo.png', { id: 42, url: 'https://site.example/post' }, 'image');
+    assert.equal(r.status, 'ready');
+    assert.deepEqual(calls, ['omit', 'include']);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('loader: a redirect from a public page to a private address is blocked, when loading and when saving', async () => {
+  const mp4 = Buffer.from('00000018667479706d703432000000006d70343269736f6d', 'hex');
+  const origFetch = globalThis.fetch;
+  const calls = [];
+  let landsOn = 'http://192.168.1.1/router.mp4';
+  globalThis.fetch = async (url, init) => {
+    calls.push(init?.credentials);
+    return Object.defineProperty(new Response(mp4, { headers: { 'content-type': 'video/mp4' } }), 'url', { value: landsOn });
+  };
+  const page = { id: 42, url: 'https://site.example/post' };
+  try {
+    const blocked = await loadImageUrl('https://cdn.example/v.mp4', page, 'video');
+    assert.equal(blocked.status, 'error');
+    assert.match(blocked.reason, /private network/);
+    assert.deepEqual(calls, ['omit']); // not tried again with cookies
+
+    landsOn = 'https://cdn2.example/v.mp4';
+    const ok = await loadImageUrl('https://cdn.example/v.mp4', page, 'video');
+    assert.equal(ok.status, 'ready');
+    landsOn = 'http://127.0.0.1/v.mp4';
+    await assert.rejects(ok.fetchFile('https://cdn.example/v.mp4', {}), /private network/);
+  } finally {
+    globalThis.fetch = origFetch;
   }
 });
 
@@ -1461,4 +2650,3 @@ test('tabFetch: tab disconnect rejects in-flight requests, evicts bridge, and re
     globalThis.chrome = prevChrome;
   }
 });
-

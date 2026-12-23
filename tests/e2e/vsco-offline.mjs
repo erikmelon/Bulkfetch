@@ -53,8 +53,14 @@ const P3 = [img(9), img(4, 'p4.jpeg') /* repeat */, img(10)];
 const BIG_SIZE = 40 * 1024 * 1024;
 const bigOriginal = Buffer.concat([house[2], crypto.randomBytes(BIG_SIZE - house[2].length)]);
 const special = (id) => ({ id, responsiveUrl: `im.vsco.co/aws-us-west-2/1/555/${id}/clip.jpg`, isVideo: false, width: 1080, height: 1080 });
+// Its link says .jpg, its bytes are WebP.
+const WEBP_GALLERY = [special('b04')];
 const BIG_GALLERY = [img(1), special('b01'), special('b02'), special('b03')];
 function serveSpecial(id, res) {
+  if (id === 'b04') {
+    res.writeHead(200, { 'content-type': 'image/jpeg' });
+    return res.end(thumb);
+  }
   if (id === 'b01') {
     res.writeHead(200, { 'content-type': 'image/jpeg', 'content-length': BIG_SIZE });
     let at = 0;
@@ -165,6 +171,9 @@ function handle(req, res) {
     }
     if (user === 'bigone') {
       return send(200, 'text/html', galleryHtml({ username: user, script: stateScript(user, '555', BIG_GALLERY, ''), batches: [BIG_GALLERY] }), { 'set-cookie': cookie });
+    }
+    if (user === 'webpone') {
+      return send(200, 'text/html', galleryHtml({ username: user, script: stateScript(user, '554', WEBP_GALLERY, ''), batches: [WEBP_GALLERY] }), { 'set-cookie': cookie });
     }
     if (user === 'emptyone') {
       return send(200, 'text/html', galleryHtml({ username: user, script: stateScript(user, '999', [], ''), batches: [] }), { 'set-cookie': cookie });
@@ -305,6 +314,8 @@ try {
   // Prefix typed in VSCO mode is used, but not saved as the user's prefix.
   await panel.click('#prefix', { count: 3 });
   await panel.type('#prefix', 'Trip');
+  // The panel updates names once per frame.
+  await panel.evaluate(() => new Promise((r) => requestAnimationFrame(() => setTimeout(r))));
   check('prefix can be changed the normal way', (await tiles())[1].fname === 'Trip_01.jpg');
   await sleep(200);
   check('VSCO prefix not stored as the saved prefix', (await panel.evaluate(async () => (await chrome.storage.local.get('settings')).settings.prefix)) === 'House');
@@ -369,6 +380,20 @@ try {
   check('a save with failures gets no success mark', await panel.$eval('#summary-title', (e) => getComputedStyle(e, '::before').content === 'none'));
   check('a download cut off mid-way fails and leaves no file', !('bigone_03.jpg' in files) && /bigone_03\.jpg/.test(summary));
   check('a non-image original fails before a file is made', !('bigone_04.jpg' in files) && /not an image/.test(summary));
+
+  // ---------------------------------------------------------------- a link that names the wrong type
+  await vscoPage.goto('https://vsco.co/webpone/gallery');
+  await vscoPage.waitForSelector('#g a');
+  await sleep(600);
+  await collect();
+  await download();
+  files = await readFolder();
+  check('a WebP behind a .jpg link is saved as .webp', files['webpone_01.webp'] === sha(thumb) && !('webpone_01.jpg' in files),
+    Object.keys(files).filter((n) => n.startsWith('webpone')).join(','));
+  await panel.click('#download');
+  const asked = await panel.waitForSelector('#conflict-dialog[open]', { timeout: 5000 }).then(() => true, () => false);
+  check('saving it again asks before replacing the .webp', asked && (await text('#conflict-list')).includes('webpone_01.webp'));
+  await panel.click(asked ? '#conflict-dialog button[value=cancel]' : '#summary-dialog button[value=close]');
 
   // ---------------------------------------------------------------- unknown and empty accounts
   await vscoPage.goto('https://vsco.co/nobody123/gallery');

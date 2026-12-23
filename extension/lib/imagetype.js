@@ -33,6 +33,19 @@ const EXTENSIONS = {
   'video/ogg': 'ogv',
 };
 
+export const ALLOWED_EXTENSIONS = Object.freeze(new Set(Object.values(EXTENSIONS)));
+
+const IMAGE_EXTENSIONS = new Set(Object.entries(EXTENSIONS).filter(([mime]) => mime.startsWith('image/')).map(([, ext]) => ext));
+
+/** Whether an image can be saved with this extension. */
+export function isImageExtension(ext) {
+  return IMAGE_EXTENSIONS.has(ext.toLowerCase());
+}
+
+export function isAllowedExtension(ext) {
+  return typeof ext === 'string' && ALLOWED_EXTENSIONS.has(ext.toLowerCase());
+}
+
 /** "image/JPEG; charset=binary" -> "image/jpeg". Returns '' for empty input. */
 export function normalizeMime(header) {
   return String(header || '').split(';')[0].trim().toLowerCase();
@@ -46,14 +59,10 @@ export function isVideoMime(mime) {
   return normalizeMime(mime).startsWith('video/');
 }
 
-/** File extension (without dot) for an image or video MIME type. */
+/** File extension (without dot) for an allowlisted image or video MIME type, or null. */
 export function extensionFor(mime) {
   const m = normalizeMime(mime);
-  if (EXTENSIONS[m]) return EXTENSIONS[m];
-  // Unknown image/* or video/* subtype: use a filesystem-safe version of the subtype.
-  const sub = /^(image|video)\//.test(m) ? m.slice(6).replace(/^x-/, '').replace(/\+.*$/, '') : '';
-  const safe = sub.replace(/[^a-z0-9]/g, '').slice(0, 5);
-  return safe || 'img';
+  return Object.hasOwn(EXTENSIONS, m) ? EXTENSIONS[m] : null;
 }
 
 function ascii(bytes, start, length) {
@@ -119,9 +128,10 @@ export function sniffVideoType(bytes) {
     const major = ascii(bytes, 8, 4);
     if (NOT_VIDEO_BRANDS.has(major)) return null;
     if (major === 'qt  ') return 'video/quicktime';
+    if (major === 'M4V ') return 'video/x-m4v';
     if (major.startsWith('3g2')) return 'video/3gpp2';
     if (major.startsWith('3gp')) return 'video/3gpp';
-    return 'video/mp4'; // isom, iso2…, mp41, mp42, avc1, dash, M4V …
+    return 'video/mp4'; // isom, iso2…, mp41, mp42, avc1, dash…
   }
   // Older QuickTime files start with a movie box instead of ftyp.
   if (box === 'moov' || box === 'wide') return 'video/quicktime';
@@ -132,12 +142,27 @@ export function sniffVideoType(bytes) {
     return null;
   }
   if (ascii(bytes, 0, 4) === 'RIFF' && ascii(bytes, 8, 4) === 'AVI ') return 'video/x-msvideo';
+  if (startsWith(bytes, [0x4f, 0x67, 0x67, 0x53, 0x00])) {
+    const header = ascii(bytes, 0, Math.min(bytes.length, 1024));
+    const audioOnly = (header.includes('\x01vorbis') || header.includes('OpusHead') || header.includes('\x7fFLAC')) &&
+      !header.includes('\x80theora') && !header.includes('OVP80') && !header.includes('fishead');
+    if (!audioOnly) return 'video/ogg';
+    return null;
+  }
+  if (startsWith(bytes, [0x00, 0x00, 0x01, 0xba]) || startsWith(bytes, [0x00, 0x00, 0x01, 0xb3])) return 'video/mpeg';
+  if (bytes.length >= 189 && bytes[0] === 0x47) {
+    let sync = true;
+    for (let off = 188; off < bytes.length; off += 188) {
+      if (bytes[off] !== 0x47) { sync = false; break; }
+    }
+    if (sync) return 'video/mp2t';
+  }
   return null;
 }
 
 /**
- * Decides the real type of downloaded bytes. The bytes win over the header;
- * the header is used only when the bytes are not recognised.
+ * Decides the real type of downloaded bytes from their magic numbers.
+ * Never trusts an un-sniffed Content-Type header to classify bytes as media.
  * @returns {{ mime: string, kind: 'image'|'video'|null, isImage: boolean, sniffed: boolean }}
  */
 export function resolveType(headBytes, headerMime) {
@@ -146,6 +171,5 @@ export function resolveType(headBytes, headerMime) {
   const video = sniffVideoType(headBytes);
   if (video) return { mime: video, kind: 'video', isImage: false, sniffed: true };
   const header = normalizeMime(headerMime);
-  const kind = isImageMime(header) ? 'image' : isVideoMime(header) ? 'video' : null;
-  return { mime: header || 'application/octet-stream', kind, isImage: kind === 'image', sniffed: false };
+  return { mime: header || 'application/octet-stream', kind: null, isImage: false, sniffed: false };
 }

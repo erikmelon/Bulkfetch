@@ -2,6 +2,7 @@
 // between sessions by storing the directory handle in IndexedDB.
 
 import { bodySize } from './stream.js';
+import { isAllowedExtension } from './imagetype.js';
 
 const DB_NAME = 'tab-image-downloader';
 const STORE = 'handles';
@@ -94,6 +95,14 @@ export async function listFileNames(handle) {
   return names;
 }
 
+function assertAllowedFileName(name) {
+  const s = String(name || '');
+  const m = /\.([A-Za-z0-9]+)$/.exec(s);
+  if (!m || !isAllowedExtension(m[1])) {
+    throw new Error(`Refused to write unsupported file type: ${s}`);
+  }
+}
+
 /**
  * Writes `data` to `name` in the folder, replacing any existing file.
  *
@@ -112,6 +121,13 @@ export async function listFileNames(handle) {
  *   onProgress is called after each streamed chunk; total is 0 when unknown.
  */
 export async function writeFile(dirHandle, name, data, { onProgress, total } = {}) {
+  try {
+    assertAllowedFileName(name);
+  } catch (err) {
+    if (data instanceof ReadableStream) data.cancel().catch(() => {});
+    else if (data instanceof Response) data.body?.cancel().catch(() => {});
+    throw err;
+  }
   let existed = true;
   try {
     await dirHandle.getFileHandle(name);

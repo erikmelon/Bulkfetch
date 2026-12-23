@@ -188,10 +188,12 @@ try {
     }
     await p.keyboard.up('Alt');
   }
+  /** The panel updates names and counts once per frame, so wait for one before reading them. */
+  const nextFrame = () => panel.evaluate(() => new Promise((r) => requestAnimationFrame(() => setTimeout(r))));
   const waitTiles = (n, ready = true) => panel.waitForFunction((n, ready) => {
     const t = document.querySelectorAll('#grid .tile');
     return t.length === n && (!ready || [...t].every((e) => e.classList.contains('ready')));
-  }, { timeout: 20000, polling: 100 }, n, ready).catch(() => {});
+  }, { timeout: 20000, polling: 100 }, n, ready).catch(() => {}).then(nextFrame);
   // Badge and note texts in the closed shadow root, read through the DevTools protocol.
   async function overlay() {
     const cdp = await site.createCDPSession();
@@ -283,6 +285,9 @@ try {
   await site.mouse.click((await centre('#layer')).x, (await centre('#layer')).y);
   check('normal clicks still work on the page', (await pageCounts()) === 'clicks 1 · likes 0', await pageCounts());
 
+  // While its tab is shown: a hidden tab that draws nothing gives no screenshot.
+  await site.screenshot({ path: path.join(SHOTS, 'collect-page.png') });
+
   // Changing the tab selection does not throw the collection away.
   await sw.evaluate((w) => chrome.tabs.highlight({ windowId: w, tabs: [1] }), windowId);
   await sleep(1200);
@@ -293,7 +298,6 @@ try {
   check('the collector follows to the newly active tab', await collectorOn(site2));
 
   await panel.screenshot({ path: path.join(SHOTS, 'collect-1.png'), fullPage: true });
-  await site.screenshot({ path: path.join(SHOTS, 'collect-page.png') });
 
   // ---------------------------------------------------------------- saving
   log.images.length = 0;

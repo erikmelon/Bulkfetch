@@ -2,7 +2,17 @@
 
 ## Unreleased
 
+- **Better text scaling and narrow/short panel reflow:** the panel's typography and controls now scale with the browser's text size up to 200%, toolbars wrap cleanly instead of clipping, and short viewports unpin the top and bottom bars so the grid stays usable with vertical scrolling alone.
 - **Higher-contrast controls and focus indicators.** Input fields, secondary buttons, dropdowns, segmented options, the download progress track, placeholder text, and checked focus rings now meet WCAG 2.2 AA contrast in both light and dark themes. In collect mode, the selection flash adds a dark outer ring so it stays visible on light pages as well as dark ones.
+- **Reduced motion.** When the system asks for less motion, the panel and the flash on a collected image no longer animate. A loading tile shows a still, dashed ring.
+- **Screen readers** can jump to the panel's main area, and the switch between one tab and all tabs has a section name.
+- **Faster:** large collections and typing a prefix in the panel, badges on pages with many images, finding videos in a page's data, planning names in a folder with many files, and downloads that go through an open tab.
+- **Safer collecting.** A public page can no longer make the extension fetch addresses on your own computer or private network, and only web addresses (http and https) are collected.
+- **Only real images and videos are saved.** A file whose first bytes aren't a known image or video type is refused, whatever the server calls it.
+- **VSCO:** a photo is saved with the extension of its real type, also when its link names another one. If the folder already has an image of that name with any extension, the panel asks first. Leaving VSCO in the tab ends VSCO mode at once.
+- **Fixed:** videos in a page's data are now also found when code before them on the same line has a quote in a regular expression.
+- No new permissions.
+- **Tests:** `panel-offline.mjs` now has 45 checks and `vsco-offline.mjs` 45, and there are 101 unit tests.
 
 ## 1.7.1 — 2026-12-22
 

@@ -3,8 +3,9 @@ import {
   planNames, findConflicts, resolvePlan, highestNumber, fileNameFor, formatDuration, formatSize, itemNoun,
 } from '../lib/naming.js';
 import { loadTabImage, loadImageUrl, loadVideoParts } from '../lib/loader.js';
+import { isAllowedCollectUrl } from '../lib/collect-url.js';
 import { joinTracks } from '../lib/mux.js';
-import { resolveType } from '../lib/imagetype.js';
+import { extensionFor, resolveType } from '../lib/imagetype.js';
 import * as folder from '../lib/folder.js';
 import * as vsco from '../lib/vsco.js';
 import * as vscoTab from '../lib/vsco-tab.js';
@@ -105,6 +106,13 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
  * @property {Promise<void>} [loading]
  * @property {symbol} [loadToken]
  * @property {HTMLLIElement} el
+ * @property {HTMLImageElement} img
+ * @property {HTMLVideoElement} video
+ * @property {HTMLInputElement} checkbox
+ * @property {HTMLElement} info
+ * @property {HTMLButtonElement} retry
+ * @property {HTMLElement} fname
+ * @property {HTMLElement} num
  */
 
 const state = {
@@ -193,7 +201,7 @@ function startLoad(entry, load) {
     await applyResult(entry, result);
     if (entry.loadToken === token) {
       updateTile(entry);
-      updateDerived();
+      scheduleDerived();
     }
   })();
 }
@@ -290,10 +298,14 @@ async function refresh() {
       entry = createEntry(key, tab.id);
       state.entries.set(key, entry);
     }
-    entry.title = tab.title || '';
+    const newTitle = tab.title || '';
+    const titleChanged = entry.title !== newTitle;
+    entry.title = newTitle;
     if (entry.url !== url || !entry.loadToken) {
       entry.url = url;
       startLoad(entry, () => loadTabImage(tab));
+    } else if (titleChanged) {
+      updateTile(entry);
     }
   }
 
@@ -339,9 +351,18 @@ const forgetTab = (tabId) => forgetEntry(tabKey(tabId));
 function createEntry(key, tabId) {
   const el = els.tileTemplate.content.firstElementChild.cloneNode(true);
   el.dataset.key = key;
-  /** @type {Entry} */
-  const entry = { key, tabId, url: '', title: '', status: 'loading', included: true, el };
+  const img = el.querySelector('img');
   const video = el.querySelector('video');
+  const checkbox = el.querySelector('input[type=checkbox]');
+  const info = el.querySelector('.info');
+  const retry = el.querySelector('.retry');
+  const fname = el.querySelector('.fname');
+  const num = el.querySelector('.num');
+  /** @type {Entry} */
+  const entry = {
+    key, tabId, url: '', title: '', status: 'loading', included: true,
+    el, img, video, checkbox, info, retry, fname, num,
+  };
   video.addEventListener('loadedmetadata', () => {
     if (entry.kind !== 'video') return;
     Object.assign(entry, { width: video.videoWidth, height: video.videoHeight, duration: video.duration, noPreview: false });
@@ -352,12 +373,12 @@ function createEntry(key, tabId) {
     entry.noPreview = true;
     updateTile(entry);
   });
-  el.querySelector('input[type=checkbox]').addEventListener('change', (e) => {
+  checkbox.addEventListener('change', (e) => {
     entry.included = e.target.checked;
     updateTile(entry);
     updateDerived();
   });
-  el.querySelector('.retry').addEventListener('click', async (e) => {
+  retry.addEventListener('click', async (e) => {
     e.stopPropagation();
     if (entry.load) {
       startLoad(entry, entry.load);
@@ -375,135 +396,225 @@ function createEntry(key, tabId) {
   return entry;
 }
 
-function renderGrid() {
+function renderGrid({ deferDerived = false } = {}) {
   const wanted = state.order.map((id) => state.entries.get(id).el);
   const wantedSet = new Set(wanted);
-  for (const child of [...els.grid.children]) if (!wantedSet.has(child)) child.remove();
-  wanted.forEach((el, i) => {
-    if (els.grid.children[i] !== el) els.grid.insertBefore(el, els.grid.children[i] ?? null);
-  });
-  for (const id of state.order) updateTile(state.entries.get(id));
-  updateDerived();
+  let child = els.grid.firstElementChild;
+  while (child) {
+    const next = child.nextElementSibling;
+    if (!wantedSet.has(child)) child.remove();
+    child = next;
+  }
+  let cursor = els.grid.firstElementChild;
+  for (const el of wanted) {
+    if (cursor === el) cursor = cursor.nextElementSibling;
+    else els.grid.insertBefore(el, cursor);
+  }
+  if (deferDerived) scheduleDerived();
+  else updateDerived();
 }
 
 function updateTile(entry) {
-  const { el } = entry;
-  el.classList.remove('loading', 'ready', 'not-image', 'error');
-  el.classList.add(entry.status);
-  el.classList.toggle('excluded', !entry.included && entry.status === 'ready');
-  el.draggable = !state.busy;
+  const { el, img, video, checkbox, info, retry } = entry;
+  if (!el.classList.contains(entry.status)) {
+    el.classList.remove('loading', 'ready', 'not-image', 'error');
+    el.classList.add(entry.status);
+  }
+  const excluded = !entry.included && entry.status === 'ready';
+  if (el.classList.contains('excluded') !== excluded) el.classList.toggle('excluded', excluded);
+  const draggable = !state.busy;
+  if (el.draggable !== draggable) el.draggable = draggable;
 
-  el.classList.toggle('video', entry.kind === 'video' && entry.status === 'ready');
-  const video = el.querySelector('video');
-  const videoSrc = entry.kind === 'video' && entry.status === 'ready' && !entry.noPreview ? `${entry.remoteUrl}#t=0.1` : '';
+  const isVideo = entry.kind === 'video' && entry.status === 'ready';
+  if (el.classList.contains('video') !== isVideo) el.classList.toggle('video', isVideo);
+  const videoSrc = isVideo && !entry.noPreview ? `${entry.remoteUrl}#t=0.1` : '';
   if (video.getAttribute('src') !== (videoSrc || null)) {
     if (videoSrc) video.src = videoSrc;
     else { video.removeAttribute('src'); video.load(); }
   }
 
-  const img = el.querySelector('img');
-  const src = entry.objectUrl || entry.previewUrl;
+  const src = entry.objectUrl || entry.previewUrl || '';
   if (src) {
-    if (entry.previewUrl && !entry.objectUrl) img.loading = 'lazy';
+    if (entry.previewUrl && !entry.objectUrl && img.loading !== 'lazy') img.loading = 'lazy';
     if (img.getAttribute('src') !== src) img.src = src;
-  } else {
+  } else if (img.hasAttribute('src')) {
     img.removeAttribute('src');
   }
 
-  const checkbox = el.querySelector('input[type=checkbox]');
-  checkbox.checked = entry.included;
-  checkbox.disabled = state.busy;
+  if (checkbox.checked !== entry.included) checkbox.checked = entry.included;
+  if (checkbox.disabled !== state.busy) checkbox.disabled = state.busy;
 
-  const info = el.querySelector('.info');
+  let infoText;
   if (entry.status === 'ready' && entry.kind === 'video') {
     const type = entry.ext.toUpperCase();
     const parts = entry.width ? [`${entry.width} × ${entry.height}`] : [];
-    if (formatDuration(entry.duration)) parts.push(formatDuration(entry.duration));
+    const dur = formatDuration(entry.duration);
+    if (dur) parts.push(dur);
     if (entry.size) parts.push(formatSize(entry.size));
     parts.push(entry.noPreview && !entry.previewUrl ? `${type} video · no preview` : type);
-    info.textContent = parts.join(' · ');
+    infoText = parts.join(' · ');
   } else if (entry.status === 'ready') {
     const type = entry.ext.toUpperCase();
-    info.textContent = entry.width ? `${entry.width} × ${entry.height} · ${type}` : `${type} · no preview`;
+    infoText = entry.width ? `${entry.width} × ${entry.height} · ${type}` : `${type} · no preview`;
   } else if (entry.status === 'loading') {
-    info.textContent = 'Loading…';
+    infoText = 'Loading…';
   } else {
-    info.textContent = entry.reason || '';
+    infoText = entry.reason || '';
   }
-  el.querySelector('.retry').hidden = entry.status !== 'error' || state.busy;
+  if (info.textContent !== infoText) info.textContent = infoText;
+  const retryHidden = entry.status !== 'error' || state.busy;
+  if (retry.hidden !== retryHidden) retry.hidden = retryHidden;
 
   const label = entry.title && entry.title !== entry.url ? `${entry.title}\n${entry.url}` : entry.url;
-  el.title = label;
-  el.setAttribute('aria-label', `${entry.title || entry.url}. ${info.textContent}`);
+  if (el.title !== label) el.title = label;
+  const ariaLabel = `${entry.title || entry.url}. ${infoText}`;
+  if (el.getAttribute('aria-label') !== ariaLabel) el.setAttribute('aria-label', ariaLabel);
 }
 
 /** Items that will be saved, in grid order. */
 function saveItems() {
-  return state.order
-    .map((id) => state.entries.get(id))
-    .filter((e) => e.included && e.status === 'ready');
+  const items = [];
+  for (let i = 0; i < state.order.length; i++) {
+    const entry = state.entries.get(state.order[i]);
+    if (entry.included && entry.status === 'ready') items.push(entry);
+  }
+  return items;
+}
+
+let derivedFrame = 0;
+
+function scheduleDerived() {
+  if (derivedFrame) return;
+  derivedFrame = requestAnimationFrame(() => {
+    derivedFrame = 0;
+    updateDerived();
+  });
+}
+
+function flushDerived() {
+  if (!derivedFrame) return;
+  cancelAnimationFrame(derivedFrame);
+  derivedFrame = 0;
+  updateDerived();
 }
 
 /** Numbers, names, counts, preview and button state: everything derived from order + settings. */
 function updateDerived() {
-  const items = saveItems();
-  const names = planNames(items, state.settings);
-  const nameOf = new Map(items.map((e, i) => [e, { name: names[i], number: state.settings.start + i }]));
+  if (derivedFrame) {
+    cancelAnimationFrame(derivedFrame);
+    derivedFrame = 0;
+  }
 
-  for (const id of state.order) {
-    const entry = state.entries.get(id);
-    const planned = nameOf.get(entry);
-    const fname = entry.el.querySelector('.fname');
-    const num = entry.el.querySelector('.num');
-    num.textContent = planned ? String(planned.number) : '';
-    if (planned) fname.textContent = planned.name;
-    else if (entry.status === 'loading') fname.textContent = entry.included ? 'Waiting…' : 'Skipped';
-    else if (entry.status === 'ready') fname.textContent = 'Skipped';
-    else if (entry.status === 'not-image') fname.textContent = 'Not an image';
-    else fname.textContent = 'Can’t load';
+  const orderLen = state.order.length;
+  const entries = new Array(orderLen);
+  const items = [];
+  let readyCount = 0;
+  let videoCount = 0;
+  let loadingCount = 0;
+  let notImageCount = 0;
+  let errorCount = 0;
+  let pendingIncluded = 0;
+  let anyIncluded = false;
+  let anyToggleable = false;
+
+  for (let i = 0; i < orderLen; i++) {
+    const entry = state.entries.get(state.order[i]);
+    entries[i] = entry;
+    const { status, included } = entry;
+    if (status === 'ready') {
+      readyCount++;
+      anyToggleable = true;
+      if (entry.kind === 'video') videoCount++;
+      if (included) {
+        anyIncluded = true;
+        items.push(entry);
+      }
+    } else if (status === 'loading') {
+      loadingCount++;
+      anyToggleable = true;
+      if (included) {
+        anyIncluded = true;
+        pendingIncluded++;
+      }
+    } else if (status === 'not-image') {
+      notImageCount++;
+    } else if (status === 'error') {
+      errorCount++;
+    }
+  }
+
+  const names = planNames(items, state.settings);
+  const needNameMap = state.mode === 'picks' && collectPorts.size > 0;
+  const nameOf = needNameMap ? new Map() : null;
+  let itemIdx = 0;
+
+  for (let i = 0; i < orderLen; i++) {
+    const entry = entries[i];
+    let numText = '';
+    let fnameText;
+    if (entry.status === 'ready' && entry.included) {
+      const number = state.settings.start + itemIdx;
+      const name = names[itemIdx++];
+      numText = String(number);
+      fnameText = name;
+      if (nameOf) nameOf.set(entry, { name, number });
+    } else if (entry.status === 'loading') {
+      fnameText = entry.included ? 'Waiting…' : 'Skipped';
+    } else if (entry.status === 'ready') {
+      fnameText = 'Skipped';
+    } else if (entry.status === 'not-image') {
+      fnameText = 'Not an image';
+    } else {
+      fnameText = 'Can’t load';
+    }
+    if (entry.num.textContent !== numText) entry.num.textContent = numText;
+    if (entry.fname.textContent !== fnameText) entry.fname.textContent = fnameText;
   }
 
   // Top bar: the counts line names the source, the icon follows it
-  document.body.dataset.source = state.mode;
-  const shown = state.order.map((id) => state.entries.get(id));
-  const count = (s) => shown.filter((e) => e.status === s).length;
+  if (document.body.dataset.source !== state.mode) document.body.dataset.source = state.mode;
   const parts = [];
   if (state.mode === 'vsco') {
     parts.push(`VSCO @${state.vsco.username}`);
-    if (shown.length) parts.push(`${shown.length} photo${shown.length === 1 ? '' : 's'}`);
+    if (orderLen) parts.push(`${orderLen} photo${orderLen === 1 ? '' : 's'}`);
     if (state.vsco.videos) parts.push(`${state.vsco.videos} video${state.vsco.videos === 1 ? '' : 's'} skipped`);
   } else if (state.mode === 'picks') {
-    parts.push(`${shown.length} collected`);
-  } else if (shown.length) {
-    parts.push(`${shown.length} tab${shown.length === 1 ? '' : 's'}`);
+    parts.push(`${orderLen} collected`);
+  } else if (orderLen) {
+    parts.push(`${orderLen} tab${orderLen === 1 ? '' : 's'}`);
   }
   if (state.mode === 'tabs') {
-    const videos = shown.filter((e) => e.status === 'ready' && e.kind === 'video').length;
-    const images = count('ready') - videos;
+    const images = readyCount - videoCount;
     if (images) parts.push(`${images} image${images === 1 ? '' : 's'}`);
-    if (videos) parts.push(`${videos} video${videos === 1 ? '' : 's'}`);
+    if (videoCount) parts.push(`${videoCount} video${videoCount === 1 ? '' : 's'}`);
   }
-  if (count('loading')) parts.push(`${count('loading')} loading`);
-  if (count('not-image')) parts.push(`${count('not-image')} not an image`);
-  if (count('error')) parts.push(`${count('error')} can’t load`);
-  els.counts.textContent = parts.join(' · ');
+  if (loadingCount) parts.push(`${loadingCount} loading`);
+  if (notImageCount) parts.push(`${notImageCount} not an image`);
+  if (errorCount) parts.push(`${errorCount} can’t load`);
+  const countsText = parts.join(' · ');
+  if (els.counts.textContent !== countsText) els.counts.textContent = countsText;
 
-  els.empty.hidden = shown.length > 0 || state.mode !== 'tabs';
-  const anyIncluded = shown.some((e) => e.included && e.status !== 'not-image' && e.status !== 'error');
-  els.toggleAll.textContent = anyIncluded ? 'Untick all' : 'Tick all';
-  els.toggleAll.hidden = !shown.some((e) => e.status === 'ready' || e.status === 'loading');
-  els.resetOrder.hidden = !state.customOrder;
+  const emptyHidden = orderLen > 0 || state.mode !== 'tabs';
+  if (els.empty.hidden !== emptyHidden) els.empty.hidden = emptyHidden;
+  const toggleAllText = anyIncluded ? 'Untick all' : 'Tick all';
+  if (els.toggleAll.textContent !== toggleAllText) els.toggleAll.textContent = toggleAllText;
+  const toggleAllHidden = !anyToggleable;
+  if (els.toggleAll.hidden !== toggleAllHidden) els.toggleAll.hidden = toggleAllHidden;
+  const resetOrderHidden = !state.customOrder;
+  if (els.resetOrder.hidden !== resetOrderHidden) els.resetOrder.hidden = resetOrderHidden;
 
   // Name preview
   const s = state.settings;
+  let previewText;
   if (items.length === 0) {
-    els.namePreview.textContent = `e.g. ${fileNameFor(s, s.start, 'jpg')}`;
+    previewText = `e.g. ${fileNameFor(s, s.start, 'jpg')}`;
   } else if (items.length === 1) {
-    els.namePreview.textContent = `${names[0]}  (1 file)`;
+    previewText = `${names[0]}  (1 file)`;
   } else {
-    els.namePreview.textContent = `${names[0]} … ${names[names.length - 1]}  (${items.length} files)`;
+    previewText = `${names[0]} … ${names[names.length - 1]}  (${items.length} files)`;
   }
-  els.namePreview.title = els.namePreview.textContent;
+  if (els.namePreview.textContent !== previewText) els.namePreview.textContent = previewText;
+  if (els.namePreview.title !== previewText) els.namePreview.title = previewText;
   const warnings = [];
   if (els.prefix.value && sanitizePrefix(els.prefix.value) !== els.prefix.value.trim()) {
     warnings.push('Characters that can’t be used in file names (/ : \\ * ? " < > |) are left out.');
@@ -513,15 +624,18 @@ function updateDerived() {
   if (items.length && lastNumber > maxForDigits) {
     warnings.push(`Numbers above ${maxForDigits} use more than ${s.digits} digit${s.digits === 1 ? '' : 's'}, so Finder may sort them out of order.`);
   }
-  els.nameWarning.textContent = warnings.join(' ');
-  els.nameWarning.hidden = warnings.length === 0;
+  const warningText = warnings.join(' ');
+  const warningHidden = warnings.length === 0;
+  if (els.nameWarning.textContent !== warningText) els.nameWarning.textContent = warningText;
+  if (els.nameWarning.hidden !== warningHidden) els.nameWarning.hidden = warningHidden;
 
   // Download button
-  const pendingIncluded = shown.filter((e) => e.included && e.status === 'loading').length;
   const total = items.length + pendingIncluded;
-  els.download.disabled = state.busy || total === 0 || !!state.vsco?.collecting;
+  const downloadDisabled = state.busy || total === 0 || !!state.vsco?.collecting;
+  if (els.download.disabled !== downloadDisabled) els.download.disabled = downloadDisabled;
   const noun = itemNoun(items);
-  els.download.textContent = total ? `Download ${total} ${noun}${total === 1 ? '' : 's'}` : 'Download';
+  const downloadText = total ? `Download ${total} ${noun}${total === 1 ? '' : 's'}` : 'Download';
+  if (els.download.textContent !== downloadText) els.download.textContent = downloadText;
 
   sendLabels(nameOf);
 }
@@ -585,7 +699,7 @@ function setupReordering() {
       tile.focus();
       commitDomOrder();
     } else if (e.key === ' ' || e.key === 'Enter') {
-      const box = tile.querySelector('input[type=checkbox]');
+      const box = state.entries.get(tile.dataset.key)?.checkbox ?? tile.querySelector('input[type=checkbox]');
       if (getComputedStyle(box).display !== 'none' && !box.disabled) {
         e.preventDefault();
         box.click();
@@ -610,8 +724,8 @@ function setupReordering() {
   });
 }
 
-// Only the grid scrolls, and the browser sends the scroll keys there only when
-// the focus is inside it. From anywhere else they are passed on here, except
+// In pinned mode only the grid scrolls; in unpinned mode the document scrolls.
+// Scroll keys from outside the grid are passed on to the active scroller, except
 // keys the focused control uses itself.
 const PAGE_SCROLL = 0.875;
 const LINE_SCROLL_PX = 40;
@@ -621,7 +735,10 @@ function setupScrollKeys() {
     const grid = els.gridSection;
     if (e.altKey || e.ctrlKey || e.metaKey || grid.contains(target)) return;
     if (document.querySelector('dialog[open], :popover-open')) return;
-    const page = grid.clientHeight * PAGE_SCROLL;
+    const scroller = getComputedStyle(grid).overflowY !== 'visible' && grid.scrollHeight > grid.clientHeight
+      ? grid : document.scrollingElement;
+    if (!scroller) return;
+    const page = scroller.clientHeight * PAGE_SCROLL;
     const inText = target === els.prefix;
     let top;
     if (key === 'PageDown') top = page;
@@ -629,11 +746,11 @@ function setupScrollKeys() {
     else if (key === ' ' && target === document.body) top = e.shiftKey ? -page : page;
     else if (key === 'ArrowDown' && !inText) top = LINE_SCROLL_PX;
     else if (key === 'ArrowUp' && !inText) top = -LINE_SCROLL_PX;
-    else if (key === 'Home' && !inText) top = -grid.scrollHeight;
-    else if (key === 'End' && !inText) top = grid.scrollHeight;
+    else if (key === 'Home' && !inText) top = -scroller.scrollHeight;
+    else if (key === 'End' && !inText) top = scroller.scrollHeight;
     else return;
     e.preventDefault();
-    grid.scrollBy({ top });
+    scroller.scrollBy({ top });
   });
 }
 
@@ -648,31 +765,65 @@ function fillNamingForm() {
   document.querySelector(`input[name=digits][value="${s.digits}"]`).checked = true;
 }
 
-async function saveSettings() {
+const SETTINGS_SAVE_DEBOUNCE_MS = 250;
+let settingsSaveTimer = 0;
+let settingsSavePending = false;
+
+function settingsToStore() {
+  // In VSCO mode the prefix is a per-gallery suggestion; the user's own prefix stays saved.
+  return state.mode === 'vsco' && state.savedPrefix !== null
+    ? { ...state.settings, prefix: state.savedPrefix } : state.settings;
+}
+
+async function writeSettingsNow() {
+  clearTimeout(settingsSaveTimer);
+  settingsSaveTimer = 0;
+  settingsSavePending = false;
+  try {
+    await chrome.storage.local.set({ settings: settingsToStore() });
+  } catch (err) {
+    console.warn('Could not save settings', err);
+  }
+}
+
+function scheduleSettingsSave() {
+  settingsSavePending = true;
+  clearTimeout(settingsSaveTimer);
+  settingsSaveTimer = setTimeout(() => {
+    void writeSettingsNow();
+  }, SETTINGS_SAVE_DEBOUNCE_MS);
+}
+
+function flushSettingsSave() {
+  if (!settingsSavePending) return;
+  void writeSettingsNow();
+}
+
+function saveSettings({ defer = false } = {}) {
   state.settings = normalizeSettings({
     prefix: els.prefix.value,
     separator: els.separator.value,
     start: document.querySelector('input[name=start]:checked')?.value,
     digits: document.querySelector('input[name=digits]:checked')?.value,
   });
-  updateDerived();
-  // In VSCO mode the prefix is a per-gallery suggestion; the user's own prefix stays saved.
-  const toStore = state.mode === 'vsco' && state.savedPrefix !== null
-    ? { ...state.settings, prefix: state.savedPrefix } : state.settings;
-  try {
-    await chrome.storage.local.set({ settings: toStore });
-  } catch (err) {
-    console.warn('Could not save settings', err);
+  if (defer) {
+    scheduleDerived();
+    scheduleSettingsSave();
+  } else {
+    updateDerived();
+    void writeSettingsNow();
   }
 }
 
 function setupNaming() {
-  for (const el of [els.prefix, els.separator, ...document.querySelectorAll('input[name=start], input[name=digits]')]) {
-    el.addEventListener('input', saveSettings);
+  els.prefix.addEventListener('input', () => saveSettings({ defer: true }));
+  for (const el of [els.separator, ...document.querySelectorAll('input[name=start], input[name=digits]')]) {
+    el.addEventListener('input', () => saveSettings());
   }
   els.prefix.addEventListener('change', () => {
     els.prefix.value = state.settings.prefix;
     updateDerived();
+    flushSettingsSave();
   });
 }
 
@@ -771,11 +922,13 @@ async function openRemote(url, { kind, fetchFile, signal }) {
   if (!res.ok) throw new Error(`Could not download ${what} (HTTP ${res.status})`);
   if (!res.body) throw new Error(`The file for ${what} is empty`);
   const { head, stream } = await peekBytes(res.body, 1024);
-  if (resolveType(head, res.headers.get('content-type')).kind !== kind) {
+  const recheck = resolveType(head, res.headers.get('content-type'));
+  const ext = recheck.sniffed && recheck.kind === kind ? extensionFor(recheck.mime) : null;
+  if (!ext) {
     stream.cancel().catch(() => {});
     throw new Error(kind === 'video' ? 'The link no longer gives a video' : 'The original file is not an image');
   }
-  return { stream, total: bodySize(res) };
+  return { stream, total: bodySize(res), ext };
 }
 
 function describeWriteError(err) {
@@ -829,6 +982,8 @@ function showSummary({ saved, attempted, failures, skippedExisting, notImages, v
 
 async function onDownload() {
   if (state.busy) return;
+  flushDerived();
+  flushSettingsSave();
 
   // Folder and permission first, while the click still counts as a user gesture.
   let dir = state.folder;
@@ -864,6 +1019,8 @@ async function onDownload() {
         blob: e.blob, remoteUrl: e.remoteUrl, kind: e.kind === 'video' ? 'video' : 'image', fetchFile: e.fetchFile,
         audioUrl: e.audioUrl, fetchAudio: e.fetchAudio, size: e.size,
         ext: e.ext, title: e.title, url: e.url,
+        // Its extension is only a guess from the link until the file is downloaded.
+        extMayChange: !e.blob && e.kind !== 'video',
       }));
     const failures = shown
       .filter((e) => e.included && e.status === 'error')
@@ -888,7 +1045,7 @@ async function onDownload() {
     }
 
     const names = planNames(items, state.settings);
-    const conflicts = findConflicts(names, existing);
+    const conflicts = findConflicts(names, existing, items);
     let choice = 'overwrite';
     let highest;
     if (conflicts.length) {
@@ -910,6 +1067,7 @@ async function onDownload() {
       const label = `Saving ${i + 1} of ${plan.length} — ${name}`;
       showProgress(i, plan.length, label);
       let idle = null;
+      let saveName = name;
       try {
         let data = item.blob;
         let total = 0;
@@ -926,13 +1084,23 @@ async function onDownload() {
             });
             total = item.size || 0;
           } else {
-            ({ stream: data, total } = await openRemote(item.remoteUrl, { kind: item.kind, fetchFile: item.fetchFile, signal: idle.signal }));
+            const remote = await openRemote(item.remoteUrl, { kind: item.kind, fetchFile: item.fetchFile, signal: idle.signal });
+            data = remote.stream;
+            total = remote.total;
+            if (remote.ext !== item.ext) {
+              // Only names that may change were checked against the folder's files under any extension.
+              if (!item.extMayChange) {
+                data.cancel().catch(() => {});
+                throw new Error('The link now gives another type of file');
+              }
+              saveName = name.replace(/\.[^.]+$/, `.${remote.ext}`);
+            }
           }
         }
         let painted = 0;
         // If this panel closes before the file is written, the next one removes the empty file Chrome leaves.
-        await folder.noteUnfinished(dir, name);
-        await folder.writeFile(dir, name, data, {
+        await folder.noteUnfinished(dir, saveName);
+        await folder.writeFile(dir, saveName, data, {
           total,
           onProgress: (written, size) => {
             idle?.touch();
@@ -946,8 +1114,8 @@ async function onDownload() {
         });
         saved++;
       } catch (err) {
-        console.error('Write failed', name, err);
-        failures.push({ label: `${name} (${tabLabel(item)})`, reason: describeWriteError(err) });
+        console.error('Write failed', saveName, err);
+        failures.push({ label: `${saveName} (${tabLabel(item)})`, reason: describeWriteError(err) });
       } finally {
         idle?.done();
       }
@@ -1005,6 +1173,7 @@ function clearVscoEntries(v) {
 }
 
 function enterVsco(offer) {
+  flushSettingsSave();
   state.mode = 'vsco';
   state.vsco = newVscoState(offer);
   state.customOrder = false;
@@ -1018,6 +1187,7 @@ function enterVsco(offer) {
 function exitVsco() {
   const v = state.vsco;
   if (!v) return;
+  flushSettingsSave();
   v.cancelled = true;
   clearVscoEntries(v);
   state.vsco = null;
@@ -1049,12 +1219,13 @@ function addVscoItems(v, items) {
       previewUrl: item.thumbUrl,
       remoteUrl: item.originalUrl,
     });
+    updateTile(entry);
     state.entries.set(item.key, entry);
     v.keys.push(item.key);
   }
   if (fresh.length) {
     setNaturalOrder([...v.keys]);
-    renderGrid();
+    renderGrid({ deferDerived: true });
   }
   renderVsco();
   return fresh.length;
@@ -1273,10 +1444,17 @@ function onCollectMessage(port, msg) {
     const refuse = (text) => port.postMessage({ type: 'refused', url: msg.url, text });
     if (state.busy) return refuse(BUSY_NOTE);
     if (state.mode === 'vsco') return refuse('Leave VSCO mode in the panel first (Back to tabs).');
+    const pageUrl = port.sender?.tab?.url || msg.pageUrl;
+    if (!isAllowedCollectUrl(msg.url, pageUrl)) {
+      return refuse('This address cannot be collected from this page.');
+    }
+    if (msg.audio != null && msg.audio !== '' && !isAllowedCollectUrl(msg.audio, pageUrl)) {
+      return refuse('This video’s audio address cannot be collected from this page.');
+    }
     const key = pickKey(msg.url);
     // Alt+clicking a photo that is already collected removes it.
     if (state.entries.has(key) && state.picks.includes(key)) removePick(key);
-    else addPick(msg, port.sender.tab.id);
+    else addPick({ ...msg, pageUrl }, port.sender.tab.id);
   } else if (msg?.type === 'unpick') {
     // The page keeps the photo's badge until the labels drop it, so a refusal only needs a note.
     if (state.busy) return port.postMessage({ type: 'note', text: BUSY_NOTE });
@@ -1307,6 +1485,8 @@ function exitPicks() {
 }
 
 function addPick(msg, tabId) {
+  if (!isAllowedCollectUrl(msg?.url, msg?.pageUrl)) return;
+  if (msg.audio != null && msg.audio !== '' && !isAllowedCollectUrl(msg.audio, msg.pageUrl)) return;
   if (state.mode !== 'picks') enterPicks();
   const key = pickKey(msg.url);
   const entry = createEntry(key);
@@ -1324,7 +1504,7 @@ function addPick(msg, tabId) {
   renderPicks();
   els.source.hidden = true;
   renderVsco();
-  renderGrid();
+  renderGrid({ deferDerived: true });
   startLoad(entry, entry.load);
 }
 
@@ -1332,7 +1512,7 @@ function removePick(key) {
   forgetEntry(key);
   state.picks = state.picks.filter((k) => k !== key);
   setNaturalOrder([...state.picks]);
-  renderGrid();
+  renderGrid({ deferDerived: true });
 }
 
 function renderPicks() {
@@ -1383,9 +1563,15 @@ async function init() {
   });
   els.chooseFolder.addEventListener('click', chooseFolder);
   // The numbering menu sits just above the bottom bar, whose height changes with its messages.
-  new ResizeObserver(() => {
+  // Also mirror the 28em unpin threshold when root font-size is scaled via CSS.
+  const updateLayoutMetrics = () => {
+    const rootFontSize = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
+    document.documentElement.classList.toggle('unpinned', innerHeight <= 28 * rootFontSize);
     document.documentElement.style.setProperty('--bar-height', `${els.actions.offsetHeight}px`);
-  }).observe(els.actions);
+  };
+  new ResizeObserver(updateLayoutMetrics).observe(els.actions);
+  addEventListener('resize', updateLayoutMetrics);
+  updateLayoutMetrics();
   els.vscoCollect.addEventListener('click', collectVsco);
   els.vscoCancel.addEventListener('click', () => {
     if (state.vsco) state.vsco.cancelled = true;
@@ -1410,7 +1596,10 @@ async function init() {
   listenToTabs();
   chrome.runtime.onConnect.addListener(onCollectConnect);
   await startVideoData();
-  addEventListener('pagehide', stopVideoData);
+  addEventListener('pagehide', () => {
+    flushSettingsSave();
+    stopVideoData();
+  });
   await refresh();
   const [active] = await chrome.tabs.query({ windowId: state.windowId, active: true });
   if (active) injectCollector(active.id);

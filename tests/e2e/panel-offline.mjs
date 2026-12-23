@@ -134,14 +134,17 @@ try {
     await panel.setViewport({ width, height });
     await sleep(150);
   };
+  /** The panel updates names and counts once per frame, so wait for one before reading them. */
+  const nextFrame = () => panel.evaluate(() => new Promise((r) => requestAnimationFrame(() => setTimeout(r))));
   const settled = (count) => panel.waitForFunction((n) => {
     const tiles = [...document.querySelectorAll('#grid .tile')];
     return tiles.length === n && tiles.every((t) => !t.classList.contains('loading'));
-  }, { timeout: 15000 }, count);
+  }, { timeout: 15000 }, count).then(nextFrame);
   const setPrefix = async (prefix) => {
     await panel.click('#prefix', { count: 3 });
     await panel.keyboard.press('Backspace');
     if (prefix) await panel.type('#prefix', prefix);
+    await nextFrame();
   };
   /** Height of the bottom bar, and whether it holds the name and the folder as well as Download. */
   const bar = () => panel.$eval('.actions', (e) => ({
@@ -477,6 +480,124 @@ try {
   check('[guard] the large file is saved whole', (await folderFiles('Picked'))['Film_01.mp4'] === LARGE, await text('#summary-text'));
   await panel.click('#summary-dialog button[value=close]');
   check('[guard] controls are back after saving', await panel.$$eval('#prefix, #choose-folder, #download, #toggle-all', (els) => els.every((e) => !e.disabled)));
+
+  // ---------------------------------------------------------------- text resize (200%) and 320 px reflow
+  await highlight(TWELVE);
+  await sleep(400);
+  await settled(12);
+  await setPrefix('House');
+  await size(360, 700);
+
+  const fontSizes = () => panel.evaluate(() => {
+    const pick = [
+      ['body', 'body'],
+      ['h2', '#help-title'],
+      ['counts', '.counts'],
+      ['fname', '#grid .fname'],
+      ['info', '#grid .info'],
+      ['prefix', '#prefix'],
+      ['folder-name', '.folder-name'],
+      ['name-preview', '#name-preview'],
+      ['numbering', '#numbering .field > span'],
+      ['conflict-h2', '#conflict-title'],
+      ['conflict-list', '#conflict-list'],
+      ['summary-h2', '#summary-title'],
+      ['summary-list', '#summary-list'],
+    ];
+    return Object.fromEntries(pick.map(([k, sel]) => [k, parseFloat(getComputedStyle(document.querySelector(sel)).fontSize)]));
+  });
+  const fonts100 = await fontSizes();
+  await panel.evaluate(() => { document.documentElement.style.fontSize = '200%'; });
+  await sleep(150);
+  const fonts200 = await fontSizes();
+  const badScale = Object.keys(fonts100).filter((k) => Math.abs(fonts200[k] - fonts100[k] * 2) > 0.5);
+  check('[new] 200% root font-size scales all panel typography to 200%', badScale.length === 0,
+    badScale.length ? badScale.map((k) => `${k}: ${fonts100[k]}->${fonts200[k]}`).join(', ') : JSON.stringify(fonts200));
+
+  await size(320, 600);
+  await checkSteps('[new] 320×600 at 200% text: no horizontal overflow, controls fit, single column, unpinned document scroll', async () => {
+    const m = await panel.evaluate(() => {
+      const box = (sel) => document.querySelector(sel).getBoundingClientRect();
+      const counts = box('#counts');
+      const preview = box('#name-preview');
+      const toggle = box('#toggle-all');
+      const download = box('#download');
+      const grid = document.querySelector('#grid-section');
+      const cols = getComputedStyle(document.querySelector('#grid')).gridTemplateColumns.split(' ').length;
+      const tile = box('#grid .tile');
+      return {
+        scrollWidth: document.documentElement.scrollWidth,
+        docScrollHeight: document.documentElement.scrollHeight,
+        innerHeight,
+        countsWidth: counts.width,
+        previewWidth: preview.width,
+        toggleInside: toggle.left >= 0 && toggle.right <= 320,
+        downloadInside: download.left >= 0 && download.right <= 320,
+        cols,
+        gridOverflow: getComputedStyle(grid).overflowY,
+        gridHeight: grid.getBoundingClientRect().height,
+        tileHeight: tile.height,
+      };
+    });
+    const ok = m.scrollWidth <= 320 && m.countsWidth > 0 && m.previewWidth > 0
+      && m.toggleInside && m.downloadInside && m.cols === 1
+      && m.gridOverflow === 'visible' && m.gridHeight >= m.tileHeight && m.docScrollHeight > m.innerHeight;
+    return { ok, detail: JSON.stringify(m) };
+  });
+
+  await checkSteps('[new] 320×600 at 200% text: popovers stay inside the viewport', async () => {
+    const inside = async (btn, menu) => {
+      await panel.click(btn);
+      await sleep(100);
+      const r = await panel.$eval(menu, (e) => {
+        const b = e.getBoundingClientRect();
+        return { top: b.top, bottom: b.bottom, left: b.left, right: b.right, innerWidth, innerHeight };
+      });
+      await panel.keyboard.press('Escape');
+      return r.top >= 0 && r.bottom <= r.innerHeight + 1 && r.left >= 0 && r.right <= r.innerWidth + 1;
+    };
+    const helpOk = await inside('#help-button', '#help');
+    const numOk = await inside('#numbering-button', '#numbering');
+    return { ok: helpOk && numOk, detail: `help: ${helpOk}, numbering: ${numOk}` };
+  });
+  await closeMenus();
+
+  await panel.evaluate(() => { window.scrollTo(0, 0); document.activeElement?.blur(); });
+  await sleep(100);
+  stuck = await scrollsWith(['PageDown', 'PageUp', 'End', 'Home', 'ArrowDown', 'ArrowUp']);
+  check('[new] 320×600 at 200% text: scroll keys move the unpinned document', stuck.length === 0, `stuck: ${stuck.join(', ') || 'none'}`);
+
+  await panel.evaluate(() => { document.documentElement.style.fontSize = ''; window.scrollTo(0, 0); });
+  await size(320, 256);
+  await checkSteps('[new] 320×256 at 100% text: no horizontal overflow, bars unpin, full tile visible without scroll trap', async () => {
+    const before = await panel.evaluate(() => ({
+      scrollWidth: document.documentElement.scrollWidth,
+      docScrollHeight: document.documentElement.scrollHeight,
+      innerHeight,
+      topTop: document.querySelector('.top').getBoundingClientRect().top,
+      gridOverflow: getComputedStyle(document.querySelector('#grid-section')).overflowY,
+      tileHeight: document.querySelector('#grid .tile').getBoundingClientRect().height,
+    }));
+    await panel.$eval('#grid .tile:nth-child(3)', (e) => e.scrollIntoView({ block: 'center' }));
+    await sleep(100);
+    const after = await panel.evaluate(() => {
+      const tile = document.querySelector('#grid .tile:nth-child(3)').getBoundingClientRect();
+      return {
+        scrollY: window.scrollY,
+        topTop: document.querySelector('.top').getBoundingClientRect().top,
+        tileInView: tile.top >= 0 && tile.bottom <= innerHeight,
+      };
+    });
+    const ok = before.scrollWidth <= 320 && before.docScrollHeight > before.innerHeight
+      && before.gridOverflow === 'visible' && before.tileHeight <= 256
+      && after.scrollY > 0 && after.topTop < before.topTop && after.tileInView;
+    return { ok, detail: JSON.stringify({ before, after }) };
+  });
+
+  await panel.evaluate(() => { window.scrollTo(0, 0); document.activeElement?.blur(); });
+  await sleep(100);
+  stuck = await scrollsWith(['PageDown', 'PageUp', 'End', 'Home', 'ArrowDown', 'ArrowUp']);
+  check('[new] 320×256 at 100% text: scroll keys move the unpinned document', stuck.length === 0, `stuck: ${stuck.join(', ') || 'none'}`);
 } finally {
   await browser.close();
   server.closeAllConnections();
