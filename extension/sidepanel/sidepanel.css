@@ -15,6 +15,7 @@
   --color-on-surface-variant: #585f6e;
   --color-outline: #737b8a;
   --color-outline-variant: #abb2c2;
+  --color-control-border: #666e7d;
   --shadow: 0 6px 24px rgba(15, 23, 42, 0.18);
   --font-mono: ui-monospace, Consolas, monospace;
   --margin: 10px;
@@ -53,6 +54,7 @@
     --color-on-surface-variant: #a8a8b2;
     --color-outline: #767680;
     --color-outline-variant: #3d3d44;
+    --color-control-border: #868691;
     --shadow: 0 6px 24px rgba(0, 0, 0, 0.5);
   }
 }
@@ -106,7 +108,7 @@ button:disabled { cursor: default; }
 .primary:hover:not(:disabled) { opacity: 0.9; }
 .secondary {
   background: var(--color-surface-container-high); color: var(--color-on-surface);
-  border-color: var(--color-outline-variant);
+  border-color: var(--color-control-border);
 }
 .secondary:hover:not(:disabled) { background: var(--color-surface-container-highest); }
 .primary:disabled, .secondary:disabled, .link:disabled { opacity: 0.45; }
@@ -278,7 +280,7 @@ button:disabled { cursor: default; }
   flex: 1 1 0; min-width: 0; min-height: 32px; padding: 0 8px;
   display: flex; align-items: center; gap: 8px;
   background: var(--color-surface-container-lowest);
-  border: 1px solid var(--color-outline-variant); border-radius: 8px;
+  border: 1px solid var(--color-control-border); border-radius: 8px;
   cursor: text;
 }
 .prefix-field span { color: var(--color-on-surface-variant); font-size: 12px; font-weight: 600; }
@@ -288,7 +290,7 @@ button:disabled { cursor: default; }
   flex: 1; min-width: 0; align-self: stretch; padding: 0; border: 0; outline: 0;
   background: none; color: inherit; font: 500 12px/16px var(--font-mono);
 }
-#prefix::placeholder { color: var(--color-on-surface-variant); opacity: 0.7; }
+#prefix::placeholder { color: var(--color-on-surface-variant); opacity: 1; }
 
 .folder-button { flex: 1 1 0; min-width: 0; display: flex; align-items: center; gap: 6px; padding-inline: 8px; }
 .folder-button .icon { color: var(--color-on-surface-variant); }
@@ -303,7 +305,12 @@ button:disabled { cursor: default; }
 #download::before { --icon: var(--icon-download); content: ""; }
 
 .progress { display: grid; gap: 4px; }
-.progress-bar { height: 4px; border-radius: 2px; background: var(--color-surface-container-highest); overflow: hidden; }
+.progress-bar {
+  height: 6px; border-radius: 3px;
+  background: var(--color-surface-container-lowest);
+  border: 1px solid var(--color-control-border);
+  overflow: hidden;
+}
 .progress-fill { height: 100%; width: 0; background: var(--color-primary); transition: width 0.18s; }
 .progress-text { font-size: 12px; line-height: 16px; color: var(--color-on-surface-variant); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 
@@ -313,19 +320,20 @@ button:disabled { cursor: default; }
 select {
   width: 136px; min-height: 28px; padding: 2px 6px;
   font: inherit; font-size: 12px; color: var(--color-on-surface); background: var(--color-surface-container-lowest);
-  border: 1px solid var(--color-outline-variant); border-radius: 8px;
+  border: 1px solid var(--color-control-border); border-radius: 8px;
 }
 .segmented {
   width: 136px; display: flex; overflow: hidden;
   background: var(--color-surface-container-lowest);
-  border: 1px solid var(--color-outline-variant); border-radius: 8px;
+  border: 1px solid var(--color-control-border); border-radius: 8px;
 }
 .segmented label { flex: 1; position: relative; }
 .segmented input { position: absolute; opacity: 0; inset: 0; margin: 0; cursor: pointer; }
 .segmented span { display: block; text-align: center; padding: 4px 0; font: 600 12px/18px var(--font-mono); }
-.segmented label + label span { border-left: 1px solid var(--color-outline-variant); }
+.segmented label + label span { border-left: 1px solid var(--color-control-border); }
 .segmented input:checked + span { background: var(--color-primary); color: var(--color-on-primary); }
 .segmented input:focus-visible + span { outline: 2px solid var(--color-on-surface); outline-offset: -3px; border-radius: 8px; }
+.segmented input:checked:focus-visible + span { outline-color: var(--color-on-primary); }
 
 /* Dialogs */
 dialog {
@@ -378,6 +386,7 @@ dialog .secondary { background: var(--color-surface-container-highest); }
 @media (forced-colors: active) {
   .icon, #download::before, .saved-all::before { forced-color-adjust: none; background: CanvasText; }
   .segmented input:checked + span { forced-color-adjust: none; background: Highlight; color: HighlightText; outline-color: HighlightText; }
+  .segmented input:checked:focus-visible + span { outline-color: HighlightText; }
   .switch-track { forced-color-adjust: none; background: Canvas; border: 1px solid CanvasText; }
   .switch input:focus-visible + .switch-track { outline-color: CanvasText; }
   .switch-track::after { top: 1px; left: 1px; background: CanvasText; }
