@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.8.0 — 2026-12-24
 
 - **Better text scaling and narrow/short panel reflow:** the panel's typography and controls now scale with the browser's text size up to 200%, toolbars wrap cleanly instead of clipping, and short viewports unpin the top and bottom bars so the grid stays usable with vertical scrolling alone.
 - **Higher-contrast controls and focus indicators.** Input fields, secondary buttons, dropdowns, segmented options, the download progress track, placeholder text, and checked focus rings now meet WCAG 2.2 AA contrast in both light and dark themes. In collect mode, the selection flash adds a dark outer ring so it stays visible on light pages as well as dark ones.
