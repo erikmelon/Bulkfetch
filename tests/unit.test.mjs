@@ -77,9 +77,10 @@ test('withTimeout passes results through and gives up on a promise that never se
 
 // ------------------------------------------------------------ VSCO
 import {
-  parseGalleryUrl, originalUrl, thumbUrl, extFromUrl, mediaIdFromHref, parseStateText,
+  isVscoUrl, isVscoImageUrl, parseGalleryUrl, originalUrl, thumbUrl, extFromUrl, mediaIdFromHref, parseStateText,
   readGalleryState, readApiPage, itemsFromDomLinks, addNew,
 } from '../extension/lib/vsco.js';
+import * as vscoTab from '../extension/lib/vsco-tab.js';
 
 // Trimmed from the real testaccount88 page (2026-12-04), plus one video.
 const VSCO_STATE = 'window.__PRELOADED_STATE__ = {"companionApp":{"appName":""},"rudderStack":{"dataStorage":undefined,"note":"undefined in a string stays"},'
@@ -177,6 +178,123 @@ test('VSCO API page and page-link fallback give the same item shape', () => {
   ]);
   assert.deepEqual(dom.map((i) => i.mediaId), ['a', 'b', 'e']);
   assert.equal(dom[0].originalUrl, 'https://im.vsco.co/x/a/1.jpg');
+});
+
+test('VSCO origin and image host checks reject non-VSCO hosts', () => {
+  assert.equal(isVscoUrl('https://vsco.co/testaccount88/gallery'), true);
+  assert.equal(isVscoUrl('https://www.vsco.co/testaccount88/media/123'), true);
+  assert.equal(isVscoUrl('http://VSCO.CO/feed'), true);
+  assert.equal(isVscoUrl('https://other.example/profile'), false);
+  assert.equal(isVscoUrl('https://vsco.co.evil.example/a/gallery'), false);
+  assert.equal(isVscoUrl('https://evil.vsco.co/a/gallery'), false);
+  assert.equal(isVscoUrl('https://im.vsco.co/a/b.jpg'), false);
+  assert.equal(isVscoUrl('chrome://extensions/'), false);
+  assert.equal(isVscoUrl('javascript:alert(1)'), false);
+  assert.equal(isVscoUrl(''), false);
+
+  assert.equal(isVscoImageUrl('https://im.vsco.co/a/b.jpg'), true);
+  assert.equal(isVscoImageUrl('https://img.vsco.co/a/b.jpg'), true);
+  assert.equal(isVscoImageUrl('http://i.vsco.co/a/b.jpg'), true);
+  assert.equal(isVscoImageUrl('https://127.0.0.1:8080/canary.jpg'), false);
+  assert.equal(isVscoImageUrl('https://im.vsco.co.evil.example/a/b.jpg'), false);
+  assert.equal(isVscoImageUrl('https://user:pass@im.vsco.co/a/b.jpg'), false);
+  assert.equal(isVscoImageUrl('data:image/png;base64,AAAA'), false);
+
+  assert.equal(originalUrl('127.0.0.1:8080/canary.jpg'), '');
+  assert.equal(originalUrl('https://other.example/photo.jpg?w=480'), '');
+  assert.equal(originalUrl('im.vsco.co@evil.example/photo.jpg'), '');
+  assert.equal(originalUrl('https://im.vsco.co.evil.example/photo.jpg'), '');
+  assert.equal(originalUrl('javascript:alert(1)'), '');
+  assert.equal(originalUrl('img.vsco.co/a/b.jpg?w=480'), 'https://img.vsco.co/a/b.jpg');
+  assert.equal(originalUrl('i.vsco.co/a/b.jpg?w=480'), 'https://i.vsco.co/a/b.jpg');
+
+  const parsedPage = readApiPage({
+    media: [
+      { type: 'image', image: { _id: 'canary1', responsive_url: '127.0.0.1:8080/canary.jpg', is_video: false } },
+      { type: 'image', image: { _id: 'evil2', responsive_url: 'https://evil.example/pic.jpg', is_video: false } },
+    ],
+  });
+  assert.deepEqual(parsedPage.items, []);
+
+  const stateWithCanary = {
+    entities: { images: { canary1: { id: 'canary1', isVideo: false, responsiveUrl: '127.0.0.1:8080/canary.jpg' } } },
+    medias: { bySiteId: { 1: { medias: [{ type: 'image', image: 'canary1' }], nextCursor: '' } } },
+    sites: { siteByUsername: { testuser: { error: '', site: { id: 1 } } } },
+  };
+  assert.deepEqual(readGalleryState(stateWithCanary, 'testuser').items, []);
+});
+
+test('vsco-tab refuses to inject or fetch when tab is not on VSCO (pre-check and TOCTOU)', async () => {
+  const prevChrome = globalThis.chrome;
+  try {
+    // 1. Pre-injection guard blocks non-VSCO tab.url and non-VSCO tab.pendingUrl.
+    let executeCalls = 0;
+    let fetchCalls = 0;
+    const mockTab = { id: 1, url: 'https://other.example/profile' };
+    globalThis.chrome = {
+      tabs: { get: async () => mockTab },
+      scripting: {
+        executeScript: async () => {
+          executeCalls++;
+          return [{ result: null }];
+        },
+      },
+    };
+    await assert.rejects(vscoTab.readStateScript(1, 'alice'), /VSCO/);
+    await assert.rejects(vscoTab.fetchApiPage(1, 'site123', 'cursor1'), /VSCO/);
+    await assert.rejects(vscoTab.scrollAndRead(1, 0), /VSCO/);
+    assert.equal(executeCalls, 0);
+
+    // In-flight navigation away from VSCO via pendingUrl is also rejected.
+    mockTab.url = 'https://vsco.co/alice/gallery';
+    mockTab.pendingUrl = 'https://other.example/profile';
+    await assert.rejects(vscoTab.fetchApiPage(1, 'site123', 'cursor1'), /VSCO/);
+    assert.equal(executeCalls, 0);
+    delete mockTab.pendingUrl;
+
+    // 2. TOCTOU guard inside each injected function blocks execution if location changed.
+    let scrolled = false;
+    let injectedLocation = new URL('https://other.example/profile');
+    globalThis.chrome = {
+      tabs: { get: async () => ({ id: 1, url: 'https://vsco.co/alice/gallery' }) },
+      scripting: {
+        executeScript: async ({ func, args }) => {
+          executeCalls++;
+          const sandbox = {
+            location: injectedLocation,
+            URLSearchParams,
+            setTimeout,
+            fetch: async () => {
+              fetchCalls++;
+              return { ok: true, status: 200, json: async () => ({ media: [], next_cursor: '' }), text: async () => '' };
+            },
+            window: { scrollTo: () => { scrolled = true; }, innerHeight: 800, scrollY: 0, scrollX: 0 },
+            document: { scripts: [], documentElement: { scrollHeight: 800 }, querySelectorAll: () => [] },
+          };
+          const fn = vm.runInNewContext(`(${func.toString()})`, sandbox);
+          try {
+            return [{ result: await fn(...args) }];
+          } catch (err) {
+            return [{ error: { message: err.message } }];
+          }
+        },
+      },
+    };
+    await assert.rejects(vscoTab.readStateScript(1, 'alice'), /VSCO/);
+    await assert.rejects(vscoTab.fetchApiPage(1, 'site123', 'cursor1'), /VSCO/);
+    await assert.rejects(vscoTab.scrollAndRead(1, 0), /VSCO/);
+    assert.equal(fetchCalls, 0);
+    assert.equal(scrolled, false);
+
+    // 3. Valid VSCO origin succeeds.
+    injectedLocation = new URL('https://vsco.co/alice/gallery');
+    const ok = await vscoTab.fetchApiPage(1, 'site123', 'cursor1');
+    assert.deepEqual(JSON.parse(JSON.stringify(ok)), { httpStatus: 200, json: { media: [], next_cursor: '' } });
+    assert.equal(fetchCalls, 1);
+  } finally {
+    if (prevChrome === undefined) delete globalThis.chrome;
+    else globalThis.chrome = prevChrome;
+  }
 });
 
 // Chrome and the Web Store refuse a manifest whose name or description is too long.

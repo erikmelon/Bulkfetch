@@ -17,12 +17,24 @@
 //   (im.vsco.co redirects to img.vsco.co).
 
 const HOSTS = new Set(['vsco.co', 'www.vsco.co']);
+const IMAGE_HOSTS = new Set(['im.vsco.co', 'img.vsco.co', 'i.vsco.co']);
 // VSCO usernames: letters, digits, '-', '_' and '.'.
 const GALLERY_PATH = /^\/([A-Za-z0-9._-]+)\/gallery\/?$/;
 // Top-level paths that are site pages, not profiles.
 const RESERVED = new Set(['api', 'feed', 'search', 'user', 'spaces', 'discover', 'settings', 'studio']);
 
 export const THUMB_WIDTH = 480;
+
+/** True if `url` is on a VSCO origin (vsco.co or www.vsco.co). */
+export function isVscoUrl(url) {
+  let u;
+  try {
+    u = new URL(url);
+  } catch {
+    return false;
+  }
+  return (u.protocol === 'https:' || u.protocol === 'http:') && HOSTS.has(u.hostname.toLowerCase());
+}
 
 /** The username if `url` is a VSCO profile gallery, else null. */
 export function parseGalleryUrl(url) {
@@ -43,10 +55,15 @@ export function parseGalleryUrl(url) {
 export function originalUrl(responsiveUrl) {
   const s = String(responsiveUrl || '').trim().replace(/^(https?:)?\/\//i, '');
   if (!s) return '';
-  const u = new URL(`https://${s}`);
+  let u;
+  try {
+    u = new URL(`https://${s}`);
+  } catch {
+    return '';
+  }
   u.search = '';
   u.hash = '';
-  return u.href;
+  return isVscoImageUrl(u.href) ? u.href : '';
 }
 
 /** The small version VSCO itself shows in the grid. */
@@ -70,7 +87,13 @@ export function extFromUrl(url) {
 
 /** True for an image URL on VSCO's image hosts (im.vsco.co, img.vsco.co, i.vsco.co). */
 export function isVscoImageUrl(url) {
-  return /^(https?:)?\/\/(im|img|i)\.vsco\.co\//i.test(String(url || ''));
+  let u;
+  try {
+    u = new URL(url);
+  } catch {
+    return false;
+  }
+  return (u.protocol === 'https:' || u.protocol === 'http:') && !u.username && !u.password && IMAGE_HOSTS.has(u.hostname.toLowerCase());
 }
 
 /** Media id in a link like /user/media/690d409d9131a7adc1e970bf. */
