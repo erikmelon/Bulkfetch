@@ -27,40 +27,43 @@
     </div>
   </header>
 
-  <section class="strip" id="source" hidden>
-    <label class="switch">
-      <input type="checkbox" id="use-all">
-      <span class="switch-track" aria-hidden="true"></span>
-      <span id="use-all-label">Use all tabs in this window</span>
-    </label>
-    <p class="hint" id="source-hint">Or select several tabs in the tab strip.</p>
-  </section>
+  <main>
+    <section class="strip" id="source" hidden aria-labelledby="source-title">
+      <h2 class="visually-hidden" id="source-title">Tab source</h2>
+      <label class="switch">
+        <input type="checkbox" id="use-all">
+        <span class="switch-track" aria-hidden="true"></span>
+        <span id="use-all-label">Use all tabs in this window</span>
+      </label>
+      <p class="hint" id="source-hint">Or select several tabs in the tab strip.</p>
+    </section>
 
-  <section class="strip" id="picks" hidden aria-labelledby="picks-title">
-    <h2 class="visually-hidden" id="picks-title">Collected from pages</h2>
-    <p class="hint"><span class="alt-click">Alt+click</span> to add or remove.</p>
-    <button type="button" class="link" id="picks-clear">Clear and go back to tabs</button>
-  </section>
+    <section class="strip" id="picks" hidden aria-labelledby="picks-title">
+      <h2 class="visually-hidden" id="picks-title">Collected from pages</h2>
+      <p class="hint"><span class="alt-click">Alt+click</span> to add or remove.</p>
+      <button type="button" class="link" id="picks-clear">Clear and go back to tabs</button>
+    </section>
 
-  <section class="strip" id="vsco" hidden aria-labelledby="vsco-title">
-    <h2 id="vsco-title">VSCO gallery</h2>
-    <button type="button" class="link" id="vsco-exit" hidden>Back to tabs</button>
-    <button type="button" class="secondary" id="vsco-collect">Collect all photos</button>
-    <button type="button" class="secondary" id="vsco-cancel" hidden>Stop</button>
-    <p class="hint" id="vsco-hint">Every photo in this gallery at full size, newest first.</p>
-    <p class="vsco-status" id="vsco-status" aria-live="polite" hidden></p>
-    <p class="warn" id="vsco-note" hidden></p>
-  </section>
+    <section class="strip" id="vsco" hidden aria-labelledby="vsco-title">
+      <h2 id="vsco-title">VSCO gallery</h2>
+      <button type="button" class="link" id="vsco-exit" hidden>Back to tabs</button>
+      <button type="button" class="secondary" id="vsco-collect">Collect all photos</button>
+      <button type="button" class="secondary" id="vsco-cancel" hidden>Stop</button>
+      <p class="hint" id="vsco-hint">Every photo in this gallery at full size, newest first.</p>
+      <p class="vsco-status" id="vsco-status" aria-live="polite" hidden></p>
+      <p class="warn" id="vsco-note" hidden></p>
+    </section>
 
-  <section class="grid-section" id="grid-section" aria-labelledby="grid-heading">
-    <h2 class="visually-hidden" id="grid-heading">Images in save order</h2>
-    <ol class="grid" id="grid" aria-labelledby="grid-heading"></ol>
-    <div class="empty" id="empty" hidden>
-      <p><strong>No tabs selected</strong></p>
-      <p>Select image or video tabs in the tab strip. They appear here in tab order.</p>
-      <p>Or <span class="alt-click">Alt+click</span> images on any page to collect them here, without opening them in tabs.</p>
-    </div>
-  </section>
+    <section class="grid-section" id="grid-section" aria-labelledby="grid-heading">
+      <h2 class="visually-hidden" id="grid-heading">Images in save order</h2>
+      <ol class="grid" id="grid" aria-labelledby="grid-heading"></ol>
+      <div class="empty" id="empty" hidden>
+        <p><strong>No tabs selected</strong></p>
+        <p>Select image or video tabs in the tab strip. They appear here in tab order.</p>
+        <p>Or <span class="alt-click">Alt+click</span> images on any page to collect them here, without opening them in tabs.</p>
+      </div>
+    </section>
+  </main>
 
   <footer class="actions" id="actions">
     <h2 class="visually-hidden">File names and folder</h2>

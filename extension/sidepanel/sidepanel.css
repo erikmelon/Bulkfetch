@@ -15,6 +15,7 @@
   --color-on-surface-variant: #585f6e;
   --color-outline: #737b8a;
   --color-outline-variant: #abb2c2;
+  --color-control-border: #666e7d;
   --shadow: 0 6px 24px rgba(15, 23, 42, 0.18);
   --font-mono: ui-monospace, Consolas, monospace;
   --margin: 10px;
@@ -53,6 +54,7 @@
     --color-on-surface-variant: #a8a8b2;
     --color-outline: #767680;
     --color-outline-variant: #3d3d44;
+    --color-control-border: #868691;
     --shadow: 0 6px 24px rgba(0, 0, 0, 0.5);
   }
 }
@@ -71,6 +73,7 @@ body {
   font: 0.8125rem/1.385 system-ui, sans-serif;
 }
 .top, .strip, .actions { flex: none; padding: 6px var(--margin); }
+main { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 
 h2 { font-size: 0.8125rem; line-height: 1.385; margin: 0; font-weight: 600; }
 p { margin: 0; }
@@ -105,7 +108,7 @@ button:disabled { cursor: default; }
 .primary:hover:not(:disabled) { opacity: 0.9; }
 .secondary {
   background: var(--color-surface-container-high); color: var(--color-on-surface);
-  border-color: var(--color-outline-variant);
+  border-color: var(--color-control-border);
 }
 .secondary:hover:not(:disabled) { background: var(--color-surface-container-highest); }
 .primary:disabled, .secondary:disabled, .link:disabled { opacity: 0.45; }
@@ -280,7 +283,7 @@ button:disabled { cursor: default; }
   flex: 1 1 7rem; min-width: 0; min-height: 2rem; padding: 0 0.5rem;
   display: flex; align-items: center; gap: 8px;
   background: var(--color-surface-container-lowest);
-  border: 1px solid var(--color-outline-variant); border-radius: 8px;
+  border: 1px solid var(--color-control-border); border-radius: 8px;
   cursor: text;
 }
 .prefix-field span { color: var(--color-on-surface-variant); font-size: 0.75rem; font-weight: 600; }
@@ -290,7 +293,7 @@ button:disabled { cursor: default; }
   flex: 1; min-width: 0; align-self: stretch; padding: 0; border: 0; outline: 0;
   background: none; color: inherit; font: 500 0.75rem/1.333 var(--font-mono);
 }
-#prefix::placeholder { color: var(--color-on-surface-variant); opacity: 0.7; }
+#prefix::placeholder { color: var(--color-on-surface-variant); opacity: 1; }
 
 .folder-button { flex: 1 1 7rem; min-width: 0; display: flex; align-items: center; gap: 6px; padding-inline: 0.5rem; }
 .folder-button .icon { color: var(--color-on-surface-variant); }
@@ -305,7 +308,12 @@ button:disabled { cursor: default; }
 #download::before { --icon: var(--icon-download); content: ""; }
 
 .progress { display: grid; gap: 4px; }
-.progress-bar { height: 4px; border-radius: 2px; background: var(--color-surface-container-highest); overflow: hidden; }
+.progress-bar {
+  height: 6px; border-radius: 3px;
+  background: var(--color-surface-container-lowest);
+  border: 1px solid var(--color-control-border);
+  overflow: hidden;
+}
 .progress-fill { height: 100%; width: 0; background: var(--color-primary); transition: width 0.18s; }
 .progress-text { font-size: 0.75rem; line-height: 1.333; color: var(--color-on-surface-variant); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 
@@ -315,19 +323,20 @@ button:disabled { cursor: default; }
 select {
   width: min(8.5rem, 100%); max-width: 100%; min-height: 1.75rem; padding: 0.125rem 0.375rem;
   font: inherit; font-size: 0.75rem; color: var(--color-on-surface); background: var(--color-surface-container-lowest);
-  border: 1px solid var(--color-outline-variant); border-radius: 8px;
+  border: 1px solid var(--color-control-border); border-radius: 8px;
 }
 .segmented {
   width: min(8.5rem, 100%); max-width: 100%; display: flex; overflow: hidden;
   background: var(--color-surface-container-lowest);
-  border: 1px solid var(--color-outline-variant); border-radius: 8px;
+  border: 1px solid var(--color-control-border); border-radius: 8px;
 }
 .segmented label { flex: 1; position: relative; }
 .segmented input { position: absolute; opacity: 0; inset: 0; margin: 0; cursor: pointer; }
 .segmented span { display: block; text-align: center; padding: 0.25rem 0; font: 600 0.75rem/1.5 var(--font-mono); }
-.segmented label + label span { border-left: 1px solid var(--color-outline-variant); }
+.segmented label + label span { border-left: 1px solid var(--color-control-border); }
 .segmented input:checked + span { background: var(--color-primary); color: var(--color-on-primary); }
 .segmented input:focus-visible + span { outline: 2px solid var(--color-on-surface); outline-offset: -3px; border-radius: 8px; }
+.segmented input:checked:focus-visible + span { outline-color: var(--color-on-primary); }
 
 /* Dialogs */
 dialog {
@@ -386,7 +395,8 @@ dialog .secondary { background: var(--color-surface-container-highest); }
 :root.unpinned #help, :root.unpinned #numbering { top: 0.5rem; bottom: auto; max-height: calc(100dvh - 1rem); }
 
 @media (prefers-reduced-motion: reduce) {
-  *, ::before, ::after { transition: none !important; }
+  *, ::before, ::after { animation: none !important; transition: none !important; }
+  .tile.loading .thumb::after { border: 3px dashed var(--color-primary); }
 }
 
 /* A contrast theme repaints backgrounds in the page's colour, which would hide
@@ -394,6 +404,7 @@ dialog .secondary { background: var(--color-surface-container-highest); }
 @media (forced-colors: active) {
   .icon, #download::before, .saved-all::before { forced-color-adjust: none; background: CanvasText; }
   .segmented input:checked + span { forced-color-adjust: none; background: Highlight; color: HighlightText; outline-color: HighlightText; }
+  .segmented input:checked:focus-visible + span { outline-color: HighlightText; }
   .switch-track { forced-color-adjust: none; background: Canvas; border: 1px solid CanvasText; }
   .switch input:focus-visible + .switch-track { outline-color: CanvasText; }
   .switch-track::after { top: 1px; left: 1px; background: CanvasText; }
