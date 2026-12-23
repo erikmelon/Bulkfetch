@@ -72,14 +72,17 @@ export function thumbUrl(responsiveUrl, width = THUMB_WIDTH) {
   return orig ? `${orig}?w=${width}` : '';
 }
 
-/** Lower-case extension from the URL's file name ("jpg"), or "jpg" if it has none. */
+const SAFE_IMAGE_EXTENSIONS = new Set(['jpg', 'png', 'gif', 'webp', 'avif', 'heic', 'heif', 'jxl', 'bmp', 'tif']);
+
+/** Lower-case allowlisted image extension from the URL's file name, or "jpg" if unknown. */
 export function extFromUrl(url) {
   try {
     const file = new URL(url).pathname.split('/').pop() || '';
     const m = /\.([A-Za-z0-9]{1,5})$/.exec(file);
     if (!m) return 'jpg';
-    const ext = m[1].toLowerCase();
-    return ext === 'jpeg' ? 'jpg' : ext;
+    const raw = m[1].toLowerCase();
+    const ext = raw === 'jpeg' ? 'jpg' : raw === 'tiff' ? 'tif' : raw;
+    return SAFE_IMAGE_EXTENSIONS.has(ext) ? ext : 'jpg';
   } catch {
     return 'jpg';
   }
