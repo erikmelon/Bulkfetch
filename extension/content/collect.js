@@ -127,9 +127,13 @@
   document.documentElement.append(host);
   const badges = new Map();
 
-  function topmostAt(el) {
-    const r = el.getBoundingClientRect();
-    if (!r.width || !r.height) return false;
+  /** video element -> cached player container element (or null when none has an id) */
+  const playerContainer = new WeakMap();
+
+  function topmostAt(el, r) {
+    if (r.width <= 0 || r.height <= 0 || r.right <= 0 || r.left >= innerWidth || r.bottom <= 0 || r.top >= innerHeight) {
+      return false;
+    }
     const x = Math.min(Math.max(r.left + r.width / 2, 1), innerWidth - 1);
     const y = Math.min(Math.max(r.top + Math.min(r.height / 2, 40), 1), innerHeight - 1);
     // Clipped elements (carousel slides off to the side) are not hit here.
@@ -154,13 +158,30 @@
       const text = pending.has(url) ? '…' : labels[url];
       if (text) wanted.set(url, { el, text });
     }
+    // Read phase: measure geometry and visibility before any DOM writes.
+    const updates = [];
+    for (const [url, { el, text }] of wanted) {
+      let visible = false;
+      let left = '';
+      let top = '';
+      if (el.isConnected && stillShows(el, url)) {
+        const r = el.getBoundingClientRect();
+        if (topmostAt(el, r)) {
+          visible = true;
+          left = `${Math.max(r.left, 0) + 8}px`;
+          top = `${Math.max(r.top, 0) + 8}px`;
+        }
+      }
+      updates.push({ url, text, visible, left, top });
+    }
+    // Write phase: remove stale badges and apply only changed badge properties.
     for (const [url, b] of badges) {
       if (!wanted.has(url)) {
         b.remove();
         badges.delete(url);
       }
     }
-    for (const [url, { el, text }] of wanted) {
+    for (const { url, text, visible, left, top } of updates) {
       let b = badges.get(url);
       if (!b) {
         b = document.createElement('div');
@@ -168,29 +189,47 @@
         root.append(b);
         badges.set(url, b);
       }
-      b.textContent = text;
-      b.classList.toggle('muted', text === '–');
-      b.classList.toggle('loading', text === '…');
-      b.classList.toggle('err', text === '!');
-      const visible = el.isConnected && stillShows(el, url) && topmostAt(el);
-      b.hidden = !visible;
+      if (b.textContent !== text) b.textContent = text;
+      const muted = text === '–';
+      if (b.classList.contains('muted') !== muted) b.classList.toggle('muted', muted);
+      const loading = text === '…';
+      if (b.classList.contains('loading') !== loading) b.classList.toggle('loading', loading);
+      const err = text === '!';
+      if (b.classList.contains('err') !== err) b.classList.toggle('err', err);
+      const hidden = !visible;
+      if (b.hidden !== hidden) b.hidden = hidden;
       if (visible) {
-        const r = el.getBoundingClientRect();
-        b.style.left = `${Math.max(r.left, 0) + 8}px`;
-        b.style.top = `${Math.max(r.top, 0) + 8}px`;
+        if (b.style.left !== left) b.style.left = left;
+        if (b.style.top !== top) b.style.top = top;
       }
     }
   }
 
+  let disconnected = false;
   let frame = 0;
+  let timer = 0;
   const scheduleDraw = () => {
-    // Hidden tabs get no animation frames; draw at once so the badges are
-    // right when the tab is shown again.
-    if (document.hidden) drawBadges();
-    else if (!frame) frame = requestAnimationFrame(() => { frame = 0; drawBadges(); });
+    if (disconnected || document.hidden || frame) return;
+    frame = requestAnimationFrame(() => { frame = 0; drawBadges(); });
   };
-  // Pages that build themselves with scripts move images without scrolling, so redraw now and then too.
-  const timer = setInterval(scheduleDraw, 500);
+  // Pages that build themselves with scripts move images without scrolling, so
+  // redraw now and then too — only while visible and at least one item is picked.
+  const syncTimer = () => {
+    const want = !disconnected && picked.size > 0 && !document.hidden;
+    if (want && !timer) {
+      timer = setInterval(scheduleDraw, 500);
+    } else if (!want && timer) {
+      clearInterval(timer);
+      timer = 0;
+    }
+  };
+  const onViewportChange = () => {
+    if (picked.size > 0 && !document.hidden) scheduleDraw();
+  };
+  const onVisibilityChange = () => {
+    syncTimer();
+    if (!document.hidden) scheduleDraw();
+  };
   // Tells the video data hook (content/videodata.js) that collect mode is still on in this tab.
   const ALIVE_EVERY_MS = 5000;
   const sayAlive = () => dispatchEvent(new CustomEvent('tid-video-alive'));
@@ -306,12 +345,26 @@
    * one: players are often named after their post. A box that holds other
    * videos too isn't the player.
    */
-  function playerIds(el) {
+  function findPlayerContainer(el) {
     for (let box = el; box && box.querySelectorAll('video').length <= 1; box = box.parentElement) {
-      const ids = box.getAttribute('id')?.match(/\d{8,}/g);
-      if (ids) return ids;
+      if (box.getAttribute('id')?.match(/\d{8,}/g)) return box;
     }
-    return [];
+    return null;
+  }
+
+  function playerIds(el) {
+    let box;
+    if (playerContainer.has(el)) {
+      box = playerContainer.get(el);
+      if (box ? (!box.isConnected || (box !== el && !box.contains(el))) : !el.isConnected) {
+        box = findPlayerContainer(el);
+        playerContainer.set(el, box);
+      }
+    } else {
+      box = findPlayerContainer(el);
+      playerContainer.set(el, box);
+    }
+    return box?.getAttribute('id')?.match(/\d{8,}/g) || [];
   }
 
   const STILL_SIZE = 320;
@@ -409,6 +462,7 @@
     const placeholder = `pending:${Math.random()}`;
     picked.set(placeholder, hit.el);
     pending.add(placeholder);
+    syncTimer();
     scheduleDraw();
     let best = null;
     if (hit.streamed) {
@@ -424,6 +478,7 @@
     pending.delete(placeholder);
     if (!best) {
       if (hit.streamed) note(NOT_FOUND_NOTE);
+      syncTimer();
       scheduleDraw();
       return;
     }
@@ -432,6 +487,7 @@
     picked.set(best.url, hit.el);
     urlOf.set(hit.el, best.url);
     shownFor.set(best.url, shown);
+    syncTimer();
     scheduleDraw();
     port.postMessage({
       type: 'pick',
@@ -456,8 +512,9 @@
 
   window.addEventListener('click', onClick, true);
   for (const t of BLOCKED) window.addEventListener(t, onOther, true);
-  addEventListener('scroll', scheduleDraw, { capture: true, passive: true });
-  addEventListener('resize', scheduleDraw, { passive: true });
+  addEventListener('scroll', onViewportChange, { capture: true, passive: true });
+  addEventListener('resize', onViewportChange, { passive: true });
+  document.addEventListener('visibilitychange', onVisibilityChange);
 
   port.onMessage.addListener((msg) => {
     if (msg?.type === 'labels') {
@@ -469,9 +526,11 @@
       for (const url of [...picked.keys()]) {
         if (url in listed && !(url in labels)) picked.delete(url);
       }
+      syncTimer();
       scheduleDraw();
     } else if (msg?.type === 'refused') {
       picked.delete(msg.url);
+      syncTimer();
       scheduleDraw();
       note(msg.text);
     } else if (msg?.type === 'note') {
@@ -481,14 +540,22 @@
 
   port.onDisconnect.addListener(() => {
     void chrome.runtime.lastError;
+    disconnected = true;
     // The panel closed (or this page went into the back/forward cache): stop catching clicks and remove everything this script added.
     window.removeEventListener('click', onClick, true);
     for (const t of BLOCKED) window.removeEventListener(t, onOther, true);
-    removeEventListener('scroll', scheduleDraw, { capture: true });
-    removeEventListener('resize', scheduleDraw);
-    clearInterval(timer);
+    removeEventListener('scroll', onViewportChange, { capture: true });
+    removeEventListener('resize', onViewportChange);
+    document.removeEventListener('visibilitychange', onVisibilityChange);
+    if (timer) {
+      clearInterval(timer);
+      timer = 0;
+    }
     clearInterval(aliveTimer);
-    if (frame) cancelAnimationFrame(frame);
+    if (frame) {
+      cancelAnimationFrame(frame);
+      frame = 0;
+    }
     host.remove();
     // Collect mode is over: the video data hook restores the page's fetch and XHR.
     dispatchEvent(new CustomEvent('tid-video-stop'));
