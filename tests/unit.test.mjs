@@ -916,3 +916,177 @@ test('a tab showing a video becomes a video item without downloading the whole f
     server.close();
   }
 });
+
+// ------------------------------------------------------------ collect URL validation & credential scoping
+import { isAllowedCollectUrl, canUseExtensionCookies } from '../extension/lib/collect-url.js';
+import { loadImageUrl, loadVideoParts } from '../extension/lib/loader.js';
+
+test('collect URL policy: allows public HTTP(S) and blocks non-HTTP(S) schemes', () => {
+  const pub = 'https://untrusted.example/gallery';
+  const local = 'http://localhost:8080/page';
+  assert.equal(isAllowedCollectUrl('https://cdn.example/img/photo.jpg', pub), true);
+  assert.equal(isAllowedCollectUrl('http://cdn.example/img/photo.jpg', pub), true);
+  for (const bad of [
+    'file:///tmp/canary.png',
+    'file:///etc/passwd',
+    'chrome-extension://abcdefghijklmnop/icon.png',
+    'chrome://settings/',
+    'ftp://files.example/photo.jpg',
+    'javascript:alert(1)',
+    'data:image/png;base64,AAAA',
+    'blob:https://untrusted.example/1234',
+    '',
+    null,
+    'not a url',
+  ]) {
+    assert.equal(isAllowedCollectUrl(bad, pub), false, `expected blocked from public page: ${bad}`);
+    assert.equal(isAllowedCollectUrl(bad, local), false, `expected blocked from local page: ${bad}`);
+    assert.equal(collectCtx.TidCollectTest.isAllowedCollectUrl(bad, pub), false, `collect.js parity: ${bad}`);
+  }
+});
+
+test('collect URL policy: blocks loopback, link-local, and private-network hosts from public pages', () => {
+  const pub = 'https://untrusted.example/gallery';
+  const blocked = [
+    'http://127.0.0.1:8080/canary-internal',
+    'http://127.255.255.254/a.png',
+    'http://127.1/a.png',
+    'http://0x7f000001/a.png',
+    'http://2130706433/a.png',
+    'http://0.0.0.0/a.png',
+    'http://localhost:3000/a.png',
+    'http://localhost./a.png',
+    'http://sub.localhost/a.png',
+    'http://printer.local/a.png',
+    'http://169.254.169.254/latest/meta-data/',
+    'http://10.0.0.1/secret.jpg',
+    'http://172.16.0.1/secret.jpg',
+    'http://172.31.255.254/secret.jpg',
+    'http://192.168.1.1/secret.jpg',
+    'http://[::1]:8080/secret.png',
+    'http://[::]/secret.png',
+    'http://[fe80::1]/secret.png',
+    'http://[fc00::1]/secret.png',
+    'http://[fd12:3456::1]/secret.png',
+    'http://[::ffff:127.0.0.1]/secret.png',
+    'http://[::ffff:169.254.169.254]/secret.png',
+    'http://[::ffff:10.0.0.1]/secret.png',
+    'http://[::ffff:192.168.1.10]/secret.png',
+  ];
+  for (const url of blocked) {
+    assert.equal(isAllowedCollectUrl(url, pub), false, `expected blocked: ${url}`);
+    assert.equal(isAllowedCollectUrl(url, undefined), false, `expected fail-closed without pageUrl: ${url}`);
+    assert.equal(collectCtx.TidCollectTest.isAllowedCollectUrl(url, pub), false, `collect.js parity: ${url}`);
+  }
+
+  // Public IP literals and public domains remain allowed.
+  for (const ok of [
+    'https://scontent.cdninstagram.com/v/photo.jpg',
+    'http://172.32.0.1/photo.jpg',
+    'http://192.169.1.1/photo.jpg',
+    'https://[2606:4700:4700::1111]/photo.jpg',
+    'http://[::ffff:8.8.8.8]/photo.jpg',
+  ]) {
+    assert.equal(isAllowedCollectUrl(ok, pub), true, `expected allowed: ${ok}`);
+    assert.equal(collectCtx.TidCollectTest.isAllowedCollectUrl(ok, pub), true, `collect.js parity: ${ok}`);
+  }
+
+  // Local development / offline test pages may still collect local media.
+  assert.equal(isAllowedCollectUrl('http://127.0.0.1:8080/img/big.jpg', 'http://localhost:8080/page'), true);
+  assert.equal(isAllowedCollectUrl('http://cdn.tt.localhost:8080/v.mp4', 'http://www.tt.localhost:8080/'), true);
+});
+
+test('collect URL policy: extension cookies are restricted to strict same-origin HTTP(S)', () => {
+  assert.equal(canUseExtensionCookies('https://site.example/a.jpg', 'https://site.example/gallery'), true);
+  assert.equal(canUseExtensionCookies('https://bank.example/action', 'https://untrusted.example/gallery'), false);
+  assert.equal(canUseExtensionCookies('https://cdn.site.example/a.jpg', 'https://site.example/gallery'), false);
+  assert.equal(canUseExtensionCookies('http://site.example/a.jpg', 'https://site.example/gallery'), false);
+  assert.equal(canUseExtensionCookies('https://site.example:8443/a.jpg', 'https://site.example/gallery'), false);
+  assert.equal(canUseExtensionCookies('https://site.example/a.jpg', undefined), false);
+});
+
+test('collect: videoFile and validateVideoParts reject disallowed schemes and private hosts from public pages', () => {
+  const pub = 'https://untrusted.example/gallery';
+  const { validateVideoParts } = collectCtx.TidCollectTest;
+  assert.equal(videoFile({ currentSrc: 'file:///etc/passwd', sources: [] }, pub), null);
+  assert.equal(videoFile({ currentSrc: 'http://127.0.0.1:8080/v.mp4', sources: [] }, pub), null);
+  assert.equal(videoFile({ currentSrc: '', sources: ['http://169.254.169.254/v.mp4'] }, pub), null);
+  // Spoofed <base href="http://127.0.0.1:8080/"> cannot bypass pageUrl check.
+  assert.equal(videoFile({ currentSrc: '/secret.mp4', sources: [] }, 'http://127.0.0.1:8080/', pub), null);
+
+  assert.equal(validateVideoParts({ video: 'http://127.0.0.1:8080/v.mp4', audio: null }, pub), null);
+  assert.equal(validateVideoParts({ video: 'file:///tmp/v.mp4', audio: null }, pub), null);
+  assert.equal(validateVideoParts({ video: 'https://cdn.example/v.mp4', audio: 'http://127.0.0.1:8080/a.mp4' }, pub), null);
+  assert.equal(validateVideoParts({ video: 'https://cdn.example/v.mp4', audio: 'file:///tmp/a.mp4' }, pub), null);
+  assert.deepEqual(
+    plain(validateVideoParts({ video: 'https://cdn.example/v.mp4', audio: 'https://cdn.example/a.mp4' }, pub)),
+    { video: 'https://cdn.example/v.mp4', audio: 'https://cdn.example/a.mp4' },
+  );
+});
+
+test('loader: loadImageUrl and loadVideoParts block loopback, link-local, and file:// without invoking fetch', async () => {
+  const serverHits = [];
+  const server = http.createServer((req, res) => {
+    serverHits.push(req.url);
+    res.writeHead(200, { 'content-type': 'image/png' });
+    res.end(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const { port } = server.address();
+
+  const origFetch = globalThis.fetch;
+  const fetchCalls = [];
+  globalThis.fetch = async (url, init) => {
+    fetchCalls.push({ url: String(url), credentials: init?.credentials });
+    return origFetch(url, init);
+  };
+
+  try {
+    const untrustedPage = { id: 42, url: 'https://untrusted.example/gallery' };
+    const r1 = await loadImageUrl(`http://127.0.0.1:${port}/canary-internal`, untrustedPage, 'image');
+    const r2 = await loadImageUrl('http://169.254.169.254/latest/meta-data/', untrustedPage, 'image');
+    const r3 = await loadVideoParts(`http://127.0.0.1:${port}/canary-video.mp4`, `http://127.0.0.1:${port}/canary-audio`, untrustedPage);
+    const r4 = await loadVideoParts('https://cdn.example/ok.mp4', `http://127.0.0.1:${port}/canary-audio`, untrustedPage);
+    const r5 = await loadImageUrl('file:///tmp/canary.png', untrustedPage, 'image');
+    for (const r of [r1, r2, r3, r4, r5]) assert.equal(r.status, 'error');
+    assert.equal(serverHits.length, 0);
+    assert.equal(fetchCalls.length, 0);
+  } finally {
+    globalThis.fetch = origFetch;
+    server.closeAllConnections();
+    server.close();
+  }
+});
+
+test('loader: loadImageUrl never sends credentials:include cross-origin, but keeps it for same-origin', async () => {
+  const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]);
+  const origFetch = globalThis.fetch;
+  const calls = [];
+  globalThis.fetch = async (url, init) => {
+    calls.push({ url: String(url), credentials: init?.credentials });
+    if (init?.credentials === 'include') {
+      return new Response(pngBytes, { status: 200, headers: { 'content-type': 'image/png' } });
+    }
+    return new Response('Unauthorized', { status: 401, statusText: 'Unauthorized' });
+  };
+
+  try {
+    // Cross-origin 401 must NOT retry with credentials: 'include'.
+    const cross = await loadImageUrl('https://bank.example/private.png', { id: 42, url: 'https://untrusted.example/gallery' }, 'image');
+    assert.equal(cross.status, 'error');
+    assert.deepEqual(calls, [{ url: 'https://bank.example/private.png', credentials: 'omit' }]);
+
+    // Same-origin 401 DOES retry with credentials: 'include' and succeeds.
+    calls.length = 0;
+    const same = await loadImageUrl('https://members.example/photo.png', { id: 42, url: 'https://members.example/gallery' }, 'image');
+    assert.equal(same.status, 'ready');
+    assert.equal(same.kind, 'image');
+    assert.equal(same.mime, 'image/png');
+    assert.deepEqual(calls, [
+      { url: 'https://members.example/photo.png', credentials: 'omit' },
+      { url: 'https://members.example/photo.png', credentials: 'include' },
+    ]);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});

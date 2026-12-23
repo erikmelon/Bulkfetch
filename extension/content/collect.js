@@ -22,6 +22,116 @@
     try { return new URL(u, base).href; } catch { return u; }
   }
 
+  function isPrivateIPv4(a, b, c) {
+    if (a === 0 || a === 10 || a === 127 || a >= 224) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 0 && c === 0) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 198 && (b === 18 || b === 19)) return true;
+    return false;
+  }
+
+  function parseIPv4(host) {
+    const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+    if (!m) return null;
+    const octets = m.slice(1).map(Number);
+    return octets.some((n) => n < 0 || n > 255) ? null : octets;
+  }
+
+  function parseIPv6(addr) {
+    const clean = addr.split('%')[0].toLowerCase();
+    if (!clean) return null;
+    const halves = clean.split('::');
+    if (halves.length > 2) return null;
+    const parseSide = (side) => {
+      if (!side) return [];
+      const parts = side.split(':');
+      const words = [];
+      for (let i = 0; i < parts.length; i++) {
+        const part = parts[i];
+        if (part.includes('.')) {
+          if (i !== parts.length - 1) return null;
+          const v4 = parseIPv4(part);
+          if (!v4) return null;
+          words.push((v4[0] << 8) | v4[1], (v4[2] << 8) | v4[3]);
+        } else {
+          if (!/^[0-9a-f]{1,4}$/.test(part)) return null;
+          words.push(Number.parseInt(part, 16));
+        }
+      }
+      return words;
+    };
+    const left = parseSide(halves[0]);
+    const right = halves.length === 2 ? parseSide(halves[1]) : [];
+    if (!left || !right) return null;
+    if (halves.length === 1) return left.length === 8 ? left : null;
+    const missing = 8 - (left.length + right.length);
+    return missing < 1 ? null : [...left, ...Array(missing).fill(0), ...right];
+  }
+
+  function isPrivateIPv6(addr) {
+    const w = parseIPv6(addr);
+    if (!w) return true;
+    if (w.every((x) => x === 0)) return true;
+    const prefixZero6 = w[0] === 0 && w[1] === 0 && w[2] === 0 && w[3] === 0 && w[4] === 0 && w[5] === 0;
+    if (prefixZero6 && w[6] === 0 && w[7] === 1) return true;
+    if (w[0] === 0 && w[1] === 0 && w[2] === 0 && w[3] === 0 && w[4] === 0 && w[5] === 0xffff) {
+      return isPrivateIPv4(w[6] >> 8, w[6] & 0xff, w[7] >> 8);
+    }
+    if (prefixZero6) return isPrivateIPv4(w[6] >> 8, w[6] & 0xff, w[7] >> 8);
+    if (w[0] === 0x0064 && w[1] === 0xff9b && w[2] === 0 && w[3] === 0 && w[4] === 0 && w[5] === 0) {
+      return isPrivateIPv4(w[6] >> 8, w[6] & 0xff, w[7] >> 8);
+    }
+    if ((w[0] & 0xfe00) === 0xfc00) return true;
+    if ((w[0] & 0xffc0) === 0xfe80) return true;
+    if ((w[0] & 0xffc0) === 0xfec0) return true;
+    if ((w[0] & 0xff00) === 0xff00) return true;
+    return false;
+  }
+
+  function isPrivateOrLocalHost(hostname) {
+    if (typeof hostname !== 'string' || !hostname) return true;
+    const raw = hostname.trim().toLowerCase();
+    if (!raw) return true;
+    if (raw.startsWith('[') && raw.endsWith(']')) return isPrivateIPv6(raw.slice(1, -1));
+    if (raw.includes(':')) return isPrivateIPv6(raw);
+    const host = raw.replace(/\.+$/, '');
+    if (!host) return true;
+    if (host === 'localhost' || host.endsWith('.localhost') || host === 'local' || host.endsWith('.local')) return true;
+    const v4 = parseIPv4(host);
+    return v4 ? isPrivateIPv4(v4[0], v4[1], v4[2]) : false;
+  }
+
+  function parseHttpUrl(url) {
+    if (typeof url !== 'string' || !url) return null;
+    try {
+      const u = new URL(url);
+      if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
+      return u.hostname ? u : null;
+    } catch { return null; }
+  }
+
+  /** Allows only http:/https: URLs and blocks private/local hosts from public pages. */
+  function isAllowedCollectUrl(targetUrl, pageUrl) {
+    const target = parseHttpUrl(targetUrl);
+    if (!target) return false;
+    if (!isPrivateOrLocalHost(target.hostname)) return true;
+    const page = parseHttpUrl(pageUrl);
+    return Boolean(page && isPrivateOrLocalHost(page.hostname));
+  }
+
+  /** Validates video/audio URLs returned by the MAIN-world video data hook. */
+  function validateVideoParts(parts, pageUrl) {
+    if (!parts || typeof parts.video !== 'string') return null;
+    if (!isAllowedCollectUrl(parts.video, pageUrl)) return null;
+    if (parts.audio != null && parts.audio !== '') {
+      if (typeof parts.audio !== 'string' || !isAllowedCollectUrl(parts.audio, pageUrl)) return null;
+    }
+    return parts;
+  }
+
   /**
    * Parses a srcset attribute. Splits only at commas that start a new URL,
    * because Instagram writes "a 1080w,b 750w" and URLs may contain commas.
@@ -67,17 +177,19 @@
    *   sources: the src of each <source> child, in order
    * @returns {{url: string} | {streamed: true} | null}
    */
-  function videoFile(v, base) {
+  function videoFile(v, base, pageUrl = base) {
     if (v.srcObject) return { streamed: true };
     // What plays wins. When Chrome can play none of the <source> files,
     // currentSrc stays empty and the first one is still worth saving.
     const url = v.currentSrc || v.sources.find(Boolean);
     if (!url) return null;
     if (/^(blob|data):/i.test(url)) return { streamed: true };
-    return { url: absUrl(url, base) };
+    const resolved = absUrl(url, base);
+    if (!isAllowedCollectUrl(resolved, pageUrl)) return null;
+    return { url: resolved };
   }
 
-  const api = { parseSrcset, originalVariants, chooseLargest, videoFile };
+  const api = { parseSrcset, originalVariants, chooseLargest, videoFile, isAllowedCollectUrl, validateVideoParts };
   if (typeof chrome === 'undefined' || !chrome.runtime?.id) {
     globalThis.TidCollectTest = api;
     return;
@@ -222,12 +334,14 @@
   /** The image element under the point and every URL the page offers for it. */
   function imageAt(x, y) {
     const base = document.baseURI;
+    const pageUrl = location.href;
     for (const el of document.elementsFromPoint(x, y)) {
       if (el === host) continue;
       const found = new Map();
       const add = (url, shown = false) => {
         if (!url || /^(data|blob):/i.test(url)) return;
         const u = absUrl(url, base);
+        if (!isAllowedCollectUrl(u, pageUrl)) return;
         const c = found.get(u);
         if (c) c.shown ||= shown;
         else found.set(u, { url: u, shown, width: 0, height: 0 });
@@ -247,7 +361,7 @@
           currentSrc: el.currentSrc,
           sources: [...el.querySelectorAll('source')].map((s) => s.getAttribute('src')),
           srcObject: !!el.srcObject,
-        }, base);
+        }, base, pageUrl);
         // A streamed video is the click's target: don't take the poster behind it.
         if (file?.streamed) return { el, streamed: true };
         // The panel's tile reads the video's size itself.
@@ -341,7 +455,7 @@
       function onAnswer(e) {
         let answer;
         try { answer = JSON.parse(e.detail); } catch { return; }
-        if (answer?.id === id) finish(answer.parts && typeof answer.parts.video === 'string' ? answer.parts : null);
+        if (answer?.id === id) finish(validateVideoParts(answer.parts, location.href));
       }
       const timer = setTimeout(() => finish(null), ASK_TIMEOUT_MS);
       addEventListener('tid-video-answer', onAnswer);
