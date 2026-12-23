@@ -1544,6 +1544,477 @@ test('spoofed video/html and image/png responses with HTML bytes are rejected', 
   }
 });
 
+// ------------------------------------------------------------ collect mode badge batching & gating
+function createCollectHarness() {
+  const stats = {
+    layoutDirty: false,
+    forcedFlushes: 0,
+    rectReads: 0,
+    hitTests: 0,
+    videoQueries: 0,
+    writes: 0,
+    rafScheduled: 0,
+    rafCancelled: 0,
+    ops: [],
+    reset() {
+      this.layoutDirty = false;
+      this.forcedFlushes = 0;
+      this.rectReads = 0;
+      this.hitTests = 0;
+      this.videoQueries = 0;
+      this.writes = 0;
+      this.rafScheduled = 0;
+      this.rafCancelled = 0;
+      this.ops = [];
+    },
+  };
+  const markWrite = (kind) => {
+    stats.writes++;
+    stats.layoutDirty = true;
+    stats.ops.push(`W:${kind}`);
+  };
+  const markRead = (kind) => {
+    if (stats.layoutDirty) {
+      stats.forcedFlushes++;
+      stats.layoutDirty = false;
+    }
+    stats.ops.push(`R:${kind}`);
+  };
+
+  class MockClassList {
+    constructor(initial = []) {
+      this._set = new Set(initial);
+    }
+    contains(c) { return this._set.has(c); }
+    toggle(c, force) {
+      markWrite(`class:${c}`);
+      const want = force === undefined ? !this._set.has(c) : Boolean(force);
+      if (want) this._set.add(c);
+      else this._set.delete(c);
+      return want;
+    }
+  }
+
+  class MockElement {
+    constructor(tag = 'div', { id = '', rect = null, attrs = {} } = {}) {
+      this.tagName = tag.toUpperCase();
+      this.attrs = { ...attrs };
+      if (id) this.attrs.id = id;
+      this.parentElement = null;
+      this.children = [];
+      this.isConnected = true;
+      this._rect = rect || { left: 20, top: 20, width: 200, height: 150, right: 220, bottom: 170 };
+      this._textContent = '';
+      this._hidden = false;
+      this._className = '';
+      this.classList = new MockClassList();
+      this._style = { left: '', top: '', width: '', height: '', opacity: '', cssText: '' };
+      this.style = new Proxy(this._style, {
+        set: (t, k, v) => {
+          markWrite(`style.${String(k)}`);
+          t[k] = String(v);
+          return true;
+        },
+      });
+    }
+    get textContent() { return this._textContent; }
+    set textContent(v) { markWrite('textContent'); this._textContent = String(v); }
+    get hidden() { return this._hidden; }
+    set hidden(v) { markWrite('hidden'); this._hidden = Boolean(v); }
+    get className() { return this._className; }
+    set className(v) {
+      this._className = String(v);
+      this.classList = new MockClassList(this._className.split(/\s+/).filter(Boolean));
+    }
+    getAttribute(name) { return name in this.attrs ? this.attrs[name] : null; }
+    setAttribute(name, val) { this.attrs[name] = String(val); }
+    append(...nodes) {
+      for (const n of nodes) {
+        if (n.parentElement) n.parentElement.children = n.parentElement.children.filter((c) => c !== n);
+        n.parentElement = this;
+        this.children.push(n);
+      }
+      markWrite('append');
+    }
+    remove() {
+      if (this.parentElement) {
+        this.parentElement.children = this.parentElement.children.filter((c) => c !== this);
+        this.parentElement = null;
+      }
+      this.isConnected = false;
+      markWrite('remove');
+    }
+    contains(node) {
+      for (let cur = node; cur; cur = cur.parentElement) if (cur === this) return true;
+      return false;
+    }
+    closest() { return null; }
+    querySelectorAll(sel) {
+      if (sel === 'video') stats.videoQueries++;
+      const out = [];
+      const walk = (n) => {
+        for (const c of n.children) {
+          if (sel === 'video' && c.tagName === 'VIDEO') out.push(c);
+          walk(c);
+        }
+      };
+      walk(this);
+      return out;
+    }
+    getBoundingClientRect() {
+      stats.rectReads++;
+      markRead('rect');
+      const r = this._rect;
+      return { left: r.left, top: r.top, width: r.width, height: r.height, right: r.left + r.width, bottom: r.top + r.height };
+    }
+    attachShadow() {
+      const sr = new MockElement('shadow-root');
+      this._shadow = sr;
+      return sr;
+    }
+  }
+  class MockImageElement extends MockElement {
+    constructor(src, rect) {
+      super('img', { rect, attrs: { src } });
+      this.currentSrc = src;
+    }
+  }
+  class MockVideoElement extends MockElement {
+    constructor(src, rect) {
+      super('video', { rect, attrs: { src } });
+      this.currentSrc = src;
+      this.duration = 10;
+      this.videoWidth = 0;
+      this.videoHeight = 0;
+      this.srcObject = null;
+    }
+  }
+  class MockSVGImageElement extends MockElement {}
+  class MockAnchorElement extends MockElement {}
+
+  const winListeners = new Map();
+  const docListeners = new Map();
+  const addL = (map, type, fn) => {
+    if (!map.has(type)) map.set(type, new Set());
+    map.get(type).add(fn);
+  };
+  const remL = (map, type, fn) => {
+    map.get(type)?.delete(fn);
+  };
+  const emitL = (map, type, evt = {}) => {
+    for (const fn of [...(map.get(type) || [])]) fn(evt);
+  };
+
+  let nextTimerId = 1;
+  const intervals = new Map();
+  const timeouts = new Map();
+  let nextRafId = 1;
+  const rafs = new Map();
+
+  let hitTarget = null;
+  let elementsAtPoint = (x, y) => (hitTarget ? [hitTarget] : []);
+  let hostEl = null;
+
+  const doc = {
+    hidden: false,
+    title: 'Test Page',
+    baseURI: 'https://site.test/',
+    documentElement: new MockElement('html'),
+    createElement(tag) {
+      const el = new MockElement(tag);
+      if (!hostEl && tag === 'div') hostEl = el;
+      return el;
+    },
+    elementsFromPoint(x, y) {
+      stats.hitTests++;
+      markRead('hit');
+      return elementsAtPoint(x, y);
+    },
+    addEventListener(t, fn) { addL(docListeners, t, fn); },
+    removeEventListener(t, fn) { remL(docListeners, t, fn); },
+  };
+
+  const msgListeners = new Set();
+  const discListeners = new Set();
+  const posted = [];
+  const port = {
+    onMessage: { addListener: (fn) => msgListeners.add(fn) },
+    onDisconnect: { addListener: (fn) => discListeners.add(fn) },
+    postMessage: (m) => posted.push(m),
+  };
+
+  class MockImage {
+    set src(u) {
+      this._src = u;
+      this.naturalWidth = 800;
+      this.naturalHeight = 600;
+      queueMicrotask(() => this.onload?.());
+    }
+  }
+
+  const ctx = {
+    URL,
+    CustomEvent: class CustomEvent { constructor(type, init = {}) { this.type = type; this.detail = init.detail; } },
+    HTMLImageElement: MockImageElement,
+    HTMLVideoElement: MockVideoElement,
+    SVGImageElement: MockSVGImageElement,
+    HTMLAnchorElement: MockAnchorElement,
+    Image: MockImage,
+    innerWidth: 1200,
+    innerHeight: 800,
+    location: { href: 'https://site.test/feed' },
+    document: doc,
+    chrome: { runtime: { id: 'test-ext', lastError: null, connect: () => port } },
+    getComputedStyle: () => ({ backgroundImage: 'none' }),
+    addEventListener: (t, fn) => addL(winListeners, t, fn),
+    removeEventListener: (t, fn) => remL(winListeners, t, fn),
+    dispatchEvent: () => {},
+    setInterval: (fn, ms) => {
+      const id = nextTimerId++;
+      intervals.set(id, { fn, ms });
+      return id;
+    },
+    clearInterval: (id) => { intervals.delete(id); },
+    setTimeout: (fn, ms) => {
+      const id = nextTimerId++;
+      timeouts.set(id, { fn, ms });
+      return id;
+    },
+    clearTimeout: (id) => { timeouts.delete(id); },
+    requestAnimationFrame: (fn) => {
+      stats.rafScheduled++;
+      const id = nextRafId++;
+      rafs.set(id, fn);
+      return id;
+    },
+    cancelAnimationFrame: (id) => {
+      if (rafs.delete(id)) stats.rafCancelled++;
+    },
+  };
+  ctx.window = ctx;
+  ctx.globalThis = ctx;
+
+  vm.runInNewContext(readFileSync(new URL('../extension/content/collect.js', import.meta.url), 'utf8'), ctx);
+
+  const flushRafs = () => {
+    const fns = [...rafs.values()];
+    rafs.clear();
+    for (const fn of fns) fn(0);
+  };
+  const pollIntervals = () => [...intervals.values()].filter((t) => t.ms === 500);
+  const badges = () => (hostEl?._shadow?.children || []).filter((c) => c.classList.contains('b'));
+
+  async function pickElement(el) {
+    hitTarget = el;
+    const prev = posted.length;
+    emitL(winListeners, 'click', {
+      altKey: true, button: 0, clientX: 50, clientY: 50,
+      preventDefault() {}, stopImmediatePropagation() {},
+    });
+    for (let i = 0; i < 10 && posted.length === prev; i++) await Promise.resolve();
+    hitTarget = null;
+    return posted.at(-1);
+  }
+
+  return {
+    ctx, doc, stats, winListeners, docListeners, intervals, rafs, posted,
+    MockElement, MockImageElement, MockVideoElement,
+    setElementsAtPoint: (fn) => { elementsAtPoint = fn; },
+    sendLabels: (labels) => { for (const fn of msgListeners) fn({ type: 'labels', labels }); },
+    disconnect: () => { for (const fn of discListeners) fn(); },
+    emitWin: (t, e) => emitL(winListeners, t, e),
+    emitDoc: (t, e) => emitL(docListeners, t, e),
+    flushRafs, pollIntervals, badges, pickElement,
+  };
+}
+
+test('collect badges: 100 visible images batch all reads before writes with <= 1 forced flush and skip unchanged writes', async () => {
+  const h = createCollectHarness();
+  const imgs = [];
+  const labels = {};
+  for (let i = 0; i < 100; i++) {
+    const img = new h.MockImageElement(`https://cdn.test/img_${i}.jpg`, { left: 10 + (i % 5) * 200, top: 10 + Math.floor(i / 5) * 30, width: 180, height: 120 });
+    imgs.push(img);
+    await h.pickElement(img);
+    labels[`https://cdn.test/img_${i}.jpg`] = String(i + 1);
+  }
+  h.setElementsAtPoint((x, y) => imgs);
+  h.sendLabels(labels);
+  h.flushRafs();
+
+  // Simulate a scroll frame where page dirtied layout beforehand and images moved by 12px.
+  for (const img of imgs) img._rect.top += 12;
+  h.stats.reset();
+  h.stats.layoutDirty = true;
+  h.emitWin('scroll');
+  h.flushRafs();
+
+  assert.ok(h.stats.forcedFlushes <= 1, `expected <= 1 forced flush, got ${h.stats.forcedFlushes}`);
+  assert.equal(h.stats.rectReads, 100);
+  assert.equal(h.stats.hitTests, 100);
+  const firstWrite = h.stats.ops.findIndex((o) => o.startsWith('W:'));
+  const lastRead = h.stats.ops.findLastIndex((o) => o.startsWith('R:'));
+  assert.ok(firstWrite === -1 || lastRead < firstWrite, 'all DOM reads must precede all DOM writes');
+  assert.equal(h.badges().length, 100);
+  assert.equal(h.badges()[0].style.left, '18px');
+  assert.equal(h.badges()[0].style.top, '30px');
+
+  // Unchanged scroll frame performs 0 DOM writes.
+  h.stats.reset();
+  h.emitWin('scroll');
+  h.flushRafs();
+  assert.equal(h.stats.forcedFlushes, 0);
+  assert.equal(h.stats.writes, 0);
+});
+
+test('collect badges: 50 off-screen images cull before elementsFromPoint with 0 hit-tests and 0 forced flushes', async () => {
+  const h = createCollectHarness();
+  const imgs = [];
+  const labels = {};
+  for (let i = 0; i < 50; i++) {
+    const img = new h.MockImageElement(`https://cdn.test/off_${i}.jpg`, { left: 20, top: 5100 + i * 200, width: 180, height: 120 });
+    imgs.push(img);
+    await h.pickElement(img);
+    labels[`https://cdn.test/off_${i}.jpg`] = String(i + 1);
+  }
+  h.setElementsAtPoint(() => imgs);
+  h.sendLabels(labels);
+  h.flushRafs();
+
+  h.stats.reset();
+  h.emitWin('scroll');
+  h.flushRafs();
+
+  assert.equal(h.stats.hitTests, 0);
+  assert.equal(h.stats.forcedFlushes, 0);
+  assert.equal(h.badges().length, 50);
+  assert.ok(h.badges().every((b) => b.hidden === true));
+
+  // Edge viewport bounds: zero-size, left-of-viewport, right-of-viewport, above-viewport.
+  imgs[0]._rect = { left: 10, top: 10, width: 0, height: 100 };
+  imgs[1]._rect = { left: 10, top: 10, width: 100, height: 0 };
+  imgs[2]._rect = { left: -200, top: 10, width: 200, height: 100 };
+  imgs[3]._rect = { left: 1200, top: 10, width: 200, height: 100 };
+  imgs[4]._rect = { left: 10, top: -100, width: 200, height: 100 };
+  h.stats.reset();
+  h.emitWin('scroll');
+  h.flushRafs();
+  assert.equal(h.stats.hitTests, 0);
+});
+
+test('collect badges: 50 depth-10 videos cache player containers, detect SPA id swaps, and re-scan on disconnect', async () => {
+  const h = createCollectHarness();
+  const videos = [];
+  const containers = [];
+  const labels = {};
+  for (let i = 0; i < 50; i++) {
+    const postId = `100000${String(i).padStart(2, '0')}`;
+    const container = new h.MockElement('div', { id: `post-${postId}` });
+    let cur = container;
+    for (let d = 0; d < 10; d++) {
+      const child = new h.MockElement('div');
+      cur.append(child);
+      cur = child;
+    }
+    const video = new h.MockVideoElement(`https://cdn.test/v_${i}.mp4`, { left: 20, top: 20 + i * 10, width: 300, height: 200 });
+    cur.append(video);
+    containers.push(container);
+    videos.push(video);
+    await h.pickElement(video);
+    labels[`https://cdn.test/v_${i}.mp4`] = String(i + 1);
+  }
+  h.setElementsAtPoint(() => videos);
+  h.sendLabels(labels);
+  h.flushRafs();
+
+  // Subsequent scroll frame performs 0 querySelectorAll('video') calls.
+  h.stats.reset();
+  h.emitWin('scroll');
+  h.flushRafs();
+  assert.equal(h.stats.videoQueries, 0);
+  assert.ok(h.badges().every((b) => b.hidden === false));
+
+  // SPA swap: container id changes -> badge hides without re-scanning ancestors.
+  containers[0].setAttribute('id', 'post-99999999');
+  h.stats.reset();
+  h.emitWin('scroll');
+  h.flushRafs();
+  assert.equal(h.stats.videoQueries, 0);
+  assert.equal(h.badges()[0].hidden, true);
+
+  // Cache invalidation: cached container disconnects -> re-scans once, then caches again.
+  containers[1].isConnected = false;
+  const newContainer = new h.MockElement('div', { id: 'post-88888888' });
+  newContainer.append(videos[1]);
+  h.stats.reset();
+  h.emitWin('scroll');
+  h.flushRafs();
+  assert.ok(h.stats.videoQueries > 0);
+  assert.equal(h.badges()[1].hidden, true);
+
+  h.stats.reset();
+  h.emitWin('scroll');
+  h.flushRafs();
+  assert.equal(h.stats.videoQueries, 0);
+});
+
+test('collect badges: timer and listeners are gated by picked.size and document.hidden and cleaned up on disconnect', async () => {
+  const h = createCollectHarness();
+
+  // Idle startup: no 500ms timer, scroll/resize schedule no frames.
+  assert.equal(h.pollIntervals().length, 0);
+  h.stats.reset();
+  h.emitWin('scroll');
+  h.emitWin('resize');
+  assert.equal(h.stats.rafScheduled, 0);
+
+  // Pick one item: 500ms timer starts.
+  const img = new h.MockImageElement('https://cdn.test/a.jpg', { left: 20, top: 20, width: 200, height: 150 });
+  h.setElementsAtPoint(() => [img]);
+  await h.pickElement(img);
+  h.sendLabels({ 'https://cdn.test/a.jpg': '1' });
+  h.flushRafs();
+  assert.equal(h.pollIntervals().length, 1);
+
+  // Hide tab: timer stops, scroll/resize and forced ticks do 0 layout reads and 0 rAFs.
+  const tickFn = h.pollIntervals()[0].fn;
+  h.doc.hidden = true;
+  h.emitDoc('visibilitychange');
+  assert.equal(h.pollIntervals().length, 0);
+  h.stats.reset();
+  tickFn();
+  h.emitWin('scroll');
+  h.emitWin('resize');
+  assert.equal(h.stats.rafScheduled, 0);
+  assert.equal(h.stats.rectReads, 0);
+  assert.equal(h.stats.hitTests, 0);
+
+  // Return to tab: triggers 1 rAF redraw and restarts 500ms timer.
+  h.doc.hidden = false;
+  h.emitDoc('visibilitychange');
+  assert.equal(h.stats.rafScheduled, 1);
+  assert.equal(h.pollIntervals().length, 1);
+  h.flushRafs();
+
+  // Clear picked items: 500ms timer stops.
+  h.sendLabels({});
+  h.flushRafs();
+  assert.equal(h.pollIntervals().length, 0);
+
+  // Disconnect cleans up visibilitychange listener, timer, and pending rAF.
+  await h.pickElement(img);
+  h.sendLabels({ 'https://cdn.test/a.jpg': '1' });
+  assert.equal(h.pollIntervals().length, 1);
+  assert.equal(h.rafs.size, 1);
+  assert.equal(h.docListeners.get('visibilitychange')?.size, 1);
+  h.disconnect();
+  assert.equal(h.pollIntervals().length, 0);
+  assert.equal(h.rafs.size, 0);
+  assert.equal(h.docListeners.get('visibilitychange')?.size, 0);
+  assert.equal(h.winListeners.get('scroll')?.size, 0);
+  assert.equal(h.winListeners.get('resize')?.size, 0);
+});
+
 // ------------------------------------------------------------ tabFetch (multiplexed port + fast codec)
 import { tabFetch, toBase64, fromBase64 } from '../extension/lib/tabfetch.js';
 
