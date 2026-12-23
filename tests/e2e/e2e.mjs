@@ -87,6 +87,9 @@ async function launch() {
   return { browser, sw, extId };
 }
 
+/** The panel updates names and counts once per frame, so wait for one before reading them. */
+const nextFrame = (page) => page.evaluate(() => new Promise((r) => requestAnimationFrame(() => setTimeout(r))));
+
 async function waitTabsLoaded(sw, windowId) {
   for (let i = 0; i < 100; i++) {
     const pending = await sw.evaluate(async (w) => (await chrome.tabs.query({ windowId: w })).filter((t) => t.status !== 'complete').length, windowId);
@@ -205,6 +208,7 @@ try {
   check('normal web page is greyed out (not-image)', t[5].status === 'not-image', t[5].info);
   check('expired link shows an error tile', t[11].status === 'error', t[11].info);
   check('image tiles show pixel dimensions', t[0].info.startsWith('1080 × 1350 · JPG') && t[1].info.startsWith('1080 × 1080'), t[0].info);
+  await nextFrame(panel);
   const preview = await panel.$eval('#name-preview', (e) => e.textContent);
   check('live preview shows first and last name', preview.includes('House_01.jpg') && preview.includes('House_10.jpg'), preview);
   check('folder remembered from IndexedDB', (await panel.$eval('#folder-name', (e) => e.textContent)) === 'Houses');
@@ -294,6 +298,7 @@ try {
   check('grid refreshes when the tab selection changes', t.length === 3 && t[0].url.includes('/cdn/garden'), t.map((x) => x.status).join(','));
   await panel.click('#prefix', { count: 3 });
   await panel.type('#prefix', 'Garden');
+  await nextFrame(panel);
   t = await tiles(panel);
   check('WebP saved as .webp (also when the server says image/jpeg)', t[0].fname === 'Garden_01.webp' && t[1].fname === 'Garden_02.webp', t.map((x) => x.fname).join(', '));
   check('cookie-protected image loads via in-tab fallback', t[2].status === 'ready' && t[2].fname === 'Garden_03.png', t[2].info);

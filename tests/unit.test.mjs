@@ -1342,6 +1342,8 @@ test('sidepanel: incremental appends skip unchanged tiles, coalesce derived stat
       constructor() { this.naturalWidth = 800; this.naturalHeight = 600; }
       async decode() {}
     });
+    setGlobal('innerHeight', 700);
+    setGlobal('getComputedStyle', () => ({ fontSize: '16px' }));
     setGlobal('indexedDB', {
       open: () => {
         const req = {};
