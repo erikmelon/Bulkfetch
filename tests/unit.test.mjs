@@ -531,6 +531,58 @@ test('video data: data a script assigns (window.__STATE__ = {...}) is read too',
   assert.ok(plain(listsFromText(literal)).some((l) => l.ids.includes('ReelKKK2')));
 });
 
+test('video data: deeply nested JS wrappers around valid JSON extract cleanly without quadratic stalls', () => {
+  const payload = JSON.stringify({
+    meta: { flag: true, empty: null, disabled: false, rate: 1.5e-2, count: 2E+3, note: 'escaped \\"quote\\" and \\\\' },
+    data: { connection: { edges: [{ node: { media: igMedia('ReelNEST1', 14.25, 'n') } }] } },
+  });
+  const depth = 250;
+  const open = '{ fn: function() { return '.repeat(depth);
+  const close = '; } }'.repeat(depth);
+  const script = `// don't break on comment apostrophe {\nwindow.__BOOT__ = ${open}${payload}${' '.repeat(200_000)}${close};`;
+  const t0 = performance.now();
+  const lists = plain(listsFromText(script));
+  const elapsedMs = performance.now() - t0;
+  assert.equal(lists.length, 1);
+  assert.ok(lists[0].ids.includes('ReelNEST1'));
+  assert.ok(lists[0].durations.some((d) => Math.abs(d - 14.25) < 1e-9));
+  assert.equal(lists[0].singles.length, 1);
+  assert.ok(elapsedMs < 1000, `expected linear scan (< 1000 ms), took ${elapsedMs.toFixed(1)} ms`);
+});
+
+test('video data: multiple JSON assignments in one script yield each outermost object once', () => {
+  const script = [
+    `window.__A__ = ${igResponse(igMedia('ReelMMM1', 10, 'm1'))};`,
+    `window.__B__ = ${igResponse(igMedia('ReelMMM2', 20, 'm2'))};`,
+  ].join('\n');
+  const lists = plain(listsFromText(script));
+  assert.equal(lists.length, 2);
+  assert.ok(lists[0].ids.includes('ReelMMM1'));
+  assert.ok(lists[1].ids.includes('ReelMMM2'));
+});
+
+test('video data: non-JSON JS literals with LIST_HINT are skipped while inner valid JSON still extracts', () => {
+  const valid = igResponse(igMedia('ReelNNN1', 12, 'n1'));
+  // Single quotes, template literals, trailing comma, unquoted `true` key, and mismatched brackets.
+  const script = [
+    `const a = { tag: 'MPD', tpl: \`base_url \${1}\` };`,
+    `const b = { true: "MPD", nested: ${valid}, };`,
+    `const c = [ { "bad": "bitrateInfo" ] };`,
+  ].join('\n');
+  const lists = plain(listsFromText(script));
+  assert.equal(lists.length, 1);
+  assert.ok(lists[0].ids.includes('ReelNNN1'));
+});
+
+test('video data: unclosed outer brackets still allow valid inner JSON objects to extract', () => {
+  const valid = igResponse(igMedia('ReelUUU1', 16.5, 'u1'));
+  const script = `function boot() { const cfg = [ { state: ${valid} `;
+  const lists = plain(listsFromText(script));
+  assert.equal(lists.length, 1);
+  assert.ok(lists[0].ids.includes('ReelUUU1'));
+  assert.ok(lists[0].durations.some((d) => Math.abs(d - 16.5) < 1e-9));
+});
+
 test('video data: a thumbnail track in the manifest is not a video', () => {
   const manifest = '<MPD mediaPresentationDuration="PT9S"><Period>'
     + '<AdaptationSet contentType="image" mimeType="image/jpeg"><Representation width="3840" height="2160"><BaseURL>https://cdn.test/v/tiles.jpg</BaseURL></Representation></AdaptationSet>'

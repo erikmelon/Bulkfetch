@@ -196,36 +196,92 @@
     return out;
   }
 
-  /** Where the bracket opened at `start` closes, skipping strings; -1 if it doesn't. */
-  function closingBracket(text, start) {
-    let depth = 0;
-    for (let i = start; i < text.length; i++) {
-      const c = text[i];
-      if (c === '"' || c === "'" || c === '`') {
-        for (i++; i < text.length && text[i] !== c; i++) if (text[i] === '\\') i++;
-      } else if (c === '{' || c === '[') depth++;
-      else if ((c === '}' || c === ']') && --depth === 0) return i;
-    }
-    return -1;
-  }
   /** JSON objects and arrays inside script text that may hold lists. */
   function* jsonIn(text) {
-    const next = (from) => { const i = text.slice(from).search(/[{[]/); return i < 0 ? -1 : from + i; };
-    let misses = 0;
-    for (let i = next(0); i >= 0 && misses < 200;) {
-      const end = closingBracket(text, i);
-      if (end < 0) return;
-      const piece = text.slice(i, end + 1);
-      if (!LIST_HINT.test(piece)) {
-        i = next(end + 1);
+    const len = text.length;
+    const hintRe = new RegExp(LIST_HINT.source, 'g');
+    const findHint = (from) => {
+      hintRe.lastIndex = from;
+      const m = hintRe.exec(text);
+      return m ? m.index : -1;
+    };
+    let nextHint = findHint(0);
+    const stack = [];
+    const candidates = [];
+
+    for (let i = 0; i < len; i++) {
+      if (!stack.length && nextHint < 0) break;
+      if (nextHint === i) {
+        if (stack.length) stack[stack.length - 1].hasHint = true;
+        nextHint = findHint(i + 1);
+      }
+      const c = text[i];
+      if (c === '"' || c === "'" || c === '`') {
+        if (c !== '"' && stack.length) stack[stack.length - 1].maybeJson = false;
+        for (i++; i < len && text[i] !== c; i++) if (text[i] === '\\') i++;
+        if (nextHint >= 0 && nextHint < i) {
+          if (stack.length) stack[stack.length - 1].hasHint = true;
+          nextHint = findHint(i + 1);
+        }
         continue;
       }
-      let value;
-      try { value = JSON.parse(piece); } catch { misses++; }
-      if (value === undefined) i = next(i + 1); // not JSON (a JS literal): look inside it
-      else {
-        yield value;
-        i = next(end + 1);
+      if (c === '/' && (text[i + 1] === '/' || text[i + 1] === '*')) {
+        if (stack.length) stack[stack.length - 1].maybeJson = false;
+        if (text[i + 1] === '/') {
+          const nl = text.indexOf('\n', i + 2);
+          i = nl < 0 ? len - 1 : nl;
+        } else {
+          const end = text.indexOf('*/', i + 2);
+          i = end < 0 ? len - 1 : end + 1;
+        }
+        if (nextHint >= 0 && nextHint <= i) {
+          if (stack.length) stack[stack.length - 1].hasHint = true;
+          nextHint = findHint(i + 1);
+        }
+        continue;
+      }
+      if (c === '{' || c === '[') {
+        stack.push({ open: c, start: i, hasHint: false, maybeJson: true });
+        continue;
+      }
+      if (c === '}' || c === ']') {
+        if (!stack.length) continue;
+        const frame = stack.pop();
+        if (frame.open !== (c === '}' ? '{' : '[')) frame.maybeJson = false;
+        if (stack.length) {
+          const parent = stack[stack.length - 1];
+          if (frame.hasHint) parent.hasHint = true;
+          if (!frame.maybeJson) parent.maybeJson = false;
+        }
+        if (frame.hasHint && frame.maybeJson) candidates.push([frame.start, i]);
+        continue;
+      }
+      if (stack.length && stack[stack.length - 1].maybeJson) {
+        if (c === ' ' || c === '\t' || c === '\n' || c === '\r' || c === ':' || c === ','
+          || (c >= '0' && c <= '9') || c === '-' || c === '+' || c === '.') {
+          continue;
+        }
+        if ((c === 'e' || c === 'E') && i > 0 && text[i - 1] >= '0' && text[i - 1] <= '9') {
+          continue;
+        }
+        if (c === 't' && text.startsWith('true', i)) { i += 3; continue; }
+        if (c === 'f' && text.startsWith('false', i)) { i += 4; continue; }
+        if (c === 'n' && text.startsWith('null', i)) { i += 3; continue; }
+        stack[stack.length - 1].maybeJson = false;
+      }
+    }
+
+    candidates.sort((a, b) => a[0] - b[0]);
+    let skipUntil = -1;
+    let misses = 0;
+    for (const [start, end] of candidates) {
+      if (misses >= 200) break;
+      if (start <= skipUntil) continue;
+      try {
+        yield JSON.parse(text.slice(start, end + 1));
+        skipUntil = end;
+      } catch {
+        misses++;
       }
     }
   }
