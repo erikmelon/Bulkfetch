@@ -123,6 +123,7 @@
     .note { position: fixed; max-width: 296px; padding: 6px 10px; box-sizing: border-box;
             border: 2px solid #fff; border-radius: 12px; background: #111113; color: #ececef;
             font: 13px/1.35 system-ui, sans-serif; box-shadow: 0 2px 8px rgba(0,0,0,.4); }
+    @media (prefers-reduced-motion: reduce) { .flash { transition: none; } }
   </style>`;
   document.documentElement.append(host);
   const badges = new Map();

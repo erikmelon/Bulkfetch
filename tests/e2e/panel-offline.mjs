@@ -314,6 +314,16 @@ try {
   const moving = await panel.evaluate(() => [['.tile'], ['.switch-track'], ['.switch-track', '::after'], ['.progress-fill']]
     .filter(([sel, pseudo]) => getComputedStyle(document.querySelector(sel), pseudo).transitionProperty !== 'none').map((x) => x.join('')));
   check('[new] no transitions under reduced motion', moving.length === 0, moving.join(', '));
+  const loadingAnim = await panel.evaluate(() => {
+    const tile = document.querySelector('#grid .tile');
+    const wasLoading = tile.classList.contains('loading');
+    tile.classList.add('loading');
+    const style = getComputedStyle(tile.querySelector('.thumb'), '::after');
+    const result = { animationName: style.animationName, borderTopStyle: style.borderTopStyle };
+    tile.classList.toggle('loading', wasLoading);
+    return result;
+  });
+  check('[new] no animations under reduced motion', loadingAnim.animationName === 'none', JSON.stringify(loadingAnim));
   await cdp.send('Emulation.setEmulatedMedia', { features: [] });
 
   // ---------------------------------------------------------------- ticking and moving with the keyboard

@@ -368,7 +368,8 @@ dialog .secondary { background: var(--color-surface-container-highest); }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  *, ::before, ::after { transition: none !important; }
+  *, ::before, ::after { animation: none !important; transition: none !important; }
+  .tile.loading .thumb::after { border: 3px dashed var(--color-primary); }
 }
 
 /* A contrast theme repaints backgrounds in the page's colour, which would hide
