@@ -60,7 +60,10 @@ test('image types come from bytes, not from the URL or a wrong header', () => {
   assert.deepEqual(resolveType(str('<html>'), 'text/html; charset=utf-8'), { mime: 'text/html', kind: null, isImage: false, sniffed: false });
   assert.equal(extensionFor('image/jpeg'), 'jpg');
   assert.equal(extensionFor('image/svg+xml'), 'svg');
-  assert.equal(extensionFor('image/x-portable-pixmap'), 'porta');
+  assert.equal(extensionFor('image/x-portable-pixmap'), null);
+  assert.equal(extensionFor('video/html'), null);
+  assert.equal(extensionFor('video/exe'), null);
+  assert.equal(extensionFor('__proto__'), null);
 });
 
 test('Instagram oe parameter is read as an expiry time', () => {
@@ -112,6 +115,9 @@ test('VSCO URLs: original without ?w=, thumbnail, extension, media id', () => {
   assert.equal(extFromUrl('https://im.vsco.co/a/b/IMG_1.PNG'), 'png');
   assert.equal(extFromUrl('https://im.vsco.co/a/b/photo.jpeg'), 'jpg');
   assert.equal(extFromUrl('https://im.vsco.co/a/b/noext'), 'jpg');
+  assert.equal(extFromUrl('https://im.vsco.co/a/b/file.html'), 'jpg');
+  assert.equal(extFromUrl('https://im.vsco.co/a/b/file.exe'), 'jpg');
+  assert.equal(extFromUrl('https://im.vsco.co/a/b/file.svg'), 'jpg');
   assert.equal(mediaIdFromHref('/testaccount88/media/690d409d9131a7adc1e970bf'), '690d409d9131a7adc1e970bf');
 });
 
@@ -697,14 +703,26 @@ test('writeFile: a Response is streamed in chunks, with progress against Content
 test('writeFile: total is unknown (0) for compressed or unsized bodies; a ReadableStream takes an explicit total', async () => {
   const dir = fakeDir();
   let last;
-  await writeFile(dir, 'a.bin', new Response(chunked(bytesOf(50), 20), { headers: { 'content-length': '30', 'content-encoding': 'gzip' } }),
+  await writeFile(dir, 'a.mp4', new Response(chunked(bytesOf(50), 20), { headers: { 'content-length': '30', 'content-encoding': 'gzip' } }),
     { onProgress: (...a) => { last = a; } });
   assert.deepEqual(last, [50, 0]);
-  await writeFile(dir, 'b.bin', new Response(chunked(bytesOf(50), 20)), { onProgress: (...a) => { last = a; } });
+  await writeFile(dir, 'b.mp4', new Response(chunked(bytesOf(50), 20)), { onProgress: (...a) => { last = a; } });
   assert.deepEqual(last, [50, 0]);
-  await writeFile(dir, 'c.bin', chunked(bytesOf(50), 20), { total: 50, onProgress: (...a) => { last = a; } });
+  await writeFile(dir, 'c.mp4', chunked(bytesOf(50), 20), { total: 50, onProgress: (...a) => { last = a; } });
   assert.deepEqual(last, [50, 50]);
-  assert.deepEqual(dir.files.get('c.bin'), bytesOf(50));
+  assert.deepEqual(dir.files.get('c.mp4'), bytesOf(50));
+});
+
+test('writeFile: refuses file names outside the allowlisted media extensions', async () => {
+  const dir = fakeDir();
+  for (const bad of ['House_01.html', 'House_01.HTML', 'House_01.exe', 'House_01.bin', 'House_01', 'House_01.jpg.html']) {
+    await assert.rejects(writeFile(dir, bad, new Blob([bytesOf(10)])), /unsupported file type/i);
+    assert.equal(dir.files.has(bad), false);
+  }
+  const src = chunked(bytesOf(100), 20);
+  await assert.rejects(writeFile(dir, 'evil.html', src), /unsupported file type/i);
+  assert.equal(src.state.cancelled, true);
+  assert.equal(dir.files.size, 0);
 });
 
 test('writeFile: a download that breaks off leaves no new file and keeps an old one', async () => {
@@ -815,7 +833,7 @@ test('sizeProgress: MB with one decimal, "of" only when the total is known', asy
 
 // ------------------------------------------------------------ videos in tabs
 import { sniffVideoType } from '../extension/lib/imagetype.js';
-import { loadTabImage } from '../extension/lib/loader.js';
+import { loadTabImage, loadImageUrl } from '../extension/lib/loader.js';
 import { formatDuration, formatSize, itemNoun } from '../extension/lib/naming.js';
 import http from 'node:http';
 
@@ -828,12 +846,21 @@ test('video containers are recognised from their first bytes', () => {
   assert.equal(sniffVideoType(box(0x18, 'ftypmp42', [0, 0, 0, 0], 'mp42isom')), 'video/mp4');
   assert.equal(sniffVideoType(box(0x18, 'ftypdash', [0, 0, 0, 0], 'iso6mp41')), 'video/mp4');
   assert.equal(sniffVideoType(box(0x14, 'ftypqt  ', [0, 0, 2, 0], 'qt  ')), 'video/quicktime');
+  assert.equal(sniffVideoType(box(0x14, 'ftypM4V ', [0, 0, 0, 0], 'M4V ')), 'video/x-m4v');
   assert.equal(sniffVideoType(box(0x14, 'ftyp3gp4', [0, 0, 0, 0], '3gp4')), 'video/3gpp');
   assert.equal(sniffVideoType(ebml('webm')), 'video/webm');
   assert.equal(sniffVideoType(ebml('matroska')), 'video/x-matroska');
   assert.equal(sniffVideoType(enc('RIFF\0\0\0\0AVI LIST')), 'video/x-msvideo');
-  // Not videos: audio-only MP4, HEIC/AVIF images, a web page.
+  assert.equal(sniffVideoType(new Uint8Array([0x4f, 0x67, 0x67, 0x53, 0x00, 0x02, ...new Uint8Array(22), 0x80, ...enc('theora')])), 'video/ogg');
+  assert.equal(sniffVideoType(new Uint8Array([0x00, 0x00, 0x01, 0xba, 0x44, 0x00, 0x04, 0x00, 0x04, 0x01, 0x01, 0x89])), 'video/mpeg');
+  const mpegTs = new Uint8Array(188 * 2 + 1);
+  mpegTs[0] = 0x47;
+  mpegTs[188] = 0x47;
+  mpegTs[376] = 0x47;
+  assert.equal(sniffVideoType(mpegTs), 'video/mp2t');
+  // Not videos: audio-only MP4/Ogg, HEIC/AVIF images, a web page.
   assert.equal(sniffVideoType(box(0x14, 'ftypM4A ', [0, 0, 0, 0], 'M4A ')), null);
+  assert.equal(sniffVideoType(new Uint8Array([0x4f, 0x67, 0x67, 0x53, 0x00, 0x02, ...new Uint8Array(22), ...enc('OpusHead')])), null);
   assert.equal(sniffVideoType(box(0x18, 'ftypheic', [0, 0, 0, 0], 'mif1heic')), null);
   assert.equal(sniffVideoType(box(0x1c, 'ftypavif', [0, 0, 0, 0], 'avifmif1miaf')), null);
   assert.equal(sniffVideoType(enc('<!doctype html>')), null);
@@ -842,7 +869,9 @@ test('video containers are recognised from their first bytes', () => {
 test('resolveType tells images and videos apart; the bytes win over the header', () => {
   const mp4 = box(0x18, 'ftypisom', [0, 0, 2, 0], 'isommp41');
   assert.deepEqual(resolveType(mp4, 'image/jpeg'), { mime: 'video/mp4', kind: 'video', isImage: false, sniffed: true });
-  assert.deepEqual(resolveType(enc('????'), 'video/webm'), { mime: 'video/webm', kind: 'video', isImage: false, sniffed: false });
+  assert.deepEqual(resolveType(enc('????'), 'video/webm'), { mime: 'video/webm', kind: null, isImage: false, sniffed: false });
+  assert.deepEqual(resolveType(enc('<!doctype html><p>INERT_CANARY</p>'), 'video/html'), { mime: 'video/html', kind: null, isImage: false, sniffed: false });
+  assert.deepEqual(resolveType(enc('<!doctype html><p>INERT_CANARY</p>'), 'image/png'), { mime: 'image/png', kind: null, isImage: false, sniffed: false });
   assert.equal(resolveType(new Uint8Array([0xff, 0xd8, 0xff, 0xe0]), 'video/mp4').kind, 'image');
   assert.equal(resolveType(enc('<html>'), 'text/html').kind, null);
   assert.equal(resolveType(box(0x14, 'ftypM4A ', [0, 0, 0, 0], 'M4A '), 'audio/mp4').kind, null);
@@ -850,12 +879,16 @@ test('resolveType tells images and videos apart; the bytes win over the header',
 
 test('video extensions come from the container', () => {
   assert.equal(extensionFor('video/mp4'), 'mp4');
+  assert.equal(extensionFor('video/x-m4v'), 'm4v');
   assert.equal(extensionFor('video/quicktime'), 'mov');
   assert.equal(extensionFor('video/webm'), 'webm');
   assert.equal(extensionFor('video/x-matroska'), 'mkv');
   assert.equal(extensionFor('video/3gpp'), '3gp');
   assert.equal(extensionFor('video/x-msvideo'), 'avi');
-  assert.equal(extensionFor('video/x-flv'), 'flv');
+  assert.equal(extensionFor('video/mpeg'), 'mpg');
+  assert.equal(extensionFor('video/mp2t'), 'ts');
+  assert.equal(extensionFor('video/ogg'), 'ogv');
+  assert.equal(extensionFor('video/x-flv'), null);
 });
 
 test('formatSize: KB below 1 MB, then MB and GB', () => {
@@ -911,6 +944,31 @@ test('a tab showing a video becomes a video item without downloading the whole f
     assert.equal(result.blob, undefined);
     await sleepMs(200);
     assert.equal(closedEarly, true);
+  } finally {
+    server.closeAllConnections();
+    server.close();
+  }
+});
+
+test('spoofed video/html and image/png responses with HTML bytes are rejected', async () => {
+  const server = http.createServer((req, res) => {
+    const ct = req.url === '/img' ? 'image/png' : 'video/html';
+    res.writeHead(200, { 'content-type': ct });
+    res.end('<!doctype html><p>INERT_CANARY</p>');
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  try {
+    const tabResult = await loadTabImage({ id: 1, url: `${base}/vid` });
+    assert.notEqual(tabResult.status, 'ready');
+    assert.equal(tabResult.status, 'not-image');
+
+    const collectVideo = await loadImageUrl(`${base}/vid`, { id: 1, url: `${base}/vid` }, 'video');
+    assert.notEqual(collectVideo.status, 'ready');
+
+    const tabImg = await loadTabImage({ id: 1, url: `${base}/img` });
+    assert.notEqual(tabImg.status, 'ready');
+    assert.equal(tabImg.status, 'not-image');
   } finally {
     server.closeAllConnections();
     server.close();

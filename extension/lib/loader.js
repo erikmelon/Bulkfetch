@@ -162,14 +162,15 @@ async function fetchDirect(url, fetchFile = withoutCookies) {
     return interrupted(err);
   }
   const type = resolveType(peeked.head, res.headers.get('content-type'));
-  if (type.kind === 'video') {
+  const ext = type.sniffed ? extensionFor(type.mime) : null;
+  if (type.kind === 'video' && ext) {
     peeked.stream.cancel().catch(() => {});
     return {
-      status: 'ready', kind: 'video', mime: type.mime, ext: extensionFor(type.mime),
+      status: 'ready', kind: 'video', mime: type.mime, ext,
       size: bodySize(res), remoteUrl: url, fetchFile, source: 'direct',
     };
   }
-  if (!type.isImage) {
+  if (!type.isImage || !ext) {
     peeked.stream.cancel().catch(() => {});
     return { status: 'not-image', httpStatus: res.status, mime: normalizeMime(res.headers.get('content-type')) };
   }

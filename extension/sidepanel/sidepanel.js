@@ -4,7 +4,7 @@ import {
 } from '../lib/naming.js';
 import { loadTabImage, loadImageUrl, loadVideoParts } from '../lib/loader.js';
 import { joinTracks } from '../lib/mux.js';
-import { resolveType } from '../lib/imagetype.js';
+import { extensionFor, resolveType } from '../lib/imagetype.js';
 import * as folder from '../lib/folder.js';
 import * as vsco from '../lib/vsco.js';
 import * as vscoTab from '../lib/vsco-tab.js';
@@ -769,11 +769,13 @@ async function openRemote(url, { kind, fetchFile, signal }) {
   if (!res.ok) throw new Error(`Could not download ${what} (HTTP ${res.status})`);
   if (!res.body) throw new Error(`The file for ${what} is empty`);
   const { head, stream } = await peekBytes(res.body, 1024);
-  if (resolveType(head, res.headers.get('content-type')).kind !== kind) {
+  const recheck = resolveType(head, res.headers.get('content-type'));
+  const ext = recheck.sniffed && recheck.kind === kind ? extensionFor(recheck.mime) : null;
+  if (!ext) {
     stream.cancel().catch(() => {});
     throw new Error(kind === 'video' ? 'The link no longer gives a video' : 'The original file is not an image');
   }
-  return { stream, total: bodySize(res) };
+  return { stream, total: bodySize(res), ext };
 }
 
 function describeWriteError(err) {
@@ -906,6 +908,7 @@ async function onDownload() {
       const label = `Saving ${i + 1} of ${plan.length} — ${name}`;
       showProgress(i, plan.length, label);
       let idle = null;
+      let saveName = name;
       try {
         let data = item.blob;
         let total = 0;
@@ -922,13 +925,16 @@ async function onDownload() {
             });
             total = item.size || 0;
           } else {
-            ({ stream: data, total } = await openRemote(item.remoteUrl, { kind: item.kind, fetchFile: item.fetchFile, signal: idle.signal }));
+            const remote = await openRemote(item.remoteUrl, { kind: item.kind, fetchFile: item.fetchFile, signal: idle.signal });
+            data = remote.stream;
+            total = remote.total;
+            saveName = name.includes('.') ? name.replace(/\.[^.]+$/, `.${remote.ext}`) : `${name}.${remote.ext}`;
           }
         }
         let painted = 0;
         // If this panel closes before the file is written, the next one removes the empty file Chrome leaves.
-        await folder.noteUnfinished(dir, name);
-        await folder.writeFile(dir, name, data, {
+        await folder.noteUnfinished(dir, saveName);
+        await folder.writeFile(dir, saveName, data, {
           total,
           onProgress: (written, size) => {
             idle?.touch();
@@ -942,8 +948,8 @@ async function onDownload() {
         });
         saved++;
       } catch (err) {
-        console.error('Write failed', name, err);
-        failures.push({ label: `${name} (${tabLabel(item)})`, reason: describeWriteError(err) });
+        console.error('Write failed', saveName, err);
+        failures.push({ label: `${saveName} (${tabLabel(item)})`, reason: describeWriteError(err) });
       } finally {
         idle?.done();
       }
