@@ -263,7 +263,8 @@ async function refresh() {
   const single = highlighted.length <= 1;
 
   const offerTab = single ? (highlighted[0] || tabs.find((t) => t.active)) : null;
-  const username = offerTab ? vsco.parseGalleryUrl(offerTab.url || offerTab.pendingUrl || '') : null;
+  const offerUrl = offerTab ? (offerTab.pendingUrl || offerTab.url || '') : '';
+  const username = offerUrl ? vsco.parseGalleryUrl(offerUrl) : null;
   state.vscoOffer = username ? { tabId: offerTab.id, username } : null;
   // VSCO mode lasts while its tab is the only selected tab, even if that tab
   // moves to another page of the site (e.g. opens a photo), but not to
@@ -304,7 +305,9 @@ const tabKey = (tabId) => `tab:${tabId}`;
 
 function isSameGallery(v, tab, username) {
   if (!tab || tab.id !== v.tabId) return false;
-  return !username || username.toLowerCase() === v.username.toLowerCase();
+  if (tab.pendingUrl && !vsco.isVscoUrl(tab.pendingUrl)) return false;
+  if (username) return username.toLowerCase() === v.username.toLowerCase();
+  return vsco.isVscoUrl(tab.pendingUrl || tab.url || '');
 }
 
 /** Sets the natural order; a custom order keeps its arrangement and gets new keys at the end. */
@@ -723,9 +726,8 @@ function showProgress(done, total, text) {
   els.progressText.textContent = text;
 }
 
-function askConflict(conflicts, existingNames, folderName) {
+function askConflict(conflicts, highest, folderName) {
   const s = state.settings;
-  const highest = highestNumber(existingNames, s);
   const first = highest === null ? s.start : Math.max(s.start, highest + 1);
   els.conflictText.textContent = conflicts.length === 1
     ? `This name already exists in “${folderName}”:`
@@ -888,11 +890,13 @@ async function onDownload() {
     const names = planNames(items, state.settings);
     const conflicts = findConflicts(names, existing);
     let choice = 'overwrite';
+    let highest;
     if (conflicts.length) {
-      choice = await askConflict(conflicts, existing, dir.name);
+      highest = highestNumber(existing, state.settings);
+      choice = await askConflict(conflicts, highest, dir.name);
       if (choice === 'cancel') return;
     }
-    const plan = resolvePlan(items, state.settings, existing, choice);
+    const plan = resolvePlan(items, state.settings, existing, choice, { highest });
 
     let saved = 0;
     let skippedExisting = 0;

@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Higher-contrast controls and focus indicators.** Input fields, secondary buttons, dropdowns, segmented options, the download progress track, placeholder text, and checked focus rings now meet WCAG 2.2 AA contrast in both light and dark themes. In collect mode, the selection flash adds a dark outer ring so it stays visible on light pages as well as dark ones.
+
 ## 1.7.1 — 2026-12-22
 
 - **New look for the badges and messages on pages** in collect mode, to match the panel: dark with a white ring, so they show on light pages, dark pages and busy photos.

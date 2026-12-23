@@ -118,11 +118,12 @@
     .b.muted { color: #a8a8b2; }
     .b.loading { background: #243b6b; color: #dce6ff; }
     .b.err { background: #fa746f; color: #490006; }
-    .flash { position: fixed; border: 3px solid #7da6ff; border-radius: 4px; box-sizing: border-box;
-             transition: opacity .5s; }
+    .flash { position: fixed; border: 3px solid #7da6ff; outline: 2px solid #111113; border-radius: 4px;
+             box-sizing: border-box; transition: opacity .5s; }
     .note { position: fixed; max-width: 296px; padding: 6px 10px; box-sizing: border-box;
             border: 2px solid #fff; border-radius: 12px; background: #111113; color: #ececef;
             font: 13px/1.35 system-ui, sans-serif; box-shadow: 0 2px 8px rgba(0,0,0,.4); }
+    @media (prefers-reduced-motion: reduce) { .flash { transition: none; } }
   </style>`;
   document.documentElement.append(host);
   const badges = new Map();
