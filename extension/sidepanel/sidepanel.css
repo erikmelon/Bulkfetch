@@ -71,6 +71,7 @@ body {
   font: 13px/18px system-ui, sans-serif;
 }
 .top, .strip, .actions { flex: none; padding: 6px var(--margin); }
+main { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 
 h2 { font-size: 13px; line-height: 18px; margin: 0; font-weight: 600; }
 p { margin: 0; }
