@@ -196,6 +196,34 @@
     return out;
   }
 
+  const REGEX_MAX = 1000;
+  /**
+   * Where the regular expression opened by the "/" at `start` ends, or -1 when
+   * that "/" divides. Without this, the end of /^https?:\/\// reads as a comment
+   * and /"/ as the start of a string, and the rest of the line is lost.
+   */
+  function regexEnd(text, start) {
+    let p = start - 1;
+    while (p >= 0 && /\s/.test(text[p])) p--;
+    const before = text.slice(Math.max(0, p - 10), p + 1);
+    // After a value a "/" divides; after an operator, an opening bracket or a keyword it opens a regex.
+    const afterKeyword = /(?:^|[^\w$.])(?:return|typeof|case|in|of|do|else|void|delete|throw|new)$/.test(before);
+    if (/(?:[\w$\]}"'`.]|\+\+|--)$/.test(before) && !afterKeyword) return -1;
+    let inClass = false;
+    const stop = Math.min(text.length, start + REGEX_MAX);
+    for (let i = start + 1; i < stop && text[i] !== '\n'; i++) {
+      const c = text[i];
+      if (c === '\\') i++;
+      else if (c === '[') inClass = true;
+      else if (c === ']') inClass = false;
+      else if (c === '/' && !inClass) {
+        // ")" may end a value, (a + b) / 2, or a condition, if (x) /re/.test(y).
+        return before.endsWith(')') && !/^[a-z]*\.(?:test|exec)\(/.test(text.slice(i + 1, i + 20)) ? -1 : i;
+      }
+    }
+    return -1;
+  }
+
   /** JSON objects and arrays inside script text that may hold lists. */
   function* jsonIn(text) {
     const len = text.length;
@@ -239,6 +267,15 @@
           nextHint = findHint(i + 1);
         }
         continue;
+      }
+      if (c === '/') {
+        const end = regexEnd(text, i);
+        if (end > 0) {
+          if (stack.length) stack[stack.length - 1].maybeJson = false;
+          i = end;
+          if (nextHint >= 0 && nextHint <= i) nextHint = findHint(i + 1);
+          continue;
+        }
       }
       if (c === '{' || c === '[') {
         stack.push({ open: c, start: i, hasHint: false, maybeJson: true });

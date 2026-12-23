@@ -537,6 +537,20 @@ test('video data: data a script assigns (window.__STATE__ = {...}) is read too',
   assert.ok(plain(listsFromText(literal)).some((l) => l.ids.includes('ReelKKK2')));
 });
 
+test('video data: regular expressions before the data on the same line do not hide it', () => {
+  const data = `window.__STATE__ = ${igResponse(igMedia('ReelRGX1', 9, 'r'))};`;
+  for (const code of [
+    'u.replace(/^https?:\\/\\//, "");', // its end looks like a comment
+    's.replace(/"/g, "");', "s.replace(/'/g, '');", 'var q = /[/"]/;', // quotes that open no string
+    'if (x) /"/.test(y);', 'return /\\/*"/.test(s);',
+    'x = (a + b) / 2; y = "/";', 'x = a[0] / 2; z = b / 3;', 'x = i++ / 2;', // divisions
+  ]) {
+    for (const script of [`${code}${data}`, `(function () { ${code}${data} })();`]) {
+      assert.equal(plain(listsFromText(script)).length, 1, script.slice(0, 60));
+    }
+  }
+});
+
 test('video data: deeply nested JS wrappers around valid JSON extract cleanly without quadratic stalls', () => {
   const payload = JSON.stringify({
     meta: { flag: true, empty: null, disabled: false, rate: 1.5e-2, count: 2E+3, note: 'escaped \\"quote\\" and \\\\' },
