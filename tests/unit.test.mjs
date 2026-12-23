@@ -1060,6 +1060,380 @@ test('a tab showing a video becomes a video item without downloading the whole f
   }
 });
 
+// ------------------------------------------------------------ sidepanel incremental DOM updates
+test('sidepanel: incremental appends skip unchanged tiles, coalesce derived state, debounce prefix storage, and keep collect labels accurate', async () => {
+  const savedGlobals = new Map();
+  const setGlobal = (key, value) => {
+    if (!savedGlobals.has(key)) savedGlobals.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
+    Object.defineProperty(globalThis, key, { value, configurable: true, writable: true });
+  };
+
+  class MockClassList {
+    constructor(el) { this.el = el; this.set = new Set(); }
+    add(...cls) { for (const c of cls) { this.set.add(c); this.el._tileUpdates++; } }
+    remove(...cls) { for (const c of cls) { this.set.delete(c); this.el._tileUpdates++; } }
+    toggle(c, force) {
+      const next = force === undefined ? !this.set.has(c) : !!force;
+      if (next) this.set.add(c); else this.set.delete(c);
+      this.el._tileUpdates++;
+      return next;
+    }
+    contains(c) { return this.set.has(c); }
+  }
+
+  class MockEl {
+    constructor(tag, id = '') {
+      this.tagName = tag.toUpperCase();
+      this.id = id;
+      this.dataset = {};
+      this.style = { setProperty() {} };
+      this.classList = new MockClassList(this);
+      this.attrs = new Map();
+      this.listeners = new Map();
+      this.children = [];
+      this.parentNode = null;
+      this._tileUpdates = 0;
+      this._runtimeQs = 0;
+      this._created = false;
+      this._textContent = '';
+      this._hidden = false;
+      this._disabled = false;
+      this._checked = false;
+      this._draggable = false;
+      this._title = '';
+      this._value = '';
+      this._loading = 'eager';
+      this.offsetHeight = 80;
+    }
+    get textContent() { return this._textContent; }
+    set textContent(v) { this._textContent = String(v ?? ''); if (this._tile && this._isInfo) this._tile._tileUpdates++; }
+    get hidden() { return this._hidden; }
+    set hidden(v) { this._hidden = !!v; }
+    get disabled() { return this._disabled; }
+    set disabled(v) { this._disabled = !!v; }
+    get checked() { return this._checked; }
+    set checked(v) { this._checked = !!v; }
+    get draggable() { return this._draggable; }
+    set draggable(v) { this._draggable = !!v; this._tileUpdates++; }
+    get title() { return this._title; }
+    set title(v) { this._title = String(v ?? ''); this._tileUpdates++; }
+    get value() { return this._value; }
+    set value(v) { this._value = String(v ?? ''); }
+    get loading() { return this._loading; }
+    set loading(v) { this._loading = String(v); }
+    get src() { return this.attrs.get('src') || ''; }
+    set src(v) { this.attrs.set('src', String(v)); if (this._tile) this._tile._tileUpdates++; }
+    get firstElementChild() { return this.children[0] || null; }
+    get nextElementSibling() {
+      if (!this.parentNode) return null;
+      const i = this.parentNode.children.indexOf(this);
+      return i >= 0 ? this.parentNode.children[i + 1] || null : null;
+    }
+    setAttribute(k, v) { this.attrs.set(k, String(v)); this._tileUpdates++; }
+    getAttribute(k) { return this.attrs.has(k) ? this.attrs.get(k) : null; }
+    hasAttribute(k) { return this.attrs.has(k); }
+    removeAttribute(k) { this.attrs.delete(k); this._tileUpdates++; }
+    addEventListener(type, fn) {
+      if (!this.listeners.has(type)) this.listeners.set(type, []);
+      this.listeners.get(type).push(fn);
+    }
+    dispatchEvent(ev) {
+      for (const fn of this.listeners.get(ev.type) || []) fn(ev);
+    }
+    click() { this.dispatchEvent({ type: 'click', target: this, stopPropagation() {}, preventDefault() {} }); }
+    insertBefore(child, ref) {
+      if (child.parentNode) child.remove();
+      child.parentNode = this;
+      if (!ref) this.children.push(child);
+      else {
+        const idx = this.children.indexOf(ref);
+        if (idx >= 0) this.children.splice(idx, 0, child);
+        else this.children.push(child);
+      }
+      return child;
+    }
+    remove() {
+      if (!this.parentNode) return;
+      const i = this.parentNode.children.indexOf(this);
+      if (i >= 0) this.parentNode.children.splice(i, 1);
+      this.parentNode = null;
+    }
+    replaceChildren(...nodes) {
+      for (const c of [...this.children]) c.remove();
+      for (const n of nodes) this.insertBefore(n, null);
+    }
+    matches() { return false; }
+    load() {}
+    querySelector(sel) {
+      if (this._created) this._runtimeQs++;
+      return this._parts?.[sel] || null;
+    }
+    cloneNode() {
+      const li = new MockEl('li');
+      li._draggable = true;
+      const img = new MockEl('img'); img._tile = li;
+      const video = new MockEl('video'); video._tile = li;
+      const checkbox = new MockEl('input'); checkbox._tile = li; checkbox._checked = true;
+      const info = new MockEl('span'); info._tile = li; info._isInfo = true;
+      const retry = new MockEl('button'); retry._tile = li; retry._hidden = true;
+      const fname = new MockEl('span'); fname._tile = li;
+      const num = new MockEl('span'); num._tile = li;
+      li._parts = {
+        img, video, 'input[type=checkbox]': checkbox, '.info': info, '.retry': retry, '.fname': fname, '.num': num,
+      };
+      return li;
+    }
+  }
+
+  const byId = new Map();
+  const makeEl = (tag, id) => { const el = new MockEl(tag, id); byId.set(id, el); return el; };
+  for (const id of [
+    'counts', 'source', 'use-all', 'use-all-label', 'grid-section', 'grid', 'empty',
+    'toggle-all', 'reset-order', 'prefix', 'separator', 'name-preview', 'name-warning',
+    'folder-name', 'folder-hint', 'choose-folder', 'numbering-button', 'numbering',
+    'actions', 'download', 'progress', 'progress-fill', 'progress-text',
+    'conflict-dialog', 'conflict-text', 'conflict-list', 'conflict-continue',
+    'summary-dialog', 'summary-title', 'summary-text', 'summary-list',
+    'vsco', 'vsco-title', 'vsco-hint', 'vsco-collect', 'vsco-cancel', 'vsco-exit',
+    'vsco-status', 'vsco-note', 'picks', 'picks-clear',
+  ]) makeEl('div', id);
+  const tileTemplate = makeEl('template', 'tile-template');
+  tileTemplate.content = { firstElementChild: new MockEl('li') };
+  const startRadios = [0, 1].map((v) => Object.assign(new MockEl('input'), { name: 'start', value: String(v), checked: v === 1 }));
+  const digitRadios = [1, 2, 3].map((v) => Object.assign(new MockEl('input'), { name: 'digits', value: String(v), checked: v === 2 }));
+
+  const rafQueue = new Map();
+  let rafSeq = 1;
+  const flushRaf = () => {
+    let runs = 0;
+    while (rafQueue.size) {
+      const batch = [...rafQueue.entries()];
+      rafQueue.clear();
+      for (const [, cb] of batch) { runs++; cb(performance.now()); }
+    }
+    return runs;
+  };
+
+  const windowListeners = new Map();
+  const storageWrites = [];
+  let currentTabs = [];
+  let onHighlighted = null;
+  let onConnect = null;
+  let scriptingHandler = async () => [{ result: null }];
+  const origSetTimeout = globalThis.setTimeout;
+  const origFetch = globalThis.fetch;
+  const jpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0, 0x10, 0x4a, 0x46, 0x49, 0x46, 0, 1]);
+
+  try {
+    setGlobal('document', {
+      body: new MockEl('body'),
+      documentElement: new MockEl('html'),
+      getElementById: (id) => byId.get(id) || null,
+      querySelector: (sel) => {
+        const m1 = /^input\[name=(start|digits)\]\[value="(\d+)"\]$/.exec(sel);
+        if (m1) return (m1[1] === 'start' ? startRadios : digitRadios).find((r) => r.value === m1[2]) || null;
+        const m2 = /^input\[name=(start|digits)\]:checked$/.exec(sel);
+        if (m2) return (m2[1] === 'start' ? startRadios : digitRadios).find((r) => r.checked) || null;
+        return null;
+      },
+      querySelectorAll: (sel) => (sel.includes('input[name=start]') ? [...startRadios, ...digitRadios] : []),
+      addEventListener: () => {},
+      createElement: (tag) => new MockEl(tag),
+    });
+    setGlobal('Option', class Option extends MockEl {
+      constructor(label, value) { super('option'); this.label = label; this.value = value; }
+    });
+    setGlobal('ResizeObserver', class { observe() {} });
+    setGlobal('location', { search: '?windowId=1' });
+    setGlobal('window', globalThis);
+    setGlobal('addEventListener', (type, fn) => {
+      if (!windowListeners.has(type)) windowListeners.set(type, []);
+      windowListeners.get(type).push(fn);
+    });
+    setGlobal('requestAnimationFrame', (cb) => { const id = rafSeq++; rafQueue.set(id, cb); return id; });
+    setGlobal('cancelAnimationFrame', (id) => { rafQueue.delete(id); });
+    setGlobal('setTimeout', (fn, ms, ...args) => origSetTimeout(fn, ms === 400 ? 0 : ms, ...args));
+    setGlobal('Image', class {
+      constructor() { this.naturalWidth = 800; this.naturalHeight = 600; }
+      async decode() {}
+    });
+    setGlobal('indexedDB', {
+      open: () => {
+        const req = {};
+        queueMicrotask(() => req.onerror?.());
+        return req;
+      },
+    });
+    setGlobal('fetch', async () => new Response(jpeg, { status: 200, headers: { 'content-type': 'image/jpeg' } }));
+    const origCreateObjectURL = URL.createObjectURL;
+    const origRevokeObjectURL = URL.revokeObjectURL;
+    URL.createObjectURL = () => 'blob:mock';
+    URL.revokeObjectURL = () => {};
+
+    setGlobal('chrome', {
+      windows: { getCurrent: async () => ({ id: 1 }) },
+      storage: {
+        local: {
+          get: async () => ({ settings: { prefix: 'House', separator: '_', start: 1, digits: 2 } }),
+          set: async (data) => { storageWrites.push(structuredClone(data)); },
+        },
+      },
+      tabs: {
+        query: async () => currentTabs,
+        get: async (id) => currentTabs.find((t) => t.id === id),
+        onHighlighted: { addListener: (fn) => { onHighlighted = fn; } },
+        onActivated: { addListener: () => {} },
+        onCreated: { addListener: () => {} },
+        onMoved: { addListener: () => {} },
+        onAttached: { addListener: () => {} },
+        onDetached: { addListener: () => {} },
+        onRemoved: { addListener: () => {} },
+        onUpdated: { addListener: () => {} },
+      },
+      scripting: {
+        executeScript: (opts) => scriptingHandler(opts),
+        unregisterContentScripts: async () => {},
+        registerContentScripts: async () => {},
+      },
+      runtime: {
+        lastError: null,
+        onConnect: { addListener: (fn) => { onConnect = fn; } },
+      },
+    });
+
+    await import('../extension/sidepanel/sidepanel.js');
+    await sleepMs(30);
+    flushRaf();
+
+    // 1. VSCO incremental appends do not re-update unchanged tiles or call querySelector after creation.
+    currentTabs = [{ id: 1, index: 0, highlighted: true, active: true, url: 'https://vsco.co/testuser/gallery', title: 'VSCO' }];
+    onHighlighted({ windowId: 1 });
+    await sleepMs(150);
+    flushRaf();
+
+    const makeBatch = (start, count) => Array.from({ length: count }, (_, i) => {
+      const n = start + i;
+      const id = `m${String(n).padStart(3, '0')}`;
+      return { id, responsiveUrl: `im.vsco.co/1/2/${id}/vsco_${n}.jpg`, isVideo: false, width: 1080, height: 1350 };
+    });
+    const pages = [makeBatch(0, 14), makeBatch(14, 14), makeBatch(28, 14)];
+    let pageIdx = 0;
+    let firstBatchTiles = [];
+    let firstBatchUpdatesBeforePage2 = [];
+    scriptingHandler = async ({ args }) => {
+      if (args.length === 1) {
+        const first = pages[0];
+        const st = {
+          entities: { images: Object.fromEntries(first.map((x) => [x.id, x])), videos: {} },
+          medias: { byId: {}, bySiteId: { 123: { medias: first.map((x) => ({ type: 'image', image: x.id })), nextCursor: 'c1' } } },
+          sites: { siteByUsername: { testuser: { error: '', site: { id: 123, name: 'testuser' } } } },
+        };
+        pageIdx = 1;
+        return [{ result: { text: `window.__PRELOADED_STATE__ = ${JSON.stringify(st)};`, source: 'fetch', httpStatus: 200 } }];
+      }
+      if (pageIdx === 1) {
+        // Snapshot first-page tiles right before page 2 arrives.
+        firstBatchTiles = [...byId.get('grid').children];
+        for (const t of firstBatchTiles) t._created = true;
+        firstBatchUpdatesBeforePage2 = firstBatchTiles.map((t) => t._tileUpdates);
+      }
+      const batch = pages[pageIdx++] || [];
+      const media = batch.map((x) => ({
+        type: 'image',
+        image: { _id: x.id, responsive_url: x.responsiveUrl, is_video: false, width: x.width, height: x.height },
+      }));
+      return [{ result: { httpStatus: 200, json: { media, next_cursor: pageIdx < pages.length ? `c${pageIdx}` : '' } } }];
+    };
+
+    byId.get('vsco-collect').click();
+    for (let i = 0; i < 60 && byId.get('grid').children.length < 42; i++) {
+      await sleepMs(10);
+      flushRaf();
+    }
+    flushRaf();
+
+    const grid = byId.get('grid');
+    assert.equal(grid.children.length, 42);
+    assert.equal(firstBatchTiles.length, 14);
+    assert.deepEqual(
+      firstBatchTiles.map((t) => t._tileUpdates),
+      firstBatchUpdatesBeforePage2,
+      'appending pages 2 and 3 must not re-update unchanged tiles from page 1',
+    );
+    assert.equal(
+      firstBatchTiles.reduce((sum, t) => sum + t._runtimeQs, 0),
+      0,
+      'updateTile and updateDerived must perform zero querySelector calls after tile creation',
+    );
+    assert.equal(grid.children[0]._parts['.fname'].textContent, 'testuser_01.jpg');
+    assert.equal(grid.children[41]._parts['.fname'].textContent, 'testuser_42.jpg');
+
+    // 2. Typing a 10-character prefix coalesces updateDerived to 1 rAF and debounces storage writes to 1 call.
+    byId.get('vsco-exit').click();
+    await sleepMs(30);
+    flushRaf();
+    storageWrites.length = 0;
+
+    const prefixEl = byId.get('prefix');
+    for (let i = 1; i <= 10; i++) {
+      prefixEl.value = 'MyVacation'.slice(0, i);
+      prefixEl.dispatchEvent({ type: 'input', target: prefixEl });
+    }
+    assert.equal(flushRaf(), 1, '10 rapid prefix keystrokes should coalesce into one rAF updateDerived pass');
+    assert.equal(storageWrites.length, 0, 'storage write should be debounced during rapid typing');
+    await sleepMs(300);
+    assert.equal(storageWrites.length, 1, 'typing 10 characters should trigger one debounced storage write');
+    assert.equal(storageWrites[0].settings.prefix, 'MyVacation');
+
+    // Immediate flush on pagehide when a debounced write is pending.
+    storageWrites.length = 0;
+    prefixEl.value = 'FlushMe';
+    prefixEl.dispatchEvent({ type: 'input', target: prefixEl });
+    assert.equal(storageWrites.length, 0);
+    for (const fn of windowListeners.get('pagehide') || []) fn();
+    assert.equal(storageWrites.length, 1, 'pagehide must flush pending debounced settings write');
+    assert.equal(storageWrites[0].settings.prefix, 'FlushMe');
+
+    // 3. Collect mode sends accurate badge labels via sendLabels after addPick, checkbox toggle, and removePick.
+    const posted = [];
+    let onPortMessage = null;
+    onConnect({
+      name: 'tid-collect',
+      sender: { tab: { id: 1, windowId: 1 } },
+      onDisconnect: { addListener: () => {} },
+      onMessage: { addListener: (fn) => { onPortMessage = fn; } },
+      postMessage: (msg) => posted.push(msg),
+    });
+    const urlA = 'https://img.test/a.jpg';
+    const urlB = 'https://img.test/b.jpg';
+    onPortMessage({ type: 'pick', url: urlA, pageUrl: 'https://site.test/1', pageTitle: 'A' });
+    onPortMessage({ type: 'pick', url: urlB, pageUrl: 'https://site.test/1', pageTitle: 'B' });
+    await sleepMs(40);
+    flushRaf();
+    assert.deepEqual(posted.at(-1), { type: 'labels', labels: { [urlA]: '1', [urlB]: '2' } });
+
+    // Untick first tile -> '–' and second renumbers to '1'.
+    const firstBox = grid.children[0]._parts['input[type=checkbox]'];
+    firstBox.checked = false;
+    firstBox.dispatchEvent({ type: 'change', target: firstBox });
+    assert.deepEqual(posted.at(-1), { type: 'labels', labels: { [urlA]: '–', [urlB]: '1' } });
+
+    // Remove first pick -> only second remains as '1'.
+    onPortMessage({ type: 'unpick', url: urlA });
+    flushRaf();
+    assert.deepEqual(posted.at(-1), { type: 'labels', labels: { [urlB]: '1' } });
+
+    URL.createObjectURL = origCreateObjectURL;
+    URL.revokeObjectURL = origRevokeObjectURL;
+  } finally {
+    globalThis.fetch = origFetch;
+    for (const [key, desc] of savedGlobals) {
+      if (desc) Object.defineProperty(globalThis, key, desc);
+      else delete globalThis[key];
+    }
+  }
+});
+
 // ------------------------------------------------------------ tabFetch (multiplexed port + fast codec)
 import { tabFetch, toBase64, fromBase64 } from '../extension/lib/tabfetch.js';
 
@@ -1461,4 +1835,3 @@ test('tabFetch: tab disconnect rejects in-flight requests, evicts bridge, and re
     globalThis.chrome = prevChrome;
   }
 });
-
