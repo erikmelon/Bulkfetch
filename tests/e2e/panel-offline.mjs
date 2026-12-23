@@ -142,6 +142,8 @@ try {
     await panel.click('#prefix', { count: 3 });
     await panel.keyboard.press('Backspace');
     if (prefix) await panel.type('#prefix', prefix);
+    // The panel updates names once per frame.
+    await panel.evaluate(() => new Promise((r) => requestAnimationFrame(() => setTimeout(r))));
   };
   /** Height of the bottom bar, and whether it holds the name and the folder as well as Download. */
   const bar = () => panel.$eval('.actions', (e) => ({

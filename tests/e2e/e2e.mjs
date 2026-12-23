@@ -323,6 +323,7 @@ try {
   await waitSettled(panel, 3);
   await panel.click('#prefix', { count: 3 });
   await panel.type('#prefix', 'House');
+  await nextFrame(panel);
   await panel.click('#grid .tile:nth-child(2) .check input');
   t = await tiles(panel);
   check('unticked tile is skipped and the rest renumber', t[1].fname === 'Skipped' && t[2].fname === 'House_02.jpg', t.map((x) => x.fname).join(', '));

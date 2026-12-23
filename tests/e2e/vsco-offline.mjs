@@ -314,6 +314,8 @@ try {
   // Prefix typed in VSCO mode is used, but not saved as the user's prefix.
   await panel.click('#prefix', { count: 3 });
   await panel.type('#prefix', 'Trip');
+  // The panel updates names once per frame.
+  await panel.evaluate(() => new Promise((r) => requestAnimationFrame(() => setTimeout(r))));
   check('prefix can be changed the normal way', (await tiles())[1].fname === 'Trip_01.jpg');
   await sleep(200);
   check('VSCO prefix not stored as the saved prefix', (await panel.evaluate(async () => (await chrome.storage.local.get('settings')).settings.prefix)) === 'House');
