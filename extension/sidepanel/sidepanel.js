@@ -726,9 +726,8 @@ function showProgress(done, total, text) {
   els.progressText.textContent = text;
 }
 
-function askConflict(conflicts, existingNames, folderName) {
+function askConflict(conflicts, highest, folderName) {
   const s = state.settings;
-  const highest = highestNumber(existingNames, s);
   const first = highest === null ? s.start : Math.max(s.start, highest + 1);
   els.conflictText.textContent = conflicts.length === 1
     ? `This name already exists in “${folderName}”:`
@@ -891,11 +890,13 @@ async function onDownload() {
     const names = planNames(items, state.settings);
     const conflicts = findConflicts(names, existing);
     let choice = 'overwrite';
+    let highest;
     if (conflicts.length) {
-      choice = await askConflict(conflicts, existing, dir.name);
+      highest = highestNumber(existing, state.settings);
+      choice = await askConflict(conflicts, highest, dir.name);
       if (choice === 'cancel') return;
     }
-    const plan = resolvePlan(items, state.settings, existing, choice);
+    const plan = resolvePlan(items, state.settings, existing, choice, { highest });
 
     let saved = 0;
     let skippedExisting = 0;

@@ -58,6 +58,17 @@ function escapeRegExp(s) {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+function namePattern(settings) {
+  const lead = settings.prefix ? escapeRegExp(settings.prefix + settings.separator) : '';
+  return new RegExp(`^${lead}(\\d+)\\.[a-z0-9]{1,5}$`, 'i');
+}
+
+function lowercaseSet(names) {
+  const set = new Set();
+  for (const n of names) set.add(n.toLowerCase());
+  return set;
+}
+
 /**
  * Number in an existing file name that follows this naming pattern, any
  * extension and any number of digits (House_7.png, House_012.jpg ...).
@@ -65,18 +76,19 @@ function escapeRegExp(s) {
  * @returns {number|null}
  */
 export function numberInName(name, settings) {
-  const lead = settings.prefix ? escapeRegExp(settings.prefix + settings.separator) : '';
-  const re = new RegExp(`^${lead}(\\d+)\\.[a-z0-9]{1,5}$`, 'i');
-  const m = re.exec(name);
+  const m = namePattern(settings).exec(name);
   return m ? Number.parseInt(m[1], 10) : null;
 }
 
 /** Highest number among existing names that follow the pattern, or null. */
 export function highestNumber(names, settings) {
+  const re = namePattern(settings);
   let max = null;
   for (const name of names) {
-    const n = numberInName(name, settings);
-    if (n !== null && (max === null || n > max)) max = n;
+    const m = re.exec(name);
+    if (!m) continue;
+    const n = Number.parseInt(m[1], 10);
+    if (max === null || n > max) max = n;
   }
   return max;
 }
@@ -91,27 +103,31 @@ export function planNames(items, settings, firstNumber = settings.start) {
 
 /** Names in the plan that already exist (case-insensitive). */
 export function findConflicts(names, existingNames) {
-  const existing = new Set([...existingNames].map((n) => n.toLowerCase()));
+  const existing = lowercaseSet(existingNames);
   return names.filter((n) => existing.has(n.toLowerCase()));
 }
 
 /**
  * Final write plan after the user's answer to the existing-files prompt.
  * @param {'overwrite'|'skip'|'continue'} choice
+ * @param {{ highest?: number|null }} [options]
  * @returns {{item: any, name: string, action: 'write'|'skip'}[]}
  */
-export function resolvePlan(items, settings, existingNames, choice) {
-  const existing = new Set([...existingNames].map((n) => n.toLowerCase()));
+export function resolvePlan(items, settings, existingNames, choice, { highest } = {}) {
   if (choice === 'continue') {
-    const highest = highestNumber(existingNames, settings);
-    const first = highest === null ? settings.start : Math.max(settings.start, highest + 1);
+    const max = highest === undefined ? highestNumber(existingNames, settings) : highest;
+    const first = max === null ? settings.start : Math.max(settings.start, max + 1);
     return planNames(items, settings, first).map((name, i) => ({ item: items[i], name, action: 'write' }));
   }
-  return planNames(items, settings).map((name, i) => ({
-    item: items[i],
-    name,
-    action: choice === 'skip' && existing.has(name.toLowerCase()) ? 'skip' : 'write',
-  }));
+  if (choice === 'skip') {
+    const existing = lowercaseSet(existingNames);
+    return planNames(items, settings).map((name, i) => ({
+      item: items[i],
+      name,
+      action: existing.has(name.toLowerCase()) ? 'skip' : 'write',
+    }));
+  }
+  return planNames(items, settings).map((name, i) => ({ item: items[i], name, action: 'write' }));
 }
 
 /** "0:42", "1:05", "1:02:03"; '' when the duration is unknown. */
