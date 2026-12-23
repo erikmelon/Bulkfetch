@@ -1,6 +1,8 @@
 // File naming: prefix + separator + zero-padded number + extension,
 // e.g. House_01.jpg. Pure functions, shared by the panel and the tests.
 
+import { isImageExtension } from './imagetype.js';
+
 export const DEFAULT_SETTINGS = Object.freeze({
   prefix: 'House',
   separator: '_',
@@ -101,10 +103,37 @@ export function planNames(items, settings, firstNumber = settings.start) {
   return items.map((item, i) => fileNameFor(settings, firstNumber + i, item.ext));
 }
 
-/** Names in the plan that already exist (case-insensitive). */
-export function findConflicts(names, existingNames) {
-  const existing = lowercaseSet(existingNames);
-  return names.filter((n) => existing.has(n.toLowerCase()));
+const EXTENSION = /\.([a-z0-9]+)$/i;
+
+/**
+ * Looks up which existing files saving an item under a planned name could
+ * replace (case-insensitive). An image whose real type is only known once it
+ * is downloaded (`extMayChange`) can end up with any image extension.
+ */
+function existingFinder(existingNames) {
+  const byName = lowercaseSet(existingNames);
+  const imagesByStem = new Map();
+  for (const n of existingNames) {
+    const ext = EXTENSION.exec(n)?.[1];
+    if (!ext || !isImageExtension(ext)) continue;
+    const stem = n.replace(EXTENSION, '').toLowerCase();
+    imagesByStem.set(stem, [...(imagesByStem.get(stem) ?? []), n]);
+  }
+  return (name, item) => {
+    if (item?.extMayChange) return imagesByStem.get(name.replace(EXTENSION, '').toLowerCase()) ?? [];
+    return byName.has(name.toLowerCase()) ? [name] : [];
+  };
+}
+
+/**
+ * Names in the plan that already exist.
+ * @param {string[]} names
+ * @param {Iterable<string>} existingNames
+ * @param {{extMayChange?: boolean}[]} [items] the items the names are for, in the same order
+ */
+export function findConflicts(names, existingNames, items = []) {
+  const existing = existingFinder(existingNames);
+  return names.flatMap((n, i) => existing(n, items[i]));
 }
 
 /**
@@ -120,11 +149,11 @@ export function resolvePlan(items, settings, existingNames, choice, { highest } 
     return planNames(items, settings, first).map((name, i) => ({ item: items[i], name, action: 'write' }));
   }
   if (choice === 'skip') {
-    const existing = lowercaseSet(existingNames);
+    const existing = existingFinder(existingNames);
     return planNames(items, settings).map((name, i) => ({
       item: items[i],
       name,
-      action: existing.has(name.toLowerCase()) ? 'skip' : 'write',
+      action: existing(name, items[i]).length ? 'skip' : 'write',
     }));
   }
   return planNames(items, settings).map((name, i) => ({ item: items[i], name, action: 'write' }));

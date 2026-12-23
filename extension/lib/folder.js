@@ -95,6 +95,14 @@ export async function listFileNames(handle) {
   return names;
 }
 
+function assertAllowedFileName(name) {
+  const s = String(name || '');
+  const m = /\.([A-Za-z0-9]+)$/.exec(s);
+  if (!m || !isAllowedExtension(m[1])) {
+    throw new Error(`Refused to write unsupported file type: ${s}`);
+  }
+}
+
 /**
  * Writes `data` to `name` in the folder, replacing any existing file.
  *
@@ -112,14 +120,6 @@ export async function listFileNames(handle) {
  * @param {{ onProgress?: (written: number, total: number) => void, total?: number }} [options]
  *   onProgress is called after each streamed chunk; total is 0 when unknown.
  */
-function assertAllowedFileName(name) {
-  const s = String(name || '');
-  const m = /\.([A-Za-z0-9]+)$/.exec(s);
-  if (!m || !isAllowedExtension(m[1])) {
-    throw new Error(`Refused to write unsupported file type: ${s}`);
-  }
-}
-
 export async function writeFile(dirHandle, name, data, { onProgress, total } = {}) {
   try {
     assertAllowedFileName(name);

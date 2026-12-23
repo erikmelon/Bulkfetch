@@ -1019,6 +1019,8 @@ async function onDownload() {
         blob: e.blob, remoteUrl: e.remoteUrl, kind: e.kind === 'video' ? 'video' : 'image', fetchFile: e.fetchFile,
         audioUrl: e.audioUrl, fetchAudio: e.fetchAudio, size: e.size,
         ext: e.ext, title: e.title, url: e.url,
+        // Its extension is only a guess from the link until the file is downloaded.
+        extMayChange: !e.blob && e.kind !== 'video',
       }));
     const failures = shown
       .filter((e) => e.included && e.status === 'error')
@@ -1043,7 +1045,7 @@ async function onDownload() {
     }
 
     const names = planNames(items, state.settings);
-    const conflicts = findConflicts(names, existing);
+    const conflicts = findConflicts(names, existing, items);
     let choice = 'overwrite';
     let highest;
     if (conflicts.length) {
@@ -1085,7 +1087,14 @@ async function onDownload() {
             const remote = await openRemote(item.remoteUrl, { kind: item.kind, fetchFile: item.fetchFile, signal: idle.signal });
             data = remote.stream;
             total = remote.total;
-            saveName = name.includes('.') ? name.replace(/\.[^.]+$/, `.${remote.ext}`) : `${name}.${remote.ext}`;
+            if (remote.ext !== item.ext) {
+              // Only names that may change were checked against the folder's files under any extension.
+              if (!item.extMayChange) {
+                data.cancel().catch(() => {});
+                throw new Error('The link now gives another type of file');
+              }
+              saveName = name.replace(/\.[^.]+$/, `.${remote.ext}`);
+            }
           }
         }
         let painted = 0;

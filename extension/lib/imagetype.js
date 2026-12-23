@@ -35,6 +35,13 @@ const EXTENSIONS = {
 
 export const ALLOWED_EXTENSIONS = Object.freeze(new Set(Object.values(EXTENSIONS)));
 
+const IMAGE_EXTENSIONS = new Set(Object.entries(EXTENSIONS).filter(([mime]) => mime.startsWith('image/')).map(([, ext]) => ext));
+
+/** Whether an image can be saved with this extension. */
+export function isImageExtension(ext) {
+  return IMAGE_EXTENSIONS.has(ext.toLowerCase());
+}
+
 export function isAllowedExtension(ext) {
   return typeof ext === 'string' && ALLOWED_EXTENSIONS.has(ext.toLowerCase());
 }

@@ -24,6 +24,15 @@ test('settings are clamped and prefixes sanitized', () => {
   assert.equal(sanitizePrefix('  ..My/Ho:use*?  '), 'MyHouse');
 });
 
+test('an image whose type may change conflicts with every image of that name', () => {
+  const settings = { prefix: 'House', separator: '_', start: 1, digits: 2 };
+  const items = [{ ext: 'jpg', extMayChange: true }, { ext: 'jpg', extMayChange: true }, { ext: 'jpg' }];
+  const names = planNames(items, settings);
+  const existing = ['house_01.webp', 'House_02.mp4', 'House_03.webp'];
+  assert.deepEqual(findConflicts(names, existing, items), ['house_01.webp']);
+  assert.deepEqual(resolvePlan(items, settings, existing, 'skip').map((p) => p.action), ['skip', 'write', 'write']);
+});
+
 test('existing numbers are found across extensions and case', () => {
   const names = ['House_01.jpg', 'house_14.WEBP', 'House_x.jpg', 'Other_99.jpg', 'House_007.png', '.DS_Store'];
   assert.equal(numberInName('House_14.webp', S), 14);
