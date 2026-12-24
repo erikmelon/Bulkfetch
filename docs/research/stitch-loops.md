@@ -13,7 +13,7 @@ Labels used below:
 
 - **No first-time setup should be needed.** Stitch Loop opened PRs #15–#26 here on 2026-12-23. Add loops to the existing workspace.
 - **Use it for part of the work.** It suits ongoing code health and a "first-time reader" review. It is a poor fit for one-off chores, and nothing in the docs says it can change GitHub settings or check git history.
-- **Add two loops** (text below), and add CI first. Stitch Loop tries to fix failing PR checks, but this repo has none.
+- **Add two loops** (text below), and add CI first. Stitch Loop tries to fix failing PR checks, but this repo had none at the baseline.
 - **Do the rest by hand:** history secret scan, licence choice, branch deletion, repo name, description, topics and visibility.
 - **Finish the security work before going public.** Security PRs and their descriptions become readable to everyone.
 
@@ -30,7 +30,7 @@ Labels used below:
 - On PRs it only responds to people with write access to the repository [tasks].
 - Private and public repos are both supported, up to 5 per workspace [repos].
 
-**Observed in this repo:** all 12 Stitch PRs are merged. There are no GitHub Actions workflows, and `main` is not protected.
+**Observed in this repo:** all 12 Stitch PRs are merged. At the baseline there were no GitHub Actions workflows, and `main` is not protected.
 
 **Inference:** the workspace and GitHub App access still exist. This was not checked, because it needs the owner's Google sign-in.
 
@@ -52,7 +52,7 @@ Labels used below:
 
 ### 1. Add CI first (recommendation)
 
-Add a GitHub Actions workflow that runs `node --test tests/unit.test.mjs` on pull requests. All 101 tests passed locally on 2026-12-24. Without checks, Stitch Loop has no CI result to react to and nothing flags a broken PR.
+Done after this research: `.github/workflows/test.yml` runs `node --test tests/unit.test.mjs` on every pull request and on pushes to `main`. All 101 tests passed locally on 2026-12-24. Without it, Stitch Loop has no CI result to react to and nothing flags a broken PR.
 
 ### 2. Check the connection
 

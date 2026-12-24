@@ -103,7 +103,7 @@ tools/collect-probe.js   console script: lists every size a page offers for an A
 
 ## Tests
 
-- **Unit tests** (naming, conflict handling, image and video type detection, VSCO parsing, collect-mode helpers, reading streamed videos' page data and picking the clicked one, streamed saves): `node --test tests/unit.test.mjs`
+- **Unit tests** (naming, conflict handling, image and video type detection, VSCO parsing, collect-mode helpers, reading streamed videos' page data and picking the clicked one, streamed saves): `node --test tests/unit.test.mjs`. GitHub Actions runs them on every pull request and on pushes to `main`.
 - **End-to-end:** needs Node 22.12 or later. In `tests/e2e`, run `npm install`, then `python3 make_fixtures.py`, then `node e2e.mjs`.
   - The test starts a local image server. It launches Chrome headless, with a throwaway profile and the extension loaded.
   - **Which Chrome:** the first one installed among Google Chrome, Chrome Beta, Chrome Dev and Chrome Canary in `/Applications`. To test a different one, set `CHROME_PATH`, for example:
