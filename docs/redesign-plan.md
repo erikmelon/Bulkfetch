@@ -4,7 +4,7 @@ Written 2026-12-22 against `main` at `5ce700c` (version 1.6.0). Terms such as so
 
 **Goal:** a compact panel where the images get the space. Prefix and folder stay visible; separator, start number and digits go behind a menu.
 
-**Design source:** the Stitch export in `C:\Users\erikm\Dropbox\Coding\stitch_side_panel_media_downloader_redesign\` (outside the repo). It shows the look. Its code is not reused: it depends on remote scripts and fonts, which extension pages block.
+**Design source:** a Stitch export kept outside the repo. It shows the look. Its code is not reused: it depends on remote scripts and fonts, which extension pages block.
 
 ## Decisions
 

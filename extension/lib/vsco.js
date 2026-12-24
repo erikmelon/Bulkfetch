@@ -99,7 +99,7 @@ export function isVscoImageUrl(url) {
   return (u.protocol === 'https:' || u.protocol === 'http:') && !u.username && !u.password && IMAGE_HOSTS.has(u.hostname.toLowerCase());
 }
 
-/** Media id in a link like /user/media/690d409d9131a7adc1e970bf. */
+/** Media id in a link like /user/media/aaaaaaaaaaaaaaaaaaaaaa01. */
 export function mediaIdFromHref(href) {
   const m = /\/media\/([A-Za-z0-9]+)/.exec(String(href || ''));
   return m ? m[1] : null;

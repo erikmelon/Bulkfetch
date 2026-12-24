@@ -1,8 +1,8 @@
 // Live check of VSCO gallery mode against the real vsco.co (needs internet).
-// Run: node vsco-live.mjs [largeGalleryUser]   (opens a visible Chrome window)
-// - testaccount88 (5 photos): collect, save all, check the saved files are
-//   full size (not 480 px wide).
-// - a large public gallery: collect every page, save only 2 files.
+// Run: node vsco-live.mjs <smallGalleryUser> <largeGalleryUser>   (opens a visible Chrome window)
+// - a small public gallery that fits on its first page: collect, save all,
+//   check the saved files are full size (not 480 px wide).
+// - a large public gallery (more than 14 photos): collect every page, save only 2 files.
 // - an account that doesn't exist.
 // The page-scroll fallback is covered by vsco-offline.mjs, not here: it
 // would mean tampering with the real site's pages.
@@ -10,12 +10,17 @@ import puppeteer from 'puppeteer-core';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { parseStateText, readGalleryState } from '../../extension/lib/vsco.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const EXT = path.resolve(HERE, '../../extension');
 const PROFILE = path.join(HERE, 'profile-vsco');
 const SHOTS = path.join(HERE, 'shots');
-const LARGE = process.argv[2] || 'rafaelsotomayorfoto';
+const [SMALL, LARGE] = process.argv.slice(2);
+if (!SMALL || !LARGE) {
+  console.error('Usage: node vsco-live.mjs <smallGalleryUser> <largeGalleryUser>');
+  process.exit(2);
+}
 const CHROME = process.env.CHROME_PATH || await firstExisting([
   '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
   '/Applications/Google Chrome Beta.app/Contents/MacOS/Google Chrome Beta',
@@ -50,8 +55,8 @@ try {
   const extId = new URL(swTarget.url()).host;
 
   const gallery = (u) => `https://vsco.co/${u}/gallery`;
-  const windowId = await sw.evaluate(async (u) => (await chrome.windows.create({ url: u, width: 1400, height: 900 })).id, gallery('testaccount88'));
-  const vscoPage = await (await browser.waitForTarget((t) => t.url().includes('vsco.co/testaccount88'))).page();
+  const windowId = await sw.evaluate(async (u) => (await chrome.windows.create({ url: u, width: 1400, height: 900 })).id, gallery(SMALL));
+  const vscoPage = await (await browser.waitForTarget((t) => t.url().includes(`vsco.co/${SMALL}`))).page();
   await vscoPage.waitForNetworkIdle({ idleTime: 800, timeout: 30000 }).catch(() => {});
 
   const panelUrl = `chrome-extension://${extId}/sidepanel/sidepanel.html?windowId=${windowId}`;
@@ -106,24 +111,31 @@ try {
     return out;
   });
 
-  // ---------------------------------------------------------------- testaccount88
-  check('VSCO section shows only for the gallery tab', (await text('#vsco-title')).includes('@testaccount88'));
+  // ---------------------------------------------------------------- small gallery
+  // What the page itself lists, to compare the panel with.
+  const stateText = await vscoPage.evaluate(() => [...document.scripts].map((s) => s.textContent).find((t) => t.includes('__PRELOADED_STATE__')));
+  const page = readGalleryState(parseStateText(stateText), SMALL);
+  const photos = (page.items || []).filter((i) => i.kind === 'image');
+  const hasVideos = photos.length < (page.items || []).length;
+  check(`${SMALL}: the gallery has photos and fits on its first page`, photos.length > 0 && !page.nextCursor, `${photos.length} photos, status ${page.status}`);
+  if (failures) throw new Error('Choose another small gallery: the checks below need one that fits on its first page.');
+  check('VSCO section shows only for the gallery tab', (await text('#vsco-title')).includes(`@${SMALL}`));
   let r = await collect();
-  check('testaccount88: 5 photos in the grid', r.tiles.length === 5, r.status);
-  check('no videos reported for testaccount88', !/video/.test(r.status), r.status);
+  check(`${SMALL}: every photo is in the grid`, r.tiles.length === photos.length, r.status);
+  check(`${SMALL}: skipped videos are reported only if there are any`, /video/.test(r.status) === hasVideos, r.status);
   check('names default to <username>_NN in gallery order',
-    r.tiles.map((t) => t.fname).join(',') === 'testaccount88_01.jpg,testaccount88_02.jpg,testaccount88_03.jpg,testaccount88_04.jpg,testaccount88_05.jpg',
+    r.tiles.every((t, i) => t.fname.startsWith(`${SMALL}_${String(i + 1).padStart(2, '0')}.`)),
     r.tiles.map((t) => t.fname).join(','));
-  check('gallery order (newest first) as in the page state', r.tiles[0].key === 'vsco:690d409d9131a7adc1e970bf' && r.tiles[4].key === 'vsco:673bd9b510ac28001503f203');
+  check('gallery order (newest first) as in the page state', r.tiles.map((t) => t.key).join() === photos.map((p) => p.key).join());
   check('tiles show 480 px thumbnails', r.tiles.every((t) => t.src.endsWith('?w=480')));
-  check('tiles show the original size', r.tiles[0].info.startsWith('1366 × 2048 · JPG'), r.tiles[0].info);
-  check('counts line shows the account', (await text('#counts')).includes('@testaccount88'), await text('#counts'));
-  await panel.screenshot({ path: path.join(SHOTS, 'vsco-1-testaccount.png'), fullPage: true });
+  check('tiles show the original size', r.tiles.every((t, i) => t.info.startsWith(`${photos[i]?.width} × ${photos[i]?.height}`)), r.tiles[0]?.info);
+  check('counts line shows the account', (await text('#counts')).includes(`@${SMALL}`), await text('#counts'));
+  await panel.screenshot({ path: path.join(SHOTS, 'vsco-1-small.png'), fullPage: true });
   let summary = await download();
   let files = await readFolder();
-  check('5 files saved', Object.keys(files).length === 5 && /Saved 5/.test(summary), JSON.stringify(files));
+  check('every photo saved', Object.keys(files).length === photos.length && summary.includes(`Saved ${photos.length}`), JSON.stringify(files));
   check('saved files are full resolution, not 480 wide',
-    Object.values(files).every((d) => !d.startsWith('480x')) && files['testaccount88_01.jpg'] === '1366x2048' && files['testaccount88_05.jpg'] === '4072x6108',
+    r.tiles.every((t, i) => files[t.fname] === `${photos[i]?.width}x${photos[i]?.height}`),
     JSON.stringify(files));
 
   await panel.click('#vsco-exit');

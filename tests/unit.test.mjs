@@ -119,29 +119,29 @@ import {
 } from '../extension/lib/vsco.js';
 import * as vscoTab from '../extension/lib/vsco-tab.js';
 
-// Trimmed from the real testaccount88 page (2026-12-04), plus one video.
+// The shape of a real gallery page (2026-12-04) with made-up names and ids, plus one video.
 const VSCO_STATE = 'window.__PRELOADED_STATE__ = {"companionApp":{"appName":""},"rudderStack":{"dataStorage":undefined,"note":"undefined in a string stays"},'
   + '"entities":{"images":{'
-  + '"690d409d9131a7adc1e970bf":{"id":"690d409d9131a7adc1e970bf","isVideo":false,"width":1366,"height":2048,"responsiveUrl":"im.vsco.co/aws-us-west-2/180240/201136361/690d409d9131a7adc1e970bf/vsco_110625.jpg"},'
-  + '"690d408d9131a7adc1e970be":{"id":"690d408d9131a7adc1e970be","isVideo":false,"width":1366,"height":2048,"responsiveUrl":"im.vsco.co/aws-us-west-2/180240/201136361/690d408d9131a7adc1e970be/vsco_110625.jpg"},'
-  + '"673bd9b510ac28001503f203":{"id":"673bd9b510ac28001503f203","isVideo":false,"width":4072,"height":6108,"responsiveUrl":"im.vsco.co/aws-us-west-2/180240/201136361/673bd9b510ac28001503f203/DSCF3046_DxO.jpg"}},'
+  + '"aaaaaaaaaaaaaaaaaaaaaa01":{"id":"aaaaaaaaaaaaaaaaaaaaaa01","isVideo":false,"width":1366,"height":2048,"responsiveUrl":"im.vsco.co/aws-us-west-2/100000/100000001/aaaaaaaaaaaaaaaaaaaaaa01/vsco_110625.jpg"},'
+  + '"aaaaaaaaaaaaaaaaaaaaaa02":{"id":"aaaaaaaaaaaaaaaaaaaaaa02","isVideo":false,"width":1366,"height":2048,"responsiveUrl":"im.vsco.co/aws-us-west-2/100000/100000001/aaaaaaaaaaaaaaaaaaaaaa02/vsco_110625.jpg"},'
+  + '"aaaaaaaaaaaaaaaaaaaaaa03":{"id":"aaaaaaaaaaaaaaaaaaaaaa03","isVideo":false,"width":4072,"height":6108,"responsiveUrl":"im.vsco.co/aws-us-west-2/100000/100000001/aaaaaaaaaaaaaaaaaaaaaa03/IMG_0001.jpg"}},'
   + '"videos":{"aaaa":{"id":"aaaa","isVideo":true}}},'
-  + '"medias":{"byId":{},"bySiteId":{"201136361":{"medias":[{"type":"image","image":"690d409d9131a7adc1e970bf"},{"type":"video","video":"aaaa"},'
-  + '{"type":"image","image":"690d408d9131a7adc1e970be"},{"type":"image","image":"673bd9b510ac28001503f203"}],"nextCursor":"","reqStatus":2,"errorMsg":""}}},'
-  + '"sites":{"siteByUsername":{"testaccount88":{"error":"","site":{"id":201136361,"name":"Test"}}}}};';
+  + '"medias":{"byId":{},"bySiteId":{"100000001":{"medias":[{"type":"image","image":"aaaaaaaaaaaaaaaaaaaaaa01"},{"type":"video","video":"aaaa"},'
+  + '{"type":"image","image":"aaaaaaaaaaaaaaaaaaaaaa02"},{"type":"image","image":"aaaaaaaaaaaaaaaaaaaaaa03"}],"nextCursor":"","reqStatus":2,"errorMsg":""}}},'
+  + '"sites":{"siteByUsername":{"exampleuser":{"error":"","site":{"id":100000001,"name":"Test"}}}}};';
 
 test('VSCO gallery URLs are recognised, other pages are not', () => {
-  assert.equal(parseGalleryUrl('https://vsco.co/testaccount88/gallery'), 'testaccount88');
+  assert.equal(parseGalleryUrl('https://vsco.co/exampleuser/gallery'), 'exampleuser');
   assert.equal(parseGalleryUrl('https://www.vsco.co/some.user_1/gallery/'), 'some.user_1');
-  assert.equal(parseGalleryUrl('https://vsco.co/testaccount88/media/690d409d9131a7adc1e970bf'), null);
-  assert.equal(parseGalleryUrl('https://vsco.co/testaccount88'), null);
+  assert.equal(parseGalleryUrl('https://vsco.co/exampleuser/media/aaaaaaaaaaaaaaaaaaaaaa01'), null);
+  assert.equal(parseGalleryUrl('https://vsco.co/exampleuser'), null);
   assert.equal(parseGalleryUrl('https://vsco.co/feed/gallery'), null);
   assert.equal(parseGalleryUrl('https://evil.example/vsco.co/x/gallery'), null);
   assert.equal(parseGalleryUrl('chrome://newtab/'), null);
 });
 
 test('VSCO URLs: original without ?w=, thumbnail, extension, media id', () => {
-  const r = 'im.vsco.co/aws-us-west-2/180240/201136361/690d409d/vsco_110625.jpg';
+  const r = 'im.vsco.co/aws-us-west-2/100000/100000001/abc123/vsco_110625.jpg';
   assert.equal(originalUrl(r), `https://${r}`);
   assert.equal(originalUrl(`https://${r}?w=480`), `https://${r}`);
   assert.equal(originalUrl(`//${r}?w=480&dpr=2`), `https://${r}`);
@@ -153,7 +153,7 @@ test('VSCO URLs: original without ?w=, thumbnail, extension, media id', () => {
   assert.equal(extFromUrl('https://im.vsco.co/a/b/file.html'), 'jpg');
   assert.equal(extFromUrl('https://im.vsco.co/a/b/file.exe'), 'jpg');
   assert.equal(extFromUrl('https://im.vsco.co/a/b/file.svg'), 'jpg');
-  assert.equal(mediaIdFromHref('/testaccount88/media/690d409d9131a7adc1e970bf'), '690d409d9131a7adc1e970bf');
+  assert.equal(mediaIdFromHref('/exampleuser/media/aaaaaaaaaaaaaaaaaaaaaa01'), 'aaaaaaaaaaaaaaaaaaaaaa01');
 });
 
 test('VSCO state script (not strict JSON) is parsed in gallery order, videos marked', () => {
@@ -161,21 +161,21 @@ test('VSCO state script (not strict JSON) is parsed in gallery order, videos mar
   assert.ok(state);
   assert.equal(state.rudderStack.dataStorage, null);
   assert.equal(state.rudderStack.note, 'undefined in a string stays');
-  const g = readGalleryState(state, 'TestAccount88');
+  const g = readGalleryState(state, 'ExampleUser');
   assert.equal(g.status, 'ok');
-  assert.equal(g.siteId, '201136361');
+  assert.equal(g.siteId, '100000001');
   assert.equal(g.nextCursor, '');
   assert.deepEqual(g.items.map((i) => [i.mediaId, i.kind]), [
-    ['690d409d9131a7adc1e970bf', 'image'], ['aaaa', 'video'],
-    ['690d408d9131a7adc1e970be', 'image'], ['673bd9b510ac28001503f203', 'image']]);
+    ['aaaaaaaaaaaaaaaaaaaaaa01', 'image'], ['aaaa', 'video'],
+    ['aaaaaaaaaaaaaaaaaaaaaa02', 'image'], ['aaaaaaaaaaaaaaaaaaaaaa03', 'image']]);
   const first = g.items[0];
-  assert.equal(first.originalUrl, 'https://im.vsco.co/aws-us-west-2/180240/201136361/690d409d9131a7adc1e970bf/vsco_110625.jpg');
+  assert.equal(first.originalUrl, 'https://im.vsco.co/aws-us-west-2/100000/100000001/aaaaaaaaaaaaaaaaaaaaaa01/vsco_110625.jpg');
   assert.equal(first.fileName, 'vsco_110625.jpg');
   assert.deepEqual([first.width, first.height, first.ext], [1366, 2048, 'jpg']);
 });
 
 test('VSCO: same file name, different media id, both kept; repeats dropped', () => {
-  const g = readGalleryState(parseStateText(VSCO_STATE), 'testaccount88');
+  const g = readGalleryState(parseStateText(VSCO_STATE), 'exampleuser');
   const seen = new Map();
   assert.equal(addNew(seen, g.items).length, 4);
   assert.equal(addNew(seen, g.items).length, 0);
@@ -221,8 +221,8 @@ test('VSCO API page and page-link fallback give the same item shape', () => {
 });
 
 test('VSCO origin and image host checks reject non-VSCO hosts', () => {
-  assert.equal(isVscoUrl('https://vsco.co/testaccount88/gallery'), true);
-  assert.equal(isVscoUrl('https://www.vsco.co/testaccount88/media/123'), true);
+  assert.equal(isVscoUrl('https://vsco.co/exampleuser/gallery'), true);
+  assert.equal(isVscoUrl('https://www.vsco.co/exampleuser/media/123'), true);
   assert.equal(isVscoUrl('http://VSCO.CO/feed'), true);
   assert.equal(isVscoUrl('https://other.example/profile'), false);
   assert.equal(isVscoUrl('https://vsco.co.evil.example/a/gallery'), false);
