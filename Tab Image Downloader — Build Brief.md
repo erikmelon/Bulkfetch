@@ -1,6 +1,6 @@
 # Tab Image Downloader — Build Brief
 
-Oct 17, 2026 · @Erik Melin
+Oct 17, 2026
 
 ## Goal and scope
 
