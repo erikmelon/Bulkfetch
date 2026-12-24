@@ -728,7 +728,7 @@ test('best parts: a list with only a video file (a silent post) gives that file 
   assert.deepEqual(plain(bestParts(l)), { video: `${CDN}/v.mp4`, audio: null, width: 720, height: 900 });
 });
 
-// TikTok-shaped page data (shapes and numbers from saved pages, docs/research/video-downloads.md §2.4):
+// TikTok-shaped page data (shapes and numbers from saved pages):
 // file paths without an extension, the length in whole seconds only.
 const TT = 'https://v16.cdn.test/video/tos/eu';
 const PLAY = 'https://www.site.test/aweme/v1/play/?video_id=v1';

@@ -1,3 +1,8 @@
 .DS_Store
 .claude/
 node_modules/
+
+# Internal documents, kept locally only
+/docs/redesign-plan.md
+/docs/research/
+/Tab Image Downloader — Build Brief.md
