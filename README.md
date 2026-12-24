@@ -9,7 +9,7 @@ A Chrome extension (Manifest V3) that saves the image (or video file) from each 
 3. Click **Load unpacked** and choose the `extension` folder in this project.
 4. Optional: pin the extension from the puzzle-piece menu so its icon stays in the toolbar.
 
-No build step is needed, and there is nothing else to install: the one library it uses, [Mediabunny](extension/vendor/mediabunny/README.md), is included. The extension does no analytics. It only contacts the sites of the tabs you select (and, in VSCO mode, vsco.co and VSCO's image servers).
+No build step is needed, and there is nothing else to install: the one library it uses, [Mediabunny](extension/vendor/mediabunny/README.md), is included. The extension does no analytics. It only contacts the sites you save from: those of the tabs you select, the servers that hold the images and videos you collect, and, in VSCO mode, vsco.co and VSCO's image servers.
 
 ## Collect mode
 
