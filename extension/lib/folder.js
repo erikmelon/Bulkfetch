@@ -4,9 +4,11 @@
 import { bodySize } from './stream.js';
 import { isAllowedExtension } from './imagetype.js';
 
+// The extension's old name, kept on purpose: a new name here would forget the user's saved folder.
 const DB_NAME = 'tab-image-downloader';
 const STORE = 'handles';
 const KEY = 'lastFolder';
+// Also kept from the old name, so Chrome's folder picker still opens where it last was.
 const PICKER_ID = 'tab-image-downloader';
 
 function openDb() {
