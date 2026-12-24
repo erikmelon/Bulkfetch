@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Bulkfetch – save images and videos from your tabs</title>
+  <meta name="description" content="A free Chrome extension that saves the images and videos in your selected tabs, or those you Alt+click on a page, to a folder with numbered names.">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="Bulkfetch">
+  <meta property="og:description" content="Save images and videos from your tabs, or Alt+clicked on a page, to a folder with numbered names.">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <main>
+    <header class="hero">
+      <div class="intro">
+        <img class="logo" src="icon.svg" alt="" width="88" height="88">
+        <h1>Bulkfetch</h1>
+        <p class="lead">Save images and videos from your Chrome tabs to a folder, named in order.</p>
+        <p>Select the tabs you want, choose a name such as “House” and press Download. You get <code>House_01.jpg</code>, <code>House_02.jpg</code>, <code>House_03.mp4</code> and so on.</p>
+        <p class="buttons">
+          <a class="button" href="https://github.com/erikmelon/Bulkfetch/archive/refs/heads/main.zip">Download ZIP</a>
+          <a href="#install">How to install it</a>
+        </p>
+        <p class="note">Free and open source. Needs Chrome 116 or later on a computer.</p>
+      </div>
+      <picture class="shot">
+        <source srcset="panel-dark.webp" media="(prefers-color-scheme: dark)">
+        <img src="panel-light.webp" width="380" height="700" fetchpriority="high" alt="The Bulkfetch side panel with six open tabs: five images and a video. Each has a preview, a number and a file name, from House_01.jpg. Below are the name, the folder and a button that says Download 6 files.">
+      </picture>
+    </header>
+
+    <section aria-labelledby="features">
+      <h2 id="features">What it does</h2>
+      <ul class="features">
+        <li>
+          <h3>Saves from your tabs</h3>
+          <p>Open images or video files in tabs, select the tabs and click the extension’s icon. They appear in the side panel in tab order.</p>
+        </li>
+        <li>
+          <h3>Collects from a page</h3>
+          <p>With the panel open, Alt+click (⌥-click on a Mac) images and videos on a page to add them. It takes the largest size the page offers.</p>
+        </li>
+        <li>
+          <h3>Names files in order</h3>
+          <p>Drag to change the order and untick what you don’t want. If a name is already in the folder, you can continue the numbering, skip the file or overwrite it.</p>
+        </li>
+        <li>
+          <h3>Keeps the original files</h3>
+          <p>Images are saved exactly as the site sends them. When a video’s picture and sound come as separate files, they are joined into one MP4 without re-encoding.</p>
+        </li>
+      </ul>
+      <p>Some videos can’t be saved, such as live streams. The README lists the <a href="https://github.com/erikmelon/Bulkfetch#known-limitations">known limitations</a>.</p>
+    </section>
+
+    <section aria-labelledby="install">
+      <h2 id="install">Install</h2>
+      <p>Bulkfetch isn’t in the Chrome Web Store, so you add it by hand.</p>
+      <ol class="steps">
+        <li><a href="https://github.com/erikmelon/Bulkfetch/archive/refs/heads/main.zip">Download the ZIP</a> and unzip it somewhere you’ll keep it. Chrome runs the extension from that folder, so don’t delete it.</li>
+        <li>Type <code>chrome://extensions</code> in Chrome’s address bar and press Enter.</li>
+        <li>Turn on <strong>Developer mode</strong> at the top right.</li>
+        <li>Click <strong>Load unpacked</strong> and choose the <code>extension</code> folder inside the unzipped one.</li>
+        <li>Click the puzzle-piece icon in the toolbar and pin Bulkfetch, so its icon stays visible.</li>
+      </ol>
+      <h3>Update</h3>
+      <p>Bulkfetch doesn’t update itself. Download the ZIP again, replace the old files in the same folder, and click the reload arrow on Bulkfetch’s card in <code>chrome://extensions</code>. The <a href="https://github.com/erikmelon/Bulkfetch/blob/main/CHANGELOG.md">changelog</a> lists what’s new.</p>
+    </section>
+
+    <section aria-labelledby="privacy">
+      <h2 id="privacy">Privacy</h2>
+      <p>Bulkfetch has no analytics and no account. It only contacts the sites you save from and the servers that hold their images and videos. Your files go straight to the folder you choose.</p>
+      <p>Chrome says the extension can read and change your data on all websites. It asks for that because the images you save can be on any site.</p>
+    </section>
+  </main>
+
+  <footer>
+    <ul>
+      <li><a href="https://github.com/erikmelon/Bulkfetch#readme">Full documentation</a></li>
+      <li><a href="https://github.com/erikmelon/Bulkfetch">Source code</a></li>
+      <li><a href="https://github.com/erikmelon/Bulkfetch/issues">Report a problem</a></li>
+      <li><a href="https://github.com/erikmelon/Bulkfetch/blob/main/LICENSE">GPL 3.0 license</a></li>
+    </ul>
+  </footer>
+</body>
+</html>

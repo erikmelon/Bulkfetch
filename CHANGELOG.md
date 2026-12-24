@@ -3,6 +3,7 @@
 ## Unreleased
 
 - **License:** Bulkfetch is now licensed under the GNU General Public License, version 3.
+- **Website:** Bulkfetch has a page of its own at https://erikmelon.github.io/Bulkfetch/, with a download button and install steps.
 
 ## 1.9.0 — 2026-12-24
 

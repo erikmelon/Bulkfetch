@@ -2,12 +2,15 @@
 
 A Chrome extension (Manifest V3) that saves the image (or video file) from each selected tab into a folder you choose, named in sequence: `House_01.jpg`, `House_02.mp4`, … Or, without opening any tabs, Alt+click the images and videos you want on a page (collect mode).
 
+Website: https://erikmelon.github.io/Bulkfetch/
+
 ## Install
 
-1. Open `chrome://extensions` in Chrome.
-2. Turn on **Developer mode** (top right).
-3. Click **Load unpacked** and choose the `extension` folder in this project.
-4. Optional: pin the extension from the puzzle-piece menu so its icon stays in the toolbar.
+1. [Download the ZIP](https://github.com/erikmelon/Bulkfetch/archive/refs/heads/main.zip) and unzip it somewhere you'll keep it (or clone the repo). Chrome runs the extension from that folder.
+2. Open `chrome://extensions` in Chrome.
+3. Turn on **Developer mode** (top right).
+4. Click **Load unpacked** and choose the `extension` folder in this project.
+5. Optional: pin the extension from the puzzle-piece menu so its icon stays in the toolbar.
 
 No build step is needed, and there is nothing else to install: the one library it uses, [Mediabunny](extension/vendor/mediabunny/README.md), is included. The extension does no analytics. It only contacts the sites you save from: those of the tabs you select, the servers that hold the images and videos you collect, and, in VSCO mode, vsco.co and VSCO's image servers.
 
@@ -96,6 +99,7 @@ extension/               ← load this folder in chrome://extensions
   icons/
 tests/unit.test.mjs      node --test tests/unit.test.mjs
 tests/e2e/               end-to-end tests in real Chrome (see below)
+docs/                    the website, served by GitHub Pages
 tools/icons/             the icon drawings: one for 48 and 128 px, one each for 32 and 16 px
 tools/make_icons.mjs     renders them to extension/icons (needs Chrome)
 tools/collect-probe.js   console script: lists every size a page offers for an Alt+clicked image
