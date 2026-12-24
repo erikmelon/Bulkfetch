@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.9.0 — 2026-12-24
+
+- **New name: Bulkfetch.** The extension was called Tab Image Downloader, but it saves videos too, and collect mode needs no extra tabs. Your folder and settings are kept.
+- **New icon:** a dog with its paws up on the frame, bringing you a photo and a video. The extension saves both, and the old icon only showed a photo. The two smallest sizes are drawn separately, so the icon stays sharp in the toolbar.
+- No new permissions.
+
 ## 1.8.0 — 2026-12-24
 
 - **Better text scaling and narrow/short panel reflow:** the panel's typography and controls now scale with the browser's text size up to 200%, toolbars wrap cleanly instead of clipping, and short viewports unpin the top and bottom bars so the grid stays usable with vertical scrolling alone.

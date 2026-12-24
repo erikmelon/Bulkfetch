@@ -1,4 +1,4 @@
-# Tab Image Downloader
+# Bulkfetch
 
 A Chrome extension (Manifest V3) that saves the image (or video file) from each selected tab into a folder you choose, named in sequence: `House_01.jpg`, `House_02.mp4`, … Or, without opening any tabs, Alt+click the images and videos you want on a page (collect mode).
 
@@ -96,7 +96,8 @@ extension/               ← load this folder in chrome://extensions
   icons/
 tests/unit.test.mjs      node --test tests/unit.test.mjs
 tests/e2e/               end-to-end tests in real Chrome (see below)
-tools/make_icons.py      regenerates the icons (needs Pillow)
+tools/icons/             the icon drawings: one for 48 and 128 px, one each for 32 and 16 px
+tools/make_icons.mjs     renders them to extension/icons (needs Chrome)
 tools/collect-probe.js   console script: lists every size a page offers for an Alt+clicked image
 ```
 

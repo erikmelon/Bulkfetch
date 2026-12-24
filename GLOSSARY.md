@@ -1,4 +1,4 @@
-# Tab Image Downloader
+# Bulkfetch
 
 The words used for what the side panel shows and saves.
 
