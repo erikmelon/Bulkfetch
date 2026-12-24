@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **License:** Bulkfetch is now licensed under the GNU General Public License, version 3.
+
 ## 1.9.0 — 2026-12-24
 
 - **New name: Bulkfetch.** The extension was called Tab Image Downloader, but it saves videos too, and collect mode needs no extra tabs. Your folder and settings are kept.

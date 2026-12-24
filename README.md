@@ -154,3 +154,11 @@ tools/collect-probe.js   console script: lists every size a page offers for an A
 - **VSCO videos** are not downloaded yet, only counted. **Private VSCO content** is not supported: VSCO mode reads what the gallery shows to anyone.
 - **VSCO rate limits.** Very large galleries take a while (14 photos per page, 400 ms apart). If VSCO starts refusing requests, the rest is collected by scrolling the page.
 - Picking images out of normal web pages, opening tabs automatically, and converting formats are out of scope.
+
+## License
+
+Copyright (C) 2026 erikmelon
+
+Bulkfetch is free software under the [GNU General Public License, version 3](LICENSE). You may use, change and share it. If you distribute it, changed or not, you must make the source code available under the same license. It comes with no warranty.
+
+The video library in `extension/vendor/mediabunny` is by its own authors and is licensed under the [Mozilla Public License 2.0](extension/vendor/mediabunny/LICENSE).
