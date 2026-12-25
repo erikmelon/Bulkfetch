@@ -135,7 +135,11 @@ function parseHttpUrl(url) {
 export function isAllowedCollectUrl(targetUrl, pageUrl) {
   const target = parseHttpUrl(targetUrl);
   if (!target) return false;
-  if (!isPrivateOrLocalHost(target.hostname)) return true;
+  return !isPrivateOrLocalHost(target.hostname) || isLocalPage(pageUrl);
+}
+
+/** True when the page itself is on this computer or a private network. */
+export function isLocalPage(pageUrl) {
   const page = parseHttpUrl(pageUrl);
   return Boolean(page && isPrivateOrLocalHost(page.hostname));
 }
