@@ -555,8 +555,10 @@
     e.stopImmediatePropagation();
   }
 
+  // Only the user's own clicks count: a page can make click events of its own,
+  // and must not be able to collect files with them.
   async function onClick(e) {
-    if (!e.altKey || e.button !== 0) return;
+    if (!e.isTrusted || !e.altKey || e.button !== 0) return;
     swallow(e);
     lastPoint = { x: e.clientX, y: e.clientY };
     playerContainer = new WeakMap();
@@ -635,7 +637,7 @@
   }
 
   function onOther(e) {
-    if (e.altKey) swallow(e);
+    if (e.isTrusted && e.altKey) swallow(e);
   }
 
   window.addEventListener('click', onClick, true);

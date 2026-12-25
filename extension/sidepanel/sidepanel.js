@@ -82,6 +82,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
  * @property {number} [tabId] the tab (tabs mode only)
  * @property {string} [previewUrl] thumbnail shown when there is no blob yet (VSCO)
  * @property {string} [remoteUrl] file fetched only when saving (VSCO originals, videos)
+ * @property {string} [playUrl] what the tile plays, when not remoteUrl itself (collected videos, see lib/preview.js)
  * @property {string} [audioUrl] a streamed video's separate audio file, joined with remoteUrl when saving
  * @property {import('../lib/loader.js').Fetch} [fetchAudio] how to fetch audioUrl
  * @property {'image'|'video'} [kind]
@@ -178,7 +179,7 @@ function clearImage(entry) {
   if (entry.objectUrl) URL.revokeObjectURL(entry.objectUrl);
   if (entry.kind === 'video') entry.remoteUrl = '';
   Object.assign(entry, {
-    audioUrl: '', fetchAudio: null,
+    playUrl: '', audioUrl: '', fetchAudio: null,
     blob: null, mime: '', ext: '', width: 0, height: 0, objectUrl: '', reason: '',
     kind: 'image', fetchFile: null, size: 0, duration: 0, noPreview: false,
   });
@@ -218,7 +219,7 @@ async function applyResult(entry, result) {
     // reads the size and duration (see createEntry); saving streams the file.
     Object.assign(entry, {
       status: 'ready', kind: 'video', mime: result.mime, ext: result.ext, size: result.size,
-      remoteUrl: result.remoteUrl, fetchFile: result.fetchFile,
+      remoteUrl: result.remoteUrl, playUrl: result.playUrl || '', fetchFile: result.fetchFile,
       audioUrl: result.audioUrl || '', fetchAudio: result.fetchAudio || null,
     });
     // A file only its page may fetch: the tile can't play it, so it shows what the page showed.
@@ -371,6 +372,11 @@ function createEntry(key, tabId) {
   video.addEventListener('error', () => {
     if (entry.kind !== 'video' || !video.getAttribute('src')) return;
     entry.noPreview = true;
+    // A collected video shows what the page showed.
+    if (entry.shown?.still) {
+      const { still, width, height, duration } = entry.shown;
+      Object.assign(entry, { previewUrl: still, width, height, duration });
+    }
     updateTile(entry);
   });
   checkbox.addEventListener('change', (e) => {
@@ -427,7 +433,7 @@ function updateTile(entry) {
 
   const isVideo = entry.kind === 'video' && entry.status === 'ready';
   if (el.classList.contains('video') !== isVideo) el.classList.toggle('video', isVideo);
-  const videoSrc = isVideo && !entry.noPreview ? `${entry.remoteUrl}#t=0.1` : '';
+  const videoSrc = isVideo && !entry.noPreview ? `${entry.playUrl || entry.remoteUrl}#t=0.1` : '';
   if (video.getAttribute('src') !== (videoSrc || null)) {
     if (videoSrc) video.src = videoSrc;
     else { video.removeAttribute('src'); video.load(); }

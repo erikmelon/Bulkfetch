@@ -1833,7 +1833,7 @@ function createCollectHarness() {
     hitTarget = el;
     const prev = posted.length;
     emitL(winListeners, 'click', {
-      altKey: true, button: 0, clientX: 50, clientY: 50,
+      isTrusted: true, altKey: true, button: 0, clientX: 50, clientY: 50,
       preventDefault() {}, stopImmediatePropagation() {},
     });
     for (let i = 0; i < 10 && posted.length === prev; i++) await Promise.resolve();
@@ -2246,6 +2246,79 @@ test('loader: a redirect from a public page to a private address is blocked, whe
     await assert.rejects(ok.fetchFile('https://cdn.example/v.mp4', {}), /private network/);
   } finally {
     globalThis.fetch = origFetch;
+  }
+});
+
+import { answerPreview, previewAddress } from '../extension/lib/preview.js';
+
+test('collect: only the user\'s own Alt+click collects; events a page makes are left alone', async () => {
+  const h = createCollectHarness();
+  const img = new h.MockImageElement('https://cdn.test/a.jpg', { left: 10, top: 10, width: 180, height: 120 });
+  h.setElementsAtPoint(() => [img]);
+  let swallowed = 0;
+  const event = (isTrusted) => ({
+    isTrusted, altKey: true, button: 0, clientX: 50, clientY: 50,
+    preventDefault() { swallowed++; }, stopImmediatePropagation() {},
+  });
+  for (const type of ['pointerdown', 'mousedown', 'click', 'dblclick']) h.emitWin(type, event(false));
+  await sleepMs(20);
+  assert.equal(swallowed, 0);
+  assert.equal(h.posted.length, 0);
+
+  h.emitWin('mousedown', event(true));
+  h.emitWin('click', event(true));
+  await sleepMs(20);
+  assert.equal(swallowed, 2);
+  assert.deepEqual(h.posted.map((m) => [m.type, m.url]), [['pick', 'https://cdn.test/a.jpg']]);
+});
+
+test('preview: a collected video plays through the extension, with cookies only when its link needs them', async () => {
+  const mp4 = Buffer.from('00000018667479706d703432000000006d70343269736f6d', 'hex');
+  const origFetch = globalThis.fetch;
+  let needsCookies = false;
+  globalThis.fetch = async (url, init) => {
+    if (needsCookies && init.credentials !== 'include') return new Response('', { status: 403 });
+    return Object.defineProperty(new Response(mp4, { headers: { 'content-type': 'video/mp4' } }), 'url', { value: 'https://cdn2.example/v.mp4?a=1&b=2' });
+  };
+  const page = { id: 42, url: 'https://site.example/post' };
+  const played = (result) => Object.fromEntries(new URL(result.playUrl, 'chrome-extension://x').searchParams);
+  try {
+    const plain = await loadImageUrl('https://cdn.example/v.mp4', page, 'video');
+    assert.equal(plain.remoteUrl, 'https://cdn.example/v.mp4'); // saving still uses the link as the page gave it
+    assert.deepEqual(played(plain), { cookies: '0', url: 'https://cdn2.example/v.mp4?a=1&b=2' });
+    needsCookies = true;
+    assert.equal(played(await loadImageUrl('https://cdn.example/v.mp4', page, 'video')).cookies, '1');
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('preview: a redirect is refused without being followed, and byte ranges are passed on', async () => {
+  const hits = [];
+  const server = http.createServer((req, res) => {
+    hits.push([req.url, req.headers.range || '']);
+    if (req.url === '/redirect') return res.writeHead(302, { location: '/private' }).end();
+    res.writeHead(206, { 'content-type': 'video/mp4', 'content-range': 'bytes 2-3/10' }).end('ab');
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const own = 'https://extension.test';
+  const ask = (url, headers = {}) => answerPreview(new Request(own + previewAddress(url, false), { headers }), own);
+  try {
+    assert.equal((await ask(`${base}/redirect`)).type, 'error');
+    assert.deepEqual(hits, [['/redirect', '']]); // the address it led to was never asked
+
+    const part = await ask(`${base}/v.mp4`, { range: 'bytes=2-3' });
+    assert.equal(part.status, 206);
+    assert.equal(await part.text(), 'ab');
+    assert.deepEqual(hits.at(-1), ['/v.mp4', 'bytes=2-3']);
+
+    assert.equal((await ask('file:///etc/hosts')).type, 'error');
+    assert.equal(answerPreview(new Request(`${own}/sidepanel/sidepanel.html`), own), null);
+    assert.equal(answerPreview(new Request(`https://other.test${previewAddress(base, false)}`), own), null);
+  } finally {
+    server.closeAllConnections();
+    server.close();
   }
 });
 
