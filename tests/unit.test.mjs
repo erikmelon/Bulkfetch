@@ -2809,3 +2809,82 @@ test('tabFetch: tab disconnect rejects in-flight requests, evicts bridge, and re
     globalThis.chrome = prevChrome;
   }
 });
+
+// ------------------------------------------------------------ repository guardrails (tools/check-guardrails.mjs)
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import {
+  checkChangelogSites,
+  checkPersonalPaths,
+  checkSecrets,
+  formatViolation,
+  isExcludedPath,
+  runGuardrails,
+} from '../tools/check-guardrails.mjs';
+
+test('guardrails: excludes extension/vendor/ and binary image files', () => {
+  assert.equal(isExcludedPath('extension/vendor/mediabunny/mediabunny.min.mjs'), true);
+  assert.equal(isExcludedPath('extension/icons/icon-128.png'), true);
+  assert.equal(isExcludedPath('docs/panel-dark.webp'), true);
+  assert.equal(isExcludedPath('CHANGELOG.md'), false);
+  assert.equal(isExcludedPath('tools/check-guardrails.mjs'), false);
+});
+
+test('guardrails: flags personal OS paths, secret tokens, and disallowed CHANGELOG site names with file and line numbers', () => {
+  const macPath = ['', 'Users', 'alice', 'Bulkfetch'].join('/');
+  const linuxPath = ['', 'home', 'bob', 'code'].join('/');
+  const winPath = ['C:', 'Users', 'carol', 'Downloads'].join('\\');
+  const ghToken = ['ghp', '_', 'A1b2C3d4E5f6'.repeat(3)].join('');
+  const awsKey = ['AKIA', '0123456789ABCDEF'].join('');
+  const siteName = ['Insta', 'gram'].join('');
+
+  const pathHits = checkPersonalPaths('notes.md', `ok line\npath = ${macPath}\n${linuxPath}\n${winPath}\n`);
+  assert.equal(pathHits.length, 3);
+  assert.deepEqual(pathHits.map((v) => v.line), [2, 3, 4]);
+  assert.match(formatViolation(pathHits[0]), /^notes\.md:2:/);
+
+  const secretHits = checkSecrets('fixture.txt', `safe\ntoken=${ghToken}\naws=${awsKey}\n`);
+  assert.equal(secretHits.length, 2);
+  assert.deepEqual(secretHits.map((v) => v.line), [2, 3]);
+  assert.match(formatViolation(secretHits[0]), /^fixture\.txt:2:/);
+
+  const changelogHits = checkChangelogSites('CHANGELOG.md', `# Changelog\n\n## Unreleased\n- VSCO gallery fix\n- Collect mode tweak for ${siteName}\n`);
+  assert.equal(changelogHits.length, 1);
+  assert.equal(changelogHits[0].line, 5);
+  assert.match(formatViolation(changelogHits[0]), /^CHANGELOG\.md:5:/);
+});
+
+test('guardrails: runGuardrails scans synthetic directory, skips vendor/binaries, and passes on this repository', () => {
+  const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  const repoResult = runGuardrails(repoRoot);
+  assert.equal(repoResult.violations.length, 0, repoResult.violations.map(formatViolation).join('\n'));
+  assert.ok(repoResult.scannedCount > 10);
+
+  const dir = mkdtempSync(path.join(tmpdir(), 'bulkfetch-guardrails-'));
+  try {
+    mkdirSync(path.join(dir, 'extension', 'vendor', 'mediabunny'), { recursive: true });
+    const macPath = ['', 'Users', 'alice', 'file.txt'].join('/');
+    const ghToken = ['ghp', '_', 'Z9y8X7w6V5u4'.repeat(3)].join('');
+    const siteName = ['Tik', 'Tok'].join('');
+
+    // Excluded vendor file should not trigger.
+    writeFileSync(path.join(dir, 'extension', 'vendor', 'mediabunny', 'ignored.js'), `// ${macPath}\n${ghToken}\n`);
+    // Excluded binary PNG should not trigger.
+    writeFileSync(path.join(dir, 'sample.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, ...Buffer.from(macPath)]));
+    // Clean file passes.
+    writeFileSync(path.join(dir, 'clean.txt'), 'synthetic test data\n');
+    // Violations in non-vendor text files fail with file and line.
+    writeFileSync(path.join(dir, 'bad.txt'), `line 1\n${macPath}\n${ghToken}\n`);
+    writeFileSync(path.join(dir, 'CHANGELOG.md'), `# Changelog\n\n## Unreleased\n- Collect mode for ${siteName}\n`);
+
+    const res = runGuardrails(dir);
+    assert.equal(res.violations.length, 3);
+    assert.ok(res.violations.some((v) => v.file === 'bad.txt' && v.line === 2));
+    assert.ok(res.violations.some((v) => v.file === 'bad.txt' && v.line === 3));
+    assert.ok(res.violations.some((v) => v.file === 'CHANGELOG.md' && v.line === 4));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
