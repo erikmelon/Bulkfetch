@@ -45,6 +45,10 @@ const image = await fs.readFile(path.join(HERE, 'fixtures', 'house1.jpg'));
 const fetchLog = [];
 /** Video files requested as images (to measure them), per path. */
 const imageLoads = [];
+/** Requests that followed the redirect of /v/turns.mp4. */
+let trapped = 0;
+/** Requests for /v/turns.mp4 that the page didn't make. */
+let turnsAsked = 0;
 let MED; // media origin (127.0.0.1)
 
 function serveMedia(req, res, { type, body }) {
@@ -106,6 +110,7 @@ const page = () => `<!doctype html><html><head><title>Video post</title><style>
 <div class="post"><video id="v6" muted><source src="${MED}/v/clip.mp4?alt=1" type="video/x-unplayable"></video></div>
 <div class="post"><video id="v11" src="${MED}/v/slow.mp4" muted preload="metadata"></video></div>
 <img id="photo" src="${MED}/img/house.jpg?full=1">
+<div class="post"><video id="v12" src="${MED}/v/turns.mp4" crossorigin muted preload="auto"></video></div>
 <p id="counts">clicks 0 · likes 0</p>
 <script>
   let clicks = 0, likes = 0;
@@ -132,11 +137,17 @@ function handle(req, res) {
   if (u.pathname === '/img/house.jpg') return send(200, 'image/jpeg', image);
   if (u.pathname === '/dash/manifest.mpd') return send(200, 'application/dash+xml', '<?xml version="1.0"?><MPD xmlns="urn:mpeg:dash:schema:mpd:2011"></MPD>');
   if (u.pathname === '/hls/master.m3u8') return send(200, 'application/vnd.apple.mpegurl', '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=800000\nlow.m3u8\n');
+  // The page always gets the file; anyone else gets it once, and is then sent elsewhere.
+  if (u.pathname === '/trap') trapped++;
+  if (u.pathname === '/v/turns.mp4' && !req.headers.referer && turnsAsked++) {
+    res.writeHead(302, { location: `${MED}/trap` });
+    return res.end();
+  }
   if (u.pathname === '/v/slow.mp4') return serveSlow(req, res, media['/v/clip.mp4'].body);
   if (u.pathname === '/v/hotlink.mp4' && req.headers['sec-fetch-dest'] === 'empty') return send(200, 'text/html', '<!doctype html><title>Watch on our site</title>');
   // Only a player may have it: fetch() requests are refused.
   if (u.pathname === '/v/player-only.mp4' && req.headers['sec-fetch-dest'] === 'empty') return send(403, 'text/plain', 'forbidden');
-  const file = media[['/v/player-only.mp4', '/v/hotlink.mp4'].includes(u.pathname) ? '/v/clip.mp4' : u.pathname];
+  const file = media[['/v/player-only.mp4', '/v/hotlink.mp4', '/v/turns.mp4', '/trap'].includes(u.pathname) ? '/v/clip.mp4' : u.pathname];
   if (file) {
     res.setHeader('access-control-allow-origin', '*');
     return serveMedia(req, res, file);
@@ -364,6 +375,28 @@ try {
   await altClick('#v8');
   await altClick('#v9');
   t = await settled(4);
+  const frame = await panel.$eval('#grid .tile video', (v) => ({ src: v.getAttribute('src'), readyState: v.readyState, width: v.videoWidth }));
+  check('a tile plays its video through the extension, not from the link itself',
+    frame.src.startsWith('/video-preview?') && frame.readyState >= 2 && frame.width === 320, JSON.stringify(frame));
+  await altClick('#v12');
+  t = await settled(5);
+  const still = await panel.$eval('#grid .tile:last-child img', (i) => i.getAttribute('src') || '');
+  check('a preview that is redirected is not followed, and the tile shows what the page showed',
+    turnsAsked >= 2 && trapped === 0 && t[4]?.status === 'ready' && /320 × 240/.test(t[4].info) && still.startsWith('data:image/jpeg'),
+    `asked ${turnsAsked}, followed ${trapped}, ${t[4]?.info}`);
+  await altClick('#v12');
+  t = await settled(4);
+  await site.evaluate(() => {
+    for (const id of ['photo', 'v4']) {
+      const el = document.getElementById(id);
+      const box = el.getBoundingClientRect();
+      const at = { bubbles: true, cancelable: true, altKey: true, clientX: box.left + box.width / 2, clientY: box.top + box.height / 2 };
+      el.dispatchEvent(new MouseEvent('click', at));
+    }
+  });
+  await sleep(1000);
+  t = await tiles();
+  check('clicks the page makes itself neither collect nor remove anything', t.length === 4 && t.some((x) => x.key.includes('house.jpg')), short(t));
   check('video files are never loaded as images to measure them', imageLoads.length === 0, imageLoads.join(','));
   await panel.screenshot({ path: path.join(SHOTS, 'collect-video-1.png'), fullPage: true });
 

@@ -13,6 +13,7 @@ import { extensionFor, isImageMime, isVideoMime, normalizeMime, resolveType } fr
 import { peekBytes, bodySize } from './stream.js';
 import { tabFetch } from './tabfetch.js';
 import { isAllowedCollectUrl } from './collect-url.js';
+import { previewAddress } from './preview.js';
 
 const FETCH_TIMEOUT_MS = 30_000;
 const PROBE_TIMEOUT_MS = FETCH_TIMEOUT_MS; // the in-tab fetch may be just as slow
@@ -26,7 +27,7 @@ const withCookies = (url, init) => fetch(url, { ...init, credentials: 'include' 
 /**
  * @typedef {{status: 'ready', kind: 'image', blob: Blob, mime: string, ext: string, source: 'direct'|'tab'}
  *         | {status: 'ready', kind: 'video', mime: string, ext: string, size: number, remoteUrl: string,
- *            fetchFile: Fetch, source: 'direct'|'tab'}
+ *            finalUrl?: string, playUrl?: string, fetchFile: Fetch, source: 'direct'|'tab'}
  *         | {status: 'not-image', mime: string, reason: string}
  *         | {status: 'error', reason: string}} LoadResult
  */
@@ -90,9 +91,9 @@ export async function loadImageUrl(url, page, kind) {
     return { status: 'error', reason: 'Blocked URL: only allowed HTTP(S) media addresses can be collected.' };
   }
   const direct = await fetchDirect(url, notPrivate(withoutCookies, page));
-  if (direct.status === 'ready' || direct.blocked) return direct;
+  if (direct.status === 'ready' || direct.blocked) return playable(direct, false);
   const second = await fetchDirect(url, notPrivate(withCookies, page));
-  if (second.status === 'ready' || second.blocked) return second;
+  if (second.status === 'ready' || second.blocked) return playable(second, true);
   if (kind === 'video') {
     const throughPage = await fetchDirect(url, tabFetch(page));
     if (throughPage.status === 'ready') return { ...throughPage, source: 'tab' };
@@ -136,6 +137,11 @@ export async function loadVideoParts(video, audio, page) {
     ...picture, mime: 'video/mp4', ext: 'mp4', size: picture.size + sound.size,
     audioUrl: audio, fetchAudio: sound.fetchFile,
   };
+}
+
+/** Lets the panel play a collected video without following redirects. */
+function playable(result, cookies) {
+  return result.kind === 'video' ? { ...result, playUrl: previewAddress(result.finalUrl, cookies) } : result;
 }
 
 function ready(blob, mime, source) {
@@ -196,7 +202,7 @@ async function fetchDirect(url, fetchFile = withoutCookies) {
     peeked.stream.cancel().catch(() => {});
     return {
       status: 'ready', kind: 'video', mime: type.mime, ext,
-      size: bodySize(res), remoteUrl: url, fetchFile, source: 'direct',
+      size: bodySize(res), remoteUrl: url, finalUrl: res.url || url, fetchFile, source: 'direct',
     };
   }
   if (!type.isImage || !ext) {
