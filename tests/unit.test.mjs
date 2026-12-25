@@ -2249,6 +2249,92 @@ test('loader: a redirect from a public page to a private address is blocked, whe
   }
 });
 
+/** Stands in for Chrome: `enforces` the address space option, and `proxied` makes every connection count as private. */
+function fakeNetwork({ redirects = {}, enforces = true, proxied = false }) {
+  const mp4 = Buffer.from('00000018667479706d703432000000006d70343269736f6d', 'hex');
+  const asked = [];
+  const isPrivate = (url) => proxied || new URL(url).hostname === '127.0.0.1';
+  const fetch = async (url, init) => {
+    const publicOnly = enforces && init.targetAddressSpace === 'public';
+    for (let at = url; ; at = redirects[at]) {
+      if (publicOnly && isPrivate(at)) throw new TypeError('Failed to fetch');
+      asked.push(`${init.credentials} ${at}`);
+      if (!redirects[at]) return Object.defineProperty(new Response(mp4, { headers: { 'content-type': 'video/mp4' } }), 'url', { value: at });
+      if (init.redirect === 'manual') return { type: 'opaqueredirect', ok: false, status: 0 };
+    }
+  };
+  return { asked, fetch };
+}
+
+async function withNetwork(options, run) {
+  const origFetch = globalThis.fetch;
+  const net = fakeNetwork(options);
+  globalThis.fetch = net.fetch;
+  try { return await run(net); } finally { globalThis.fetch = origFetch; }
+}
+
+const LINK = 'https://cdn.example/v.mp4';
+const PUBLIC_PAGE = { id: 42, url: 'https://site.example/post' };
+
+test('loader: a redirect to a private address is never asked for, with or without cookies', async () => {
+  await withNetwork({ redirects: { [LINK]: 'http://127.0.0.1/v.mp4' } }, async ({ asked }) => {
+    for (const kind of ['video', 'image']) {
+      const result = await loadImageUrl(LINK, PUBLIC_PAGE, kind);
+      assert.equal(result.status, 'error');
+      assert.match(result.reason, /leads to another address/);
+    }
+    assert.ok(asked.length > 0 && asked.every((a) => a.endsWith(LINK)), asked.join(', '));
+  });
+});
+
+test('loader: a redirect to another public address is followed, when loading and when saving', async () => {
+  await withNetwork({ redirects: { [LINK]: 'https://cdn2.example/v.mp4' } }, async ({ asked }) => {
+    const result = await loadImageUrl(LINK, PUBLIC_PAGE, 'video');
+    assert.equal(result.status, 'ready');
+    assert.equal(result.finalUrl, 'https://cdn2.example/v.mp4');
+    assert.equal((await result.fetchFile(LINK, {})).url, 'https://cdn2.example/v.mp4');
+    assert.equal(asked.length, 4);
+  });
+});
+
+test('loader: behind a local proxy files still load, and only links that redirect fail', async () => {
+  await withNetwork({ proxied: true }, async () => {
+    assert.equal((await loadImageUrl(LINK, PUBLIC_PAGE, 'video')).status, 'ready');
+  });
+  await withNetwork({ proxied: true, redirects: { [LINK]: 'https://cdn2.example/v.mp4' } }, async () => {
+    assert.match((await loadImageUrl(LINK, PUBLIC_PAGE, 'video')).reason, /tab of its own/);
+  });
+});
+
+test('loader: a Chrome that ignores the address space option still blocks what a private redirect answers', async () => {
+  await withNetwork({ enforces: false, redirects: { [LINK]: 'http://127.0.0.1/v.mp4' } }, async () => {
+    assert.match((await loadImageUrl(LINK, PUBLIC_PAGE, 'video')).reason, /private network/);
+  });
+});
+
+test('loader: a local page may still collect local files through redirects', async () => {
+  const from = 'http://localhost/v.mp4';
+  await withNetwork({ redirects: { [from]: 'http://127.0.0.1/v.mp4' } }, async () => {
+    assert.equal((await loadImageUrl(from, { id: 42, url: 'http://localhost/page' }, 'video')).status, 'ready');
+  });
+});
+
+test('loader: a download that was stopped is not tried a second time', async () => {
+  const origFetch = globalThis.fetch;
+  let calls = 0;
+  globalThis.fetch = async (url, init) => {
+    if (++calls === 1) return withNetwork({}, () => globalThis.fetch(url, init));
+    init.signal.throwIfAborted();
+  };
+  try {
+    const { fetchFile } = await loadImageUrl(LINK, PUBLIC_PAGE, 'video');
+    await assert.rejects(fetchFile(LINK, { signal: AbortSignal.abort() }), { name: 'AbortError' });
+    assert.equal(calls, 2);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
 import { answerPreview, previewAddress } from '../extension/lib/preview.js';
 
 test('collect: only the user\'s own Alt+click collects; events a page makes are left alone', async () => {

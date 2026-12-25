@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- **Safer collecting:** only your own Alt+click collects a file; a page can no longer add files to the panel by itself. The panel's preview of a collected video no longer follows redirects, so it can't be led to an address on your own computer or private network.
+- **Safer collecting:** only your own Alt+click collects a file; a page can no longer add files to the panel by itself. The panel's preview of a collected video no longer follows redirects, so it can't be led to an address on your own computer or private network. In current Chrome, downloads can't be redirected there either. Behind a proxy on your own computer or network, a collected file whose link redirects now shows an error that says what to do.
 - **License:** Bulkfetch is now licensed under the GNU General Public License, version 3.
 - **Website:** Bulkfetch has a page of its own at https://erikmelon.github.io/Bulkfetch/, with a download button and install steps.
 

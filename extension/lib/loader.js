@@ -12,7 +12,7 @@
 import { extensionFor, isImageMime, isVideoMime, normalizeMime, resolveType } from './imagetype.js';
 import { peekBytes, bodySize } from './stream.js';
 import { tabFetch } from './tabfetch.js';
-import { isAllowedCollectUrl } from './collect-url.js';
+import { isAllowedCollectUrl, isLocalPage } from './collect-url.js';
 import { previewAddress } from './preview.js';
 
 const FETCH_TIMEOUT_MS = 30_000;
@@ -94,6 +94,8 @@ export async function loadImageUrl(url, page, kind) {
   if (direct.status === 'ready' || direct.blocked) return playable(direct, false);
   const second = await fetchDirect(url, notPrivate(withCookies, page));
   if (second.status === 'ready' || second.blocked) return playable(second, true);
+  // The page would follow the redirect that was refused here.
+  if (second.redirected) return { status: 'error', reason: second.reason };
   if (kind === 'video') {
     const throughPage = await fetchDirect(url, tabFetch(page));
     if (throughPage.status === 'ready') return { ...throughPage, source: 'tab' };
@@ -161,15 +163,31 @@ function notImage(mime) {
 }
 
 class BlockedError extends Error {}
+class RedirectError extends Error {}
 
 /**
  * `fetchFile`, but a redirect from a public address to a private one fails.
- * fetch() doesn't tell where a redirect leads before following it, so that
- * one request is made; its answer is never read or saved.
+ * fetch() doesn't tell where a redirect leads before following it, so:
+ * 1. Chrome is asked to connect to public addresses only, on every redirect.
+ * 2. If that fails, the link is fetched once more without following redirects.
+ *    Behind a proxy on this computer or a private network, every connection
+ *    counts as private, and this is how files load there.
+ * Chrome versions that don't enforce the first step follow the redirect. Then
+ * the address it led to is checked, and its answer is never read or saved.
  */
 function notPrivate(fetchFile, page) {
+  if (isLocalPage(page.url)) return fetchFile;
   return async (url, init) => {
-    const res = await fetchFile(url, init);
+    let res;
+    try {
+      res = await fetchFile(url, { ...init, targetAddressSpace: 'public' });
+    } catch (err) {
+      if (init?.signal?.aborted) throw err;
+      res = await fetchFile(url, { ...init, redirect: 'manual' });
+      if (res.type === 'opaqueredirect') {
+        throw new RedirectError('The link leads to another address, and Chrome couldn’t confirm that it is a public one. If you trust the link, open it in a tab of its own and save it from there');
+      }
+    }
     if (res.url && !isAllowedCollectUrl(res.url, page.url)) {
       res.body?.cancel().catch(() => {});
       throw new BlockedError('Blocked URL: it leads to an address on a private network');
@@ -184,7 +202,7 @@ async function fetchDirect(url, fetchFile = withoutCookies) {
     res = await fetchFile(url, { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
   } catch (err) {
     const reason = err?.name === 'TimeoutError' ? 'timed out' : (err?.message || String(err));
-    return { status: 'error', httpStatus: 0, reason, blocked: err instanceof BlockedError };
+    return { status: 'error', httpStatus: 0, reason, blocked: err instanceof BlockedError, redirected: err instanceof RedirectError };
   }
   if (!res.ok) {
     return { status: 'error', httpStatus: res.status, reason: `HTTP ${res.status}${res.statusText ? ' ' + res.statusText : ''}` };
