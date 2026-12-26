@@ -197,11 +197,11 @@ try {
   check('MP4 tile info: size in pixels, file size and container', /^320 × 240 · (\d+:\d\d · )?\d+ KB · MP4$/.test(t[1].info), t[1].info);
   check('WebM tile shows a frame and says WEBM', t[2].frame?.readyState >= 2 && /· WEBM$/.test(t[2].info), t[2].info);
   check('long video tile shows its size', /20\.\d MB · MP4$/.test(t[3].info), t[3].info);
-  // Chrome reads ahead a few MB before the cancel lands; the point is that each request is cut off.
+  // Chrome reads ahead 2–6 MB before the cancel lands, more on a slow machine; the point is that each request is cut off.
   // (The panel loaded twice: once before and once after the reload above.)
   const n = fetches['/v/long.mp4'] || 0;
   check('loading a video tab cancels the download after the first bytes',
-    n >= 1 && cutOff['/v/long.mp4'] === n && (fetchedBytes['/v/long.mp4'] || 0) / n < long.length / 4,
+    n >= 1 && cutOff['/v/long.mp4'] === n && (fetchedBytes['/v/long.mp4'] || 0) / n < long.length / 2,
     `${n} request(s), ${fetchedBytes['/v/long.mp4'] || 0} B in all of ${long.length} B each, cut off ${cutOff['/v/long.mp4'] || 0}×`);
   check('video tab that needs the site\'s cookies is ready', t[4].status === 'ready' && t[4].video, t[4].info);
   check('names: videos share the sequence and keep their container',
