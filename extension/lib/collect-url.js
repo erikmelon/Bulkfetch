@@ -158,3 +158,17 @@ export function isLocalPage(pageUrl) {
   const page = parseHttpUrl(pageUrl);
   return Boolean(page && isPrivateOrLocalHost(page.hostname));
 }
+
+/**
+ * True when Chrome allows extensions to inject content scripts into `pageUrl`.
+ * Rejects non-HTTP(S) schemes (chrome://, about:, edge://, chrome-extension://)
+ * and the Chrome Web Store.
+ */
+export function isScriptablePageUrl(pageUrl) {
+  const page = parseHttpUrl(pageUrl);
+  if (!page) return false;
+  const host = page.hostname.toLowerCase();
+  if (host === 'chromewebstore.google.com') return false;
+  if (host === 'chrome.google.com' && page.pathname.startsWith('/webstore')) return false;
+  return true;
+}

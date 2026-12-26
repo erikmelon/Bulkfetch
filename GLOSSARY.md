@@ -16,7 +16,7 @@ _Avoid_: Mode (in text the user sees)
 The source made up of the tabs highlighted in the panel's window, or of all its tabs when the user asks for that.
 
 **Collection**:
-The source made up of items the user has Alt+clicked on pages. It lasts until it is cleared.
+The source made up of items the user has Alt+clicked on pages or picked from the **Pick from page** list. It lasts until it is cleared.
 _Avoid_: Picks (in text the user sees)
 
 **VSCO gallery**:

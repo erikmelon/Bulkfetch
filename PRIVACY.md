@@ -6,11 +6,11 @@ Bulkfetch runs entirely in your browser on your computer. It has no accounts, no
 
 Chrome shows permission warnings when you install Bulkfetch. Here is every permission declared in `extension/manifest.json` and why it is needed:
 
-- **Access to all websites (`<all_urls>`):** Bulkfetch saves images and videos from the sites you open in tabs or Alt+click on a page. Because those items can be on any website, Chrome requires access to all URLs so the extension can fetch the files, read sizes offered by the page, and collect items in the active tab.
+- **Access to all websites (`<all_urls>`):** Bulkfetch saves images and videos from the sites you open in tabs, Alt+click on a page, or pick from the **Pick from page** list. Because those items can be on any website, Chrome requires access to all URLs so the extension can fetch the files, read sizes offered by the page, and collect items in the active tab.
 - **Tabs (`tabs`):** Bulkfetch reads the selected tabs in the panel's window and listens for tab selection, navigation, and tab-order changes so the grid stays up to date. It also connects to an open tab when downloading a file through its page or when collecting a VSCO gallery.
 - **Side panel (`sidePanel`):** Clicking the toolbar icon opens Bulkfetch in Chrome's side panel rather than a popup, because a popup closes as soon as the folder picker opens.
 - **Scripting (`scripting`):** Bulkfetch injects small scripts into tabs only when needed:
-  - In collect mode, to handle Alt+clicks, draw numbered badges on the page, and read streamed video qualities while the side panel is open.
+  - In collect mode, to handle Alt+clicks, list images and videos when you open **Pick from page**, draw numbered badges on the page, and read streamed video qualities while the side panel is open.
   - When a direct fetch fails, to fetch an item from inside its tab so the page's cookies and Chrome's cache apply, or to download a video file through an open tab of its site.
   - In VSCO gallery mode, to read the gallery's photo list from the open VSCO tab (and scroll the tab if the fallback is needed).
 - **Storage (`storage`):** Bulkfetch saves your naming and proxy fallback settings locally in Chrome so you do not have to re-enter them each time you open the panel.
@@ -27,7 +27,7 @@ Bulkfetch stores only the small amount of local state needed for its features, a
 
 When you open the side panel, Bulkfetch uses two scripts for collect mode:
 
-- `extension/content/collect.js` handles Alt+clicks and draws each collected item's badge on the page.
+- `extension/content/collect.js` handles Alt+clicks, draws each collected item's badge on the page, and — when you open **Pick from page** — reads the page's visible images and videos to list them in the side panel and highlight the focused item on the page.
 - `extension/content/videodata.js` reads streamed video qualities from the page's own data so Alt+clicking a streamed video can save its largest picture and sound files.
 
 Both scripts run only while the side panel is open:
@@ -42,7 +42,7 @@ Both scripts run only while the side panel is open:
 Bulkfetch makes network requests only to fetch the items you ask it to save:
 
 - The websites of the selected tabs you save from.
-- The servers that hold the images and videos in your collection.
+- The servers that hold the images and videos in your collection, and — only when you open **Pick from page** — the thumbnails for the items listed on the active page (loaded without cookies and without following redirects).
 - `vsco.co` and VSCO's image servers, only when you use VSCO gallery mode on a gallery such as `https://vsco.co/exampleuser/gallery` (`@exampleuser`).
 
 Bulkfetch does not contact any developer-owned servers, analytics services, or third-party tracking endpoints. It loads no remote code; the only third-party library it uses ([Mediabunny](extension/vendor/mediabunny/README.md)) is bundled locally inside the extension.

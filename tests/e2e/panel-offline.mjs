@@ -351,7 +351,7 @@ try {
   const politeAnnouncement = async () => {
     await nextFrame();
     await nextFrame();
-    return panel.$eval('[role="status"][aria-live="polite"]', (e) => e.textContent);
+    return panel.$eval('[data-announcer] [role="status"][aria-live="polite"]', (e) => e.textContent);
   };
   const second = await panel.$eval('#grid .tile:nth-child(2)', (e) => e.dataset.key);
   await panel.keyboard.down('Alt');
