@@ -2083,7 +2083,8 @@ function createCollectHarness() {
     for (const fn of fns) fn(0);
   };
   const pollIntervals = () => [...intervals.values()].filter((t) => t.ms === 500);
-  const badges = () => (hostEl?._shadow?.children || []).filter((c) => c.classList.contains('b'));
+  const shadowRoot = () => hostEl?._shadow || null;
+  const badges = () => (shadowRoot()?.children || []).filter((c) => c.classList.contains('b'));
 
   async function pickElement(el) {
     hitTarget = el;
@@ -2106,7 +2107,7 @@ function createCollectHarness() {
     disconnect: () => { for (const fn of discListeners) fn(); },
     emitWin: (t, e) => emitL(winListeners, t, e),
     emitDoc: (t, e) => emitL(docListeners, t, e),
-    flushRafs, pollIntervals, badges, pickElement,
+    flushRafs, pollIntervals, shadowRoot, badges, pickElement,
   };
 }
 
@@ -4189,10 +4190,16 @@ test('announce: priority routing, re-announcement timing, coalescing, deduplicat
   assert.equal(announcer.announce('Ignored', 'polite'), false);
 });
 
-test('collect DOM: mounts light-DOM live regions, re-announces consecutive notices, and cleans up on disconnect', async () => {
+test('collect DOM: mounts live regions inside closed shadow root, re-announces consecutive notices, and cleans up on disconnect', async () => {
   const h = createCollectHarness();
-  const announcerHost = h.doc.documentElement.children.find((el) => el.getAttribute('data-tid-announcer') !== null);
-  assert.ok(announcerHost, 'announcer host is mounted on documentElement outside closed shadow root');
+  assert.equal(h.doc.documentElement.children.length, 1, 'only the shadow host is mounted on documentElement');
+  assert.equal(
+    h.doc.documentElement.children.find((el) => el.getAttribute('data-tid-announcer') !== null),
+    undefined,
+    'announcer is not mounted in the page light DOM',
+  );
+  const announcerHost = h.shadowRoot().children.find((el) => el.getAttribute('data-tid-announcer') !== null);
+  assert.ok(announcerHost, 'announcer wrapper is mounted inside the closed shadow root');
   assert.match(announcerHost.style.cssText, /pointer-events:none/);
 
   const polite = announcerHost.children.find((el) => el.getAttribute('role') === 'status');
@@ -4225,8 +4232,9 @@ test('collect DOM: mounts light-DOM live regions, re-announces consecutive notic
   h.flushRafs();
   assert.equal(assertive.textContent, 'Wait until the download has finished.');
 
-  // Disconnect removes both overlay host and live-region host cleanly.
+  // Disconnect removes overlay host and cancels/removes live regions cleanly.
   h.disconnect();
   assert.equal(h.doc.documentElement.children.length, 0);
+  assert.equal(h.shadowRoot().children.find((el) => el.getAttribute('data-tid-announcer') !== null), undefined);
 });
 

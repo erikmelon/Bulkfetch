@@ -759,13 +759,17 @@ function setupReordering() {
       }
       focused.focus?.();
       commitDomOrder();
+      const fname = tile.querySelector('.fname')?.textContent?.trim();
       if (moved) {
         const position = [...els.grid.children].indexOf(tile) + 1;
         const total = els.grid.children.length;
-        const fname = tile.querySelector('.fname')?.textContent?.trim();
         const message = fname
           ? `Moved to position ${position} of ${total}, ${fname}.`
           : `Moved to position ${position} of ${total}.`;
+        announcer.announce(message, 'polite');
+      } else {
+        const boundary = back ? 'Already first' : 'Already last';
+        const message = fname ? `${boundary}, ${fname}.` : `${boundary}.`;
         announcer.announce(message, 'polite');
       }
     }

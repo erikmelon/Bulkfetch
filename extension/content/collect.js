@@ -520,8 +520,9 @@
   document.documentElement.append(host);
   const badges = new Map();
 
-  // Persistent light-DOM live regions outside the closed shadow root so screen
-  // readers across platforms announce collect notices reliably (ARIA22/ARIA19).
+  // Persistent live regions inside the closed shadow root so Chrome's
+  // accessibility tree announces collect notices (ARIA22/ARIA19) without
+  // exposing them to page scripts.
   function createCollectAnnouncer() {
     const wrapper = document.createElement('div');
     wrapper.style.cssText = 'position:fixed;top:0;left:0;width:1px;height:1px;margin:0;padding:0;border:0;overflow:hidden;clip-path:inset(50%);white-space:nowrap;pointer-events:none;';
@@ -535,7 +536,7 @@
     assertive.setAttribute('aria-live', 'assertive');
     assertive.setAttribute('aria-atomic', 'true');
     wrapper.append(polite, assertive);
-    document.documentElement.append(wrapper);
+    root.append(wrapper);
 
     const regions = { polite, assertive };
     const pending = { polite: null, assertive: null };
@@ -574,9 +575,6 @@
           ? { raf: true, id: requestAnimationFrame(commit) }
           : { raf: false, id: setTimeout(commit, 16) };
         return true;
-      },
-      contains(el) {
-        return wrapper === el || wrapper.contains(el);
       },
       destroy() {
         if (destroyed) return;
@@ -738,7 +736,7 @@
     const base = document.baseURI;
     const pageUrl = location.href;
     for (const el of document.elementsFromPoint(x, y)) {
-      if (el === host || announcer.contains(el)) continue;
+      if (el === host) continue;
       const found = new Map();
       const add = (url, { shown = false, descriptor = '', original = false, width = 0, height = 0 } = {}) => {
         if (!url || /^(data|blob):/i.test(url)) return;
