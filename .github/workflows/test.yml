@@ -8,6 +8,11 @@ on:
 permissions:
   contents: read
 
+# A new push to a pull request replaces the run for the previous one.
+concurrency:
+  group: tests-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
 jobs:
   unit:
     name: Unit tests
@@ -22,3 +27,60 @@ jobs:
           node-version: 22
       - run: npm test
       - run: node tools/check-guardrails.mjs
+
+  # Lists the offline suites from the files, so a new one runs without a change here.
+  browser-suites:
+    name: List browser suites
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      suites: ${{ steps.list.outputs.suites }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - id: list
+        working-directory: tests/e2e
+        run: echo "suites=$(ls e2e.mjs *-offline.mjs | jq -Rnc '[inputs]')" >> "$GITHUB_OUTPUT"
+
+  browser:
+    name: Browser (${{ matrix.suite }})
+    needs: browser-suites
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: ${{ fromJSON(needs.browser-suites.outputs.suites) }}
+    defaults:
+      run:
+        working-directory: tests/e2e
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - run: npm install --ignore-scripts --no-audit --no-fund
+      - run: pip install --only-binary :all: pillow==13.0.0
+      - run: python3 make_fixtures.py
+      # Uses the Chrome that comes with the runner.
+      - run: node "$SUITE"
+        env:
+          SUITE: ${{ matrix.suite }}
+
+  # One result for all suites, so a ruleset can require it whatever the suites are called.
+  browser-result:
+    name: Browser tests
+    needs: [browser-suites, browser]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: test "$RESULT" = success
+        env:
+          RESULT: ${{ needs.browser.result }}
