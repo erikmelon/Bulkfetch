@@ -433,6 +433,13 @@ function updateCheckboxLabel(entry) {
   }
 }
 
+function tileFocusTarget(entry) {
+  if (!entry) return null;
+  if (entry.status === 'error' && !entry.retry.hidden && !entry.retry.disabled) return entry.retry;
+  if ((entry.status === 'ready' || entry.status === 'loading') && !entry.checkbox.disabled) return entry.checkbox;
+  return null;
+}
+
 function updateTile(entry) {
   const { el, img, video, checkbox, info, retry } = entry;
   const hadFocus = Boolean(el.contains?.(document.activeElement));
@@ -493,9 +500,7 @@ function updateTile(entry) {
   updateCheckboxLabel(entry);
 
   if (hadFocus) {
-    let target = null;
-    if (entry.status === 'error' && !retry.hidden && !retry.disabled) target = retry;
-    else if ((entry.status === 'ready' || entry.status === 'loading') && !checkbox.disabled) target = checkbox;
+    const target = tileFocusTarget(entry);
     if (target && document.activeElement !== target) target.focus();
   }
 }
@@ -715,6 +720,14 @@ function setupReordering() {
     dragEl.classList.remove('dragging');
     dragEl = null;
     commitDomOrder();
+  });
+
+  // Clicking a tile outside its own controls focuses its available control without toggling it,
+  // so Alt+arrow and Space work right after a click.
+  els.grid.addEventListener('click', (e) => {
+    const tile = e.target.closest?.('.tile');
+    if (!tile || e.target.closest?.('button, input, label')) return;
+    tileFocusTarget(state.entries.get(tile.dataset.key))?.focus({ preventScroll: true });
   });
 
   // Keyboard: Alt (⌥) + arrow keys move the focused tile; native controls handle Space/Enter.

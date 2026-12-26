@@ -378,6 +378,60 @@ try {
   await size(360);
   await panel.click('#reset-order');
 
+  // Clicking a tile's picture focuses its control without toggling it, and dragging still works.
+  await panel.evaluate(() => document.activeElement?.blur());
+  const clickedKey = await panel.$eval('#grid .tile:nth-child(2)', (e) => e.dataset.key);
+  await panel.click('#grid .tile:nth-child(2) .thumb');
+  const afterThumbClick = await panel.evaluate(() => ({
+    name: document.querySelector('#grid .tile:nth-child(2) .fname').textContent,
+    checked: document.querySelector('#grid .tile:nth-child(2) input[type=checkbox]').checked,
+    focused: document.activeElement.closest('.tile')?.dataset.key,
+    tag: document.activeElement.tagName,
+  }));
+  check('[new] clicking a tile picture focuses its checkbox without changing the tick',
+    afterThumbClick.name === 'House_02.png' && afterThumbClick.checked && afterThumbClick.focused === clickedKey && afterThumbClick.tag === 'INPUT',
+    JSON.stringify(afterThumbClick));
+
+  await panel.keyboard.down('Alt');
+  await panel.keyboard.press('ArrowRight');
+  await panel.keyboard.up('Alt');
+  const movedAfterClick = await panel.evaluate(() => ({
+    third: document.querySelector('#grid .tile:nth-child(3)').dataset.key,
+    focused: document.activeElement.closest('.tile')?.dataset.key,
+    tag: document.activeElement.tagName,
+  }));
+  check('[new] clicking a tile picture then pressing Alt+arrow moves the tile and keeps focus in it',
+    movedAfterClick.third === clickedKey && movedAfterClick.focused === clickedKey && movedAfterClick.tag === 'INPUT',
+    JSON.stringify(movedAfterClick));
+
+  await panel.keyboard.press('Space');
+  const untickedAfterClick = (await names())[2];
+  await panel.keyboard.press('Space');
+  check('[new] clicking a tile picture then pressing Space unticks it',
+    untickedAfterClick === 'Skipped' && (await names())[2] === 'House_03.png',
+    `${untickedAfterClick}, ${(await names())[2]}`);
+  await panel.click('#reset-order');
+
+  const firstDragKey = await panel.$eval('#grid .tile:nth-child(1)', (e) => e.dataset.key);
+  const dragPoints = await panel.evaluate(() => {
+    const a = document.querySelector('#grid .tile:nth-child(1) .thumb').getBoundingClientRect();
+    const b = document.querySelector('#grid .tile:nth-child(2)').getBoundingClientRect();
+    return {
+      from: { x: a.left + a.width / 2, y: a.top + a.height / 2 },
+      to: { x: b.left + b.width * 0.75, y: b.top + b.height / 2 },
+    };
+  });
+  await panel.mouse.move(dragPoints.from.x, dragPoints.from.y);
+  await panel.mouse.down();
+  await panel.mouse.move(dragPoints.to.x, dragPoints.to.y, { steps: 12 });
+  await panel.mouse.up();
+  await nextFrame();
+  const afterDrag = await panel.$$eval('#grid .tile', (els) => els.slice(0, 2).map((e) => e.dataset.key));
+  check('[guard] dragging a tile still reorders the grid',
+    afterDrag[1] === firstDragKey,
+    JSON.stringify({ expectedSecond: firstDragKey, firstTwo: afterDrag }));
+  await panel.click('#reset-order');
+
   // ---------------------------------------------------------------- folder
   check('[new] no folder message before anything went wrong', !(await visible('#folder-hint')) || !(await text('#folder-hint')), await text('#folder-hint'));
   await panel.evaluate(() => {
@@ -666,6 +720,17 @@ try {
   check('[new] loading -> error moves focus to the tile Retry button with contextual aria-label',
     afterError.key === flakyKey && afterError.isRetry && /^Retry /.test(afterError.ariaLabel) && /flaky\.png/.test(afterError.ariaLabel),
     JSON.stringify(afterError));
+
+  await panel.evaluate(() => document.activeElement?.blur());
+  await panel.click('#grid .tile:nth-child(2) .thumb');
+  const afterErrorThumbClick = await panel.evaluate(() => ({
+    key: document.activeElement.closest('.tile')?.dataset.key,
+    isRetry: document.activeElement.classList.contains('retry'),
+    stillError: document.querySelector('#grid .tile:nth-child(2)').classList.contains('error'),
+  }));
+  check('[new] clicking a failed tile picture focuses Retry without retrying',
+    afterErrorThumbClick.key === flakyKey && afterErrorThumbClick.isRetry && afterErrorThumbClick.stillError,
+    JSON.stringify(afterErrorThumbClick));
 
   await panel.keyboard.down('Alt');
   await panel.keyboard.press('ArrowLeft');
