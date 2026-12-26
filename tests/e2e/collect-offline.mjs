@@ -194,6 +194,52 @@ try {
 
   // ---------------------------------------------------------------- collecting
   check('tabs mode shows the hint about Alt+click', /Alt\+click images on any page/.test(await panel.$eval('#empty', (e) => e.innerText)) || (await tiles()).length > 0);
+
+  // Alt+click on text announces "No image here." in the accessibility tree without exposing it to page scripts.
+  await site.evaluate(() => {
+    window.__observedMutations = [];
+    window.__observer = new MutationObserver((records) => {
+      for (const r of records) {
+        for (const n of r.addedNodes) window.__observedMutations.push(n.textContent || '');
+        if (r.type === 'characterData') window.__observedMutations.push(r.target.nodeValue || '');
+      }
+    });
+    window.__observer.observe(document.documentElement, { subtree: true, childList: true, characterData: true });
+  });
+  await altClick('#counts');
+  await waitNextFrame(site);
+  await waitNextFrame(site);
+  const axAlerts = await (async () => {
+    const cdp = await site.createCDPSession();
+    try {
+      const { nodes } = await cdp.send('Accessibility.getFullAXTree');
+      const byId = new Map(nodes.map((n) => [n.nodeId, n]));
+      const textOf = (node) => {
+        if (!node) return '';
+        if (node.name?.value) return node.name.value;
+        return (node.childIds || []).map((id) => textOf(byId.get(id))).filter(Boolean).join(' ');
+      };
+      return nodes
+        .filter((n) => n.role?.value === 'alert')
+        .map((n) => ({
+          live: n.properties?.find((p) => p.name === 'live')?.value?.value || '',
+          text: textOf(n).trim(),
+        }));
+    } finally {
+      await cdp.detach();
+    }
+  })();
+  const pageMutations = await site.evaluate(() => {
+    window.__observer.disconnect();
+    return window.__observedMutations;
+  });
+  check('Alt+click on text exposes "No image here." as an alert in the accessibility tree',
+    axAlerts.some((a) => a.live === 'assertive' && a.text === 'No image here.'),
+    JSON.stringify(axAlerts));
+  check('a MutationObserver in the page does not see collect mode\'s message',
+    pageMutations.length === 0,
+    JSON.stringify(pageMutations));
+
   const sourceIcon = () => panel.$eval('.source-icon', (e) => getComputedStyle(e).webkitMaskImage);
   const tabsIcon = await sourceIcon();
   await altClick('#layer');

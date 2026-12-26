@@ -100,6 +100,7 @@ extension/               ← load this folder in chrome://extensions
   manifest.json
   background.js          opens the side panel when the icon is clicked, and answers the tiles' requests for video previews
   sidepanel/             the UI (HTML, CSS, JS)
+  lib/announce.js        screen reader announcements (ARIA live regions)
   lib/naming.js          file names, conflicts, "continue numbering"
   lib/imagetype.js       detects the real image and video type from the file's bytes
   lib/loader.js          fetches images and videos for tab mode and collect mode
