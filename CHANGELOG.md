@@ -1,15 +1,15 @@
 # Changelog
 
-## Unreleased
+## 1.10.0 — 2026-12-26
 
+- **New setting for people behind a local proxy: Local proxy fallback.** Behind a proxy on your own computer or private network, collect mode now only loads files the page itself can read, unless you turn this on. It's off by default, because it skips Chrome's check that a file comes from a public address. With it on, files load without cookies, and links that redirect still fail.
+- **The Numbering menu is now called Settings.** The new setting is there too.
 - **Safer collecting:**
+  - By default, a public page can no longer use a public-looking name that leads to a private address to make the extension fetch files from your own computer or private network.
   - When the page is public, collect mode now also refuses names that only exist on private networks (such as `router`, or names ending in `.internal`, `.home.arpa` or `.localdomain`) and more IPv6 forms of private addresses.
   - A file is only fetched through a tab while that tab is still on the site the file was collected from. If the tab has moved to another site, or is on its way there, nothing is fetched through it.
-  - When Chrome cannot confirm a public network address, collect mode now skips the extension's cookie retry and falls back only through the page without following redirects. Users behind a local proxy can opt in to **Local proxy fallback** in the panel's **Settings** menu (renamed from Numbering), which retries without cookies and still blocks redirects.
-- **Documentation and privacy policy:**
-  - Added a standalone [privacy policy](PRIVACY.md) explaining Bulkfetch's local-only design, manifest permissions, local storage, collect-mode script lifecycle, and network traffic.
-  - Reorganized `README.md` to state the Chrome 116 requirement in **Install**, put **Use** before **Collect mode** and **VSCO gallery mode**, and add a **Permissions and privacy** section.
-  - Updated the website's **Privacy** section and footer to mention VSCO gallery requests to `vsco.co` and link to `PRIVACY.md`.
+- **Privacy policy:** a new [privacy policy](PRIVACY.md) explains the permissions, what is stored on your computer and which sites Bulkfetch contacts. The website links to it.
+- **README:** **Use** now comes right after **Install**, and there is a new **Permissions and privacy** section.
 - No new permissions.
 - **Tests:** `collect-private-offline.mjs` now has 13 checks, and there are 121 unit tests.
 
