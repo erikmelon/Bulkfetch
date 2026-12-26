@@ -1366,7 +1366,7 @@ async function collectFromPage(v, stale) {
 // reordering, naming, the folder and the existing-file prompt work as for
 // tabs. The panel sends back each image's number for the badge on the page.
 
-const IS_MAC = /Mac/i.test(navigator.platform);
+const IS_MAC = /Mac/i.test(navigator.userAgentData?.platform ?? '');
 const ALT_CLICK = IS_MAC ? '⌥-click' : 'Alt+click';
 const FOREIGN_PORT_RELEASE_MS = 1000;
 /** @type {Set<chrome.runtime.Port>} */

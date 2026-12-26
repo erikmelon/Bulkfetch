@@ -9,10 +9,9 @@
 import puppeteer from 'puppeteer-core';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { parseStateText, readGalleryState } from '../../extension/lib/vsco.js';
 
-const HERE = path.dirname(fileURLToPath(import.meta.url));
+const HERE = import.meta.dirname;
 const EXT = path.resolve(HERE, '../../extension');
 const PROFILE = path.join(HERE, 'profile-vsco');
 const SHOTS = path.join(HERE, 'shots');

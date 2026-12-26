@@ -8,9 +8,8 @@ import fs from 'node:fs/promises';
 import crypto from 'node:crypto';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
 
-const HERE = path.dirname(fileURLToPath(import.meta.url));
+const HERE = import.meta.dirname;
 const EXT = path.resolve(HERE, '../../extension');
 const PROFILE = path.join(HERE, 'profile-vsco-offline');
 const SHOTS = path.join(HERE, 'shots');

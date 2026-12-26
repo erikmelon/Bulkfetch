@@ -9,9 +9,8 @@ import http from 'node:http';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 
-const HERE = path.dirname(fileURLToPath(import.meta.url));
+const HERE = import.meta.dirname;
 const EXT = path.resolve(HERE, '../../extension');
 const CHROME = process.env.CHROME_PATH || await firstExisting([
   '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',

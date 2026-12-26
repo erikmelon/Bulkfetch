@@ -14,9 +14,8 @@ import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
-import { fileURLToPath } from 'node:url';
 
-const HERE = path.dirname(fileURLToPath(import.meta.url));
+const HERE = import.meta.dirname;
 const EXT = path.resolve(HERE, '../../extension');
 // Outside the repo: a synced folder (Dropbox) can lock a profile and fail the next run's cleanup.
 const PROFILE = path.join(os.tmpdir(), 'tab-image-downloader-profile-collect-tabfetch');

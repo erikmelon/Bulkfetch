@@ -274,7 +274,7 @@
     if (text.slice(4, 8) === 'ftyp' || text.includes('moov') || text.includes('moof')) {
       const handlers = new Set();
       for (let i = text.indexOf('hdlr'); i !== -1; i = text.indexOf('hdlr', i + 4)) {
-        handlers.add(text.substr(i + 12, 4));
+        handlers.add(text.slice(i + 12, i + 16));
       }
       const tracks = [handlers.has('vide') && 'video', handlers.has('soun') && 'audio'].filter(Boolean);
       const fragmented = text.includes('mvex') || text.includes('moof');

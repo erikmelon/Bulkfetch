@@ -276,7 +276,7 @@ const isUsableTab = (tab, origin) => Boolean(tab && originOf(tab.url) === origin
 async function tabOfSite({ id, url }) {
   const origin = originOf(url);
   // Check the preferred tab directly before falling back to an origin-scoped query.
-  if (typeof id === 'number' && typeof chrome.tabs.get === 'function') {
+  if (typeof id === 'number') {
     try {
       const preferred = await chrome.tabs.get(id);
       if (isUsableTab(preferred, origin)) return preferred.id;
