@@ -1,7 +1,31 @@
+# Contributor Rules (AI & Human)
+
+Follow [`CONTRIBUTING.md`](CONTRIBUTING.md), [`GLOSSARY.md`](GLOSSARY.md), and [`SECURITY.md`](SECURITY.md). Human and AI contributors follow the same rules.
+
+## Pull requests & scope
+
+- One topic per pull request, kept small and focused. Avoid overlapping edits across open PRs.
+- Do not add new permissions in `extension/manifest.json` without explicit owner approval.
+- Keep `extension/vendor/mediabunny` unmodified.
+- Plain HTML, CSS, and JavaScript (no build step); minimum Chrome version is 116.
+- Licensed under `GPL-3.0-only`. Suggest a new dependency only with a compatible license and a clear reason.
+
 ## Changelog
 
 - When you change `version` in `extension/manifest.json`, add an entry for that version at the top of `CHANGELOG.md` in the same commit, in the style of the existing entries: `## 1.6.0 — 2026-12-21`. A unit test fails without it.
 - When a change users will notice doesn't bump the version, add it under `## Unreleased` at the top. The next version bump turns that section into its entry.
 - Describe collect mode without naming specific sites.
 
-Run the unit tests before committing: `node --test tests/unit.test.mjs`
+## Privacy & security
+
+- The repository is public: use made-up accounts, IDs, and links in tests, fixtures, and docs.
+- Never commit personal OS paths, credentials, tokens, or real user data.
+- Never publish steps for exploiting an unfixed vulnerability; report security issues privately per `SECURITY.md` and describe the fix once resolved.
+
+## Tests & guardrails
+
+- Run unit tests and guardrails before committing:
+  - `npm test` (`node --test tests/unit.test.mjs`)
+  - `node tools/check-guardrails.mjs`
+- Add a regression test for every bug fix.
+- When browser behavior changes, run the matching offline test in `tests/e2e/` and note which tests were run.

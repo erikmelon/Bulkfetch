@@ -1,7 +1,7 @@
 // Offline end-to-end test of VSCO gallery mode. A local fake of vsco.co and
 // im.vsco.co is served over HTTPS (throwaway certificate) and Chrome is
 // pointed at it with --host-resolver-rules, so nothing reaches VSCO.
-// Setup: npm install && python3 make_fixtures.py   Run: node vsco-offline.mjs
+// Setup: npm install && python3 make_fixtures.py (also needs openssl)   Run: node vsco-offline.mjs
 import https from 'node:https';
 import fs from 'node:fs/promises';
 import crypto from 'node:crypto';

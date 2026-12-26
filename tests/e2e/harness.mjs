@@ -3,10 +3,9 @@ import puppeteer from 'puppeteer-core';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { findChrome } from './chrome.mjs';
 
-export const E2E_DIR = path.dirname(fileURLToPath(import.meta.url));
+export const E2E_DIR = import.meta.dirname;
 export const DEFAULT_EXTENSION_DIR = path.resolve(E2E_DIR, '../../extension');
 
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));

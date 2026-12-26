@@ -6,13 +6,35 @@ Website: https://erikmelon.github.io/Bulkfetch/
 
 ## Install
 
+Needs Chrome 116 or later on a computer.
+
 1. [Download the ZIP](https://github.com/erikmelon/Bulkfetch/archive/refs/heads/main.zip) and unzip it somewhere you'll keep it (or clone the repo). Chrome runs the extension from that folder.
 2. Open `chrome://extensions` in Chrome.
 3. Turn on **Developer mode** (top right).
 4. Click **Load unpacked** and choose the `extension` folder in this project.
 5. Optional: pin the extension from the puzzle-piece menu so its icon stays in the toolbar.
 
-No build step is needed, and there is nothing else to install: the one library it uses, [Mediabunny](extension/vendor/mediabunny/README.md), is included. The extension does no analytics. It only contacts the sites you save from: those of the tabs you select, the servers that hold the images and videos you collect, and, in VSCO mode, vsco.co and VSCO's image servers.
+No build step is needed, and there is nothing else to install: the one library it uses, [Mediabunny](extension/vendor/mediabunny/README.md), is included.
+
+## Use
+
+1. **Select tabs.** Ctrl-click (⌘-click on a Mac) the image tabs in the tab strip.
+2. **Open the panel.** Click the extension icon. The side panel shows one tile per selected tab, in tab-strip order, with a thumbnail, the pixel size and the file type. If you change the selection while the panel is open, the grid updates.
+3. **Untick and reorder.** Untick tiles to skip them. Drag tiles to change the order, or focus a tile and press Alt (⌥) + arrow keys. The number under each image is the one it will get. **Reset order** goes back to tab-strip order.
+4. **Set the names.** Enter a prefix. The button with the sliders opens **Settings**: the separator, the start number (0 or 1), the number of digits (1–3), and **Local proxy fallback** for browsing behind a local proxy. The line beside **Download** shows the first and last file name.
+5. **Choose a folder and download.** Click the folder button to pick any folder, then press **Download** (with no folder chosen, **Download** asks for one first). The folder is remembered. After a Chrome restart, Chrome may ask you to allow access to it again.
+
+If only one tab is selected, the panel offers **Use all tabs in this window**. The **?** button shows the shortcuts.
+
+Tiles:
+
+- **Video:** the tab shows a video file (MP4, MOV, WebM, MKV and other containers). The tile shows a frame from it, with its size, length and file size. It is numbered with the images and keeps its own extension (`House_02.mp4` between `House_01.jpg` and `House_03.jpg`). The video is only downloaded when you press **Download**, straight into the folder.
+- **Grey, with a crossed circle:** the tab isn't an image or a video (for example a normal web page). It is skipped.
+- **Red:** the image couldn't be loaded (for example an expired link). It is skipped, the reason is shown, and it is listed in the summary. **Retry** tries again.
+
+If file names already exist in the folder, you're asked to **continue numbering** after the highest existing number (`House_11.jpg` …), **skip** those images, or **overwrite** them.
+
+When it finishes, a summary shows how many images were saved, how many failed, and why each one failed.
 
 ## Collect mode
 
@@ -47,25 +69,19 @@ How it works: the gallery page holds the first photos in a `__PRELOADED_STATE__`
 
 If VSCO's page changes and the photo list can't be found, or the endpoint stops answering, the extension says so and falls back to scrolling the VSCO tab and reading the photo links on the page. An unknown account, a hidden gallery, an empty gallery and a refused request (for example HTTP 403) each get their own message.
 
-## Use
+## Permissions and privacy
 
-1. **Select tabs.** Ctrl-click (⌘-click on a Mac) the image tabs in the tab strip.
-2. **Open the panel.** Click the extension icon. The side panel shows one tile per selected tab, in tab-strip order, with a thumbnail, the pixel size and the file type. If you change the selection while the panel is open, the grid updates.
-3. **Untick and reorder.** Untick tiles to skip them. Drag tiles to change the order, or focus a tile and press Alt (⌥) + arrow keys. The number under each image is the one it will get. **Reset order** goes back to tab-strip order.
-4. **Set the names.** Enter a prefix. The button with the sliders opens **Settings**: the separator, the start number (0 or 1), the number of digits (1–3), and **Local proxy fallback** for browsing behind a local proxy. The line beside **Download** shows the first and last file name.
-5. **Choose a folder and download.** Click the folder button to pick any folder, then press **Download** (with no folder chosen, **Download** asks for one first). The folder is remembered. After a Chrome restart, Chrome may ask you to allow access to it again.
+Bulkfetch runs locally with no accounts, no analytics, and no remote servers. It only contacts the sites you save from: the sites of your selected tabs, the servers that hold the images and videos in your collection, and, in VSCO gallery mode, `vsco.co` and VSCO's image servers.
 
-If only one tab is selected, the panel offers **Use all tabs in this window**. The **?** button shows the shortcuts.
+Why Bulkfetch asks for each permission:
 
-Tiles:
+- **`<all_urls>`** — fetch images and videos from any website you save from or collect on.
+- **`tabs`** — read your selected tabs in the panel's window, keep the grid updated when tabs change, and connect to a tab for in-page downloads or VSCO gallery collection.
+- **`sidePanel`** — open the UI in Chrome's side panel when you click the toolbar icon.
+- **`scripting`** — run the collect-mode scripts while the side panel is open, fetch items from inside a tab when cookies or cache are needed, and read a VSCO gallery tab.
+- **`storage`** — save your naming and proxy fallback settings locally in `chrome.storage.local`.
 
-- **Video:** the tab shows a video file (MP4, MOV, WebM, MKV and other containers). The tile shows a frame from it, with its size, length and file size. It is numbered with the images and keeps its own extension (`House_02.mp4` between `House_01.jpg` and `House_03.jpg`). The video is only downloaded when you press **Download**, straight into the folder.
-- **Grey, with a crossed circle:** the tab isn't an image or a video (for example a normal web page). It is skipped.
-- **Red:** the image couldn't be loaded (for example an expired link). It is skipped, the reason is shown, and it is listed in the summary. **Retry** tries again.
-
-If file names already exist in the folder, you're asked to **continue numbering** after the highest existing number (`House_11.jpg` …), **skip** those images, or **overwrite** them.
-
-When it finishes, a summary shows how many images were saved, how many failed, and why each one failed.
+For full details on local storage, collect-mode scripts, and network traffic, see [PRIVACY.md](PRIVACY.md).
 
 ## How it works
 
@@ -85,8 +101,9 @@ extension/               ← load this folder in chrome://extensions
   background.js          opens the side panel when the icon is clicked, and answers the tiles' requests for video previews
   sidepanel/             the UI (HTML, CSS, JS)
   lib/naming.js          file names, conflicts, "continue numbering"
-  lib/imagetype.js       detects the real image type from the bytes
-  lib/loader.js          fetches a tab's image (directly, then from inside the tab)
+  lib/imagetype.js       detects the real image and video type from the file's bytes
+  lib/loader.js          fetches images and videos for tab mode and collect mode
+  lib/collect-url.js     collect mode: validates URLs and blocks local or private-network hosts from public pages
   lib/preview.js         plays a collected video in its tile without following redirects
   lib/tabfetch.js        downloads a file through a page of its site, for files only given to that site's own pages
   lib/mux.js             joins a streamed video's picture and sound files into one MP4
@@ -101,9 +118,16 @@ extension/               ← load this folder in chrome://extensions
 tests/unit.test.mjs      node --test tests/unit.test.mjs
 tests/e2e/               end-to-end tests in real Chrome (see below)
 docs/                    the website, served by GitHub Pages
+PRIVACY.md               privacy policy, permissions, local storage and network traffic
 tools/icons/             the icon drawings: one for 48 and 128 px, one each for 32 and 16 px
 tools/make_icons.mjs     renders them to extension/icons (needs Chrome)
 tools/collect-probe.js   console script: lists every size a page offers for an Alt+clicked image
+tools/video-probe.js     console script: inspects video elements, fetched media files, and page-data quality lists
+CHANGELOG.md             release history
+GLOSSARY.md              terms used for what the side panel shows and saves
+LICENSE                  GNU General Public License v3.0
+package.json             marks the repo as ES modules for Node tests
+.github/workflows/test.yml  CI workflow: runs unit tests on pull requests and pushes to main
 ```
 
 ## Tests
@@ -121,27 +145,27 @@ tools/collect-probe.js   console script: lists every size a page offers for an A
   - **What it checks:** the main user flows, in 32 checks. Most use the panel page opened in a normal window. Four open the real side panel from the toolbar icon.
   - **How it tests:** it uses Instagram-style signed URLs that return 403 if any parameter changes. The macOS folder dialog can't be automated, so an origin-private folder stands in for it. The drag test sends synthetic drag events.
   - **Last run:** 2026-11-04 on Chrome Beta 158.0.8127.2. All 32 passed.
-- **VSCO, offline:** `node vsco-offline.mjs` in `tests/e2e`. It serves a fake vsco.co and im.vsco.co over local HTTPS, and Chrome is pointed at it with `--host-resolver-rules`, so nothing reaches VSCO. 45 checks cover a 3-page gallery with videos and a repeated photo, cookie-protected API pages, pauses between requests, originals rather than thumbnails, ticking and reordering, the prefix suggestion, leaving VSCO mode, the page-scroll fallback (structure changed, and API failing mid-way), unknown and empty accounts, and streamed saves (a slow 40 MB original with progress, a download cut off mid-way, an original that turns out to be a web page, and a WebP behind a `.jpg` link, saved twice).
-  - **Last run:** 2026-12-22 on Chrome 159.0.8154.113 (Windows). All 43 passed.
+- **VSCO, offline:** `node vsco-offline.mjs` in `tests/e2e` (needs `npm install`, `python3 make_fixtures.py` with Pillow, and `openssl`). It serves a fake vsco.co and im.vsco.co over local HTTPS, and Chrome is pointed at it with `--host-resolver-rules`, so nothing reaches VSCO. 45 checks cover a 3-page gallery with videos and a repeated photo, cookie-protected API pages, pauses between requests, originals rather than thumbnails, ticking and reordering, the prefix suggestion, leaving VSCO mode, the page-scroll fallback (structure changed, and API failing mid-way), unknown and empty accounts, and streamed saves (a slow 40 MB original with progress, a download cut off mid-way, an original that turns out to be a web page, and a WebP behind a `.jpg` link, saved twice).
+  - **Last run:** 2026-12-26 on Chrome 158.0.8127.88 (Linux). All 45 passed.
 - **VSCO, live:** `node vsco-live.mjs <smallGalleryUser> <largeGalleryUser>` in `tests/e2e` runs against the real vsco.co in a visible Chrome window. Choose two public galleries yourself: one that fits on its first page, and one with more than 14 photos. It saves the whole small gallery and checks that the files are full size. It collects all pages of the large one and saves 2 files. In a headless test run VSCO answered HTTP 403, so this one is run by hand.
   - **Last runs** (before the accounts became arguments): a small gallery passed in full, with all 5 photos at full size. On 2026-12-05 a live run on a large gallery collected all 66 photos across several pages, with no errors and no HTTP 403.
   - If `npm install` fails with `EACCES`, your npm cache contains files owned by root. Use `npm install --cache "$TMPDIR/npmcache"`.
 
 - **Collect mode, offline:** `node collect-offline.mjs` in `tests/e2e` (needs only `npm install`; Chrome draws its own test images). Pages on localhost with images on 127.0.0.1, so the images are cross-site. 34 checks: a photo under an invisible layer with several `srcset` sizes, a CSS background, a photo inside a link, removing with a second Alt+click, a double Alt+click that must not "like", badges and their numbers, that a loading badge is drawn in another colour than an unticked one, the panel's source icon, normal clicks still reaching the page, switching tabs, saving the full-size bytes, an Alt+click to remove while the panel is busy (the photo and its badge stay, and the page says to wait), removing and collecting again on a page reloaded with the panel open, clearing, and the collector leaving the page when the panel closes.
-  - **Last run:** 2026-12-22 on Chrome 159.0.8154.113 (Windows). All 33 passed.
+  - **Last run:** 2026-12-26 on Chrome 158.0.8127.88 (Linux). All 34 passed.
 - **The panel, offline:** `node panel-offline.mjs` in `tests/e2e` (needs only `npm install`; the test makes its own images). 45 checks: that only the grid scrolls and **Download** stays in the window, the columns at three widths, the height of the bottom bar when idle and while saving, the numbering and help menus, a counts line that is never cut off, the digits warning, an empty prefix, ticking, moving and scrolling with the keyboard, high-contrast themes and reduced motion, text at 200% and a 320 px wide or very low panel, **Download** with no folder chosen, Enter when files already exist, refused folder access, a save that stops, and that the controls are locked while saving. Its Chrome profile lives in the system temp folder.
-  - **Last run:** 2026-12-22 on Chrome 159.0.8154.113 (Windows). All 38 passed.
-- **Video tabs, offline:** `node video-tabs-offline.mjs` in `tests/e2e` (needs only `npm install`). Chrome records its own MP4 and WebM clips, and a local server serves them with Range support. 19 checks: video tiles with a frame, size, length and container next to an image and a normal page, that loading a video tab cancels the download after the first bytes, names in one sequence, counts and button text for images, videos and a mix, byte-for-byte saves (also a 20 MB file with progress, and a video that needs cookies), and a link that stops giving a video. Its Chrome profile lives in the system temp folder.
+  - **Last run:** 2026-12-26 on Chrome 158.0.8127.88 (Linux). All 45 passed.
+- **Video tabs, offline:** `node video-tabs-offline.mjs` in `tests/e2e` (needs `npm install` and `python3 make_fixtures.py`). Chrome records its own MP4 and WebM clips, and a local server serves them with Range support. 19 checks: video tiles with a frame, size, length and container next to an image and a normal page, that loading a video tab cancels the download after the first bytes, names in one sequence, counts and button text for images, videos and a mix, byte-for-byte saves (also a 20 MB file with progress, and a video that needs cookies), and a link that stops giving a video. Its Chrome profile lives in the system temp folder.
   - **Last run:** 2026-12-20 on Chrome 159.0.8154.113 (Windows). All 19 passed.
-- **Collect mode on videos, offline:** `node collect-video-offline.mjs` in `tests/e2e` (needs only `npm install`). Chrome records its own MP4 and WebM clips; the page is on localhost and the files on 127.0.0.1. 32 checks: a video under an invisible layer, a video with `<source>` children, one whose file Chrome can't play, a `blob:` stream with no page data over a poster image (not collected, with a note), a live `srcObject` stream and a streamed video that hasn't loaded yet (notes of their own), an image next to the videos, removing and a double Alt+click, badges, a file only the player may fetch (an error, never read inside the page), HLS and DASH playlists and a link that answers with a web page (errors that say why), that videos are never loaded as images to measure them, a tile that plays its video through the extension and doesn't follow a redirect, that clicks a page makes itself collect and remove nothing, byte-for-byte saves in click order, and closing the panel while it saves a large video on a slow line (the reopened panel leaves no empty file, and keeps every finished one). Its Chrome profile lives in the system temp folder.
+- **Collect mode on videos, offline:** `node collect-video-offline.mjs` in `tests/e2e` (needs `npm install` and `python3 make_fixtures.py`). Chrome records its own MP4 and WebM clips; the page is on localhost and the files on 127.0.0.1. 32 checks: a video under an invisible layer, a video with `<source>` children, one whose file Chrome can't play, a `blob:` stream with no page data over a poster image (not collected, with a note), a live `srcObject` stream and a streamed video that hasn't loaded yet (notes of their own), an image next to the videos, removing and a double Alt+click, badges, a file only the player may fetch (an error, never read inside the page), HLS and DASH playlists and a link that answers with a web page (errors that say why), that videos are never loaded as images to measure them, a tile that plays its video through the extension and doesn't follow a redirect, that clicks a page makes itself collect and remove nothing, byte-for-byte saves in click order, and closing the panel while it saves a large video on a slow line (the reopened panel leaves no empty file, and keeps every finished one). Its Chrome profile lives in the system temp folder.
   - **Last run:** 2026-12-25 on Chrome 159.0.8154.113 (Windows). All 32 passed.
 - **Collect mode on streamed videos, offline:** `node collect-streamed-offline.mjs` in `tests/e2e` (needs only `npm install`). Chrome records video-only H.264 and VP9 files and an audio-only AAC file; the pages play them with Media Source, in the page (`blob:`) and in a worker (`srcObject`), and load their qualities as page data. A local CDN gives only a byte range when the URL asks for one. 40 checks: data loaded before the panel (the reload note), data in the page itself, data by XHR after a reload, by `fetch()` in a worker player and long after the page loaded, videos of one length told apart by the post link, the page URL and the files fetched, a post without a link of its own, one inside a link, and the only video on a page whose sidebar links elsewhere (at an address that names it, and one that doesn't), a double Alt+click, the best size and the combined file size on the tile, a WebM picture file saved as MP4, a best file that needs cookies, saving whole files without byte ranges into MP4s with picture and sound that play at full length, joins that can't work (no picture, no sound, a missing audio file) and one whose download stalls failing and leaving no file, pages that stream (a cancelled, an unread and an event stream download no more than without the extension) and still get responses that behave as without the extension (byte readers, clones, redirects, aborts), a second window's panel whose collector leaves when that panel closes, and closing the panel removing the script from new pages and stopping it in the pages it ran in, at once or (in a background tab) within 30 s. Its Chrome profile lives in the system temp folder.
   - **Last run:** 2026-12-21 on Chrome 159.0.8154.113 (Windows). All 40 passed.
-- **Collect mode and private addresses, offline:** `node collect-private-offline.mjs` in `tests/e2e` (needs only `npm install`). Made-up public sites and a private server run on this computer, and Chrome is told which one is public. 13 checks: links and redirects between public sites still load, redirects to a private address are never requested (directly, by way of another site, with cookies, or by a video's preview), and behind a local proxy with **Local proxy fallback** both off (cross-origin fails and names the setting, same-origin still loads through the page, redirects stay blocked) and on (cross-origin loads without cookies, redirects still fail with instructions, private redirects are never requested). Run it on new Chrome versions: the protection relies on how Chrome handles `targetAddressSpace`.
+- **Collect mode and private addresses, offline:** `node collect-private-offline.mjs` in `tests/e2e` (needs `npm install` and `python3 make_fixtures.py`). Made-up public sites and a private server run on this computer, and Chrome is told which one is public. 13 checks: links and redirects between public sites still load, redirects to a private address are never requested (directly, by way of another site, with cookies, or by a video's preview), and behind a local proxy with **Local proxy fallback** both off (cross-origin fails and names the setting, same-origin still loads through the page, redirects stay blocked) and on (cross-origin loads without cookies, redirects still fail with instructions, private redirects are never requested). Run it on new Chrome versions: the protection relies on how Chrome handles `targetAddressSpace`.
   - **Last run:** 2026-12-26 on Chrome 158.0.8127.88. All 13 passed.
 - **Collect mode on files only their page may fetch, offline:** `node collect-tabfetch-offline.mjs` in `tests/e2e` (needs only `npm install`). The CDN answers 403 unless a request carries both the site's cookie and its address as Referer. 24 checks: videos named only by the id around their player, their qualities in the page itself and in fetched JSON, one whose data was never loaded, the still, size and length on the tile, that the extension's own requests are refused, joining separate picture and sound, a 6 MB file byte for byte, saving after the tab moved on within the site and through another tab of the site, no tab of the site left, a frozen tab, a player that shows the next post (its badge goes, and Alt+click adds that post), a player only an outer container's id surrounds, a file the page may not read either, leaving the page half way, a stall, that the page stops downloading what isn't wanted, and that failures leave no file. Its Chrome profile lives in the system temp folder.
 
-- On Windows, the end-to-end tests need `CHROME_PATH` (except `collect-offline.mjs`, which finds Chrome in its usual place).
+- The end-to-end tests find Chrome in its usual place on Windows, macOS and Linux (`tests/e2e/chrome.mjs` lists the places). Set `CHROME_PATH` to use a Chrome installed somewhere else.
 
 **Not covered by the automated tests:** collect mode on real sites (streamed videos in particular), the real folder dialog, the permission prompt after a restart, real Instagram links, dragging with a real mouse, and the real vsco.co (run `vsco-live.mjs`). Check these by hand once.
 
@@ -161,7 +185,7 @@ tools/collect-probe.js   console script: lists every size a page offers for an A
 - **Behind a proxy** on your own computer or private network, Chrome counts every connection as private, so collect mode fails closed by default (only files the page itself can read without redirecting still load). Turn on **Local proxy fallback** in **Settings** to let collect mode fetch files without cookies; links that redirect still fail because Chrome can't confirm where they lead — open such a file in a tab of its own and save it from there.
 - **VSCO videos** are not downloaded yet, only counted. **Private VSCO content** is not supported: VSCO mode reads what the gallery shows to anyone.
 - **VSCO rate limits.** Very large galleries take a while (14 photos per page, 400 ms apart). If VSCO starts refusing requests, the rest is collected by scrolling the page.
-- Picking images out of normal web pages, opening tabs automatically, and converting formats are out of scope.
+- Scraping whole sites, opening tabs automatically, and converting formats are out of scope.
 
 ## License
 

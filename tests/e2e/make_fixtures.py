@@ -1,4 +1,4 @@
-"""Creates the test images used by e2e.mjs (needs Pillow)."""
+"""Creates the test images used by e2e.mjs, vsco-offline.mjs, video-tabs-offline.mjs, collect-video-offline.mjs, and collect-private-offline.mjs (needs Pillow)."""
 import colorsys
 from pathlib import Path
 from PIL import Image, ImageDraw

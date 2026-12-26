@@ -8,7 +8,7 @@
 // MP4). A local server serves the pages on localhost and the media on
 // 127.0.0.1 as a CDN that, like the real ones, gives only a byte range when
 // the URL carries bytestart/byteend.
-// Setup: npm install   Run: node collect-streamed-offline.mjs   (Windows: set CHROME_PATH)
+// Setup: npm install   Run: node collect-streamed-offline.mjs
 import http from 'node:http';
 import fs from 'node:fs/promises';
 import path from 'node:path';

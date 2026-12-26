@@ -307,7 +307,7 @@ async function tabOfSite({ id, url }) {
   const origin = originOf(url);
   if (!origin) throw new Error('Cannot fetch through this page: invalid or opaque origin');
   // Check the preferred tab directly before falling back to an origin-scoped query.
-  if (typeof id === 'number' && typeof chrome.tabs.get === 'function') {
+  if (typeof id === 'number') {
     try {
       const preferred = await chrome.tabs.get(id);
       if (isUsableTab(preferred, origin)) return preferred.id;
