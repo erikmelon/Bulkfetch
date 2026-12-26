@@ -1927,9 +1927,10 @@ async function scanActivePage({ refresh: isRefresh = false, auto = false } = {})
     return;
   }
   const requestId = ++state.pagePicker.requestSeq;
+  const supersedesManual = auto && state.pagePicker.scanning && !state.pagePicker.scanIsAuto;
   state.pagePicker.scanRequestId = requestId;
-  state.pagePicker.scanIsRefresh = isRefresh;
-  state.pagePicker.scanIsAuto = auto;
+  state.pagePicker.scanIsRefresh = isRefresh || (supersedesManual && state.pagePicker.scanIsRefresh);
+  state.pagePicker.scanIsAuto = auto && !supersedesManual;
   state.pagePicker.scanning = true;
   renderPagePicker();
   if (!auto) {
