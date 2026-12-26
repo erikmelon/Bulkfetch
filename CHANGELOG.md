@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **Documentation and privacy policy:**
+  - Added a standalone [privacy policy](PRIVACY.md) explaining Bulkfetch's local-only design, manifest permissions, local storage, collect-mode script lifecycle, and network traffic.
+  - Reorganized `README.md` to state the Chrome 116 requirement in **Install**, put **Use** before **Collect mode** and **VSCO gallery mode**, and add a **Permissions and privacy** section.
+  - Updated the website's **Privacy** section and footer to mention VSCO gallery requests to `vsco.co` and link to `PRIVACY.md`.
+
 ## 1.9.1 — 2026-12-25
 
 - **Safer collecting:**
