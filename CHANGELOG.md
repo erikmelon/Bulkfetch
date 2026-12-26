@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- **Safer collecting:**
+  - When the page is public, collect mode now also refuses names that only exist on private networks (such as `router`, or names ending in `.internal`, `.home.arpa` or `.localdomain`) and more IPv6 forms of private addresses.
+  - A file is only fetched through a tab while that tab is still on the site the file was collected from. If the tab has moved to another site, or is on its way there, nothing is fetched through it.
+- No new permissions.
+- **Tests:** there are 115 unit tests.
+
 ## 1.9.1 — 2026-12-25
 
 - **Safer collecting:**
