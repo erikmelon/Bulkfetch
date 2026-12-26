@@ -2,6 +2,10 @@
 
 <!-- Briefly describe what this pull request changes and why. Keep it to one topic. -->
 
+## Changelog entry
+
+<!-- What users will notice, written as it should appear in CHANGELOG.md, without naming specific collect-mode sites. Write "None" if they won't notice anything. Don't edit CHANGELOG.md itself: the entry is added at the next release. -->
+
 ## Tests run
 
 <!-- List the commands you ran and their results (including any offline E2E tests in tests/e2e/ if browser behavior changed). -->
@@ -14,7 +18,7 @@
 
 - [ ] **Single-topic scope:** Changes are small, focused on one topic, and avoid unrelated edits.
 - [ ] **Regression test:** Added a regression test if this is a bug fix.
-- [ ] **Changelog:** Added user-visible changes under `## Unreleased` in `CHANGELOG.md` without naming specific collect-mode sites (and without bumping `extension/manifest.json` version unless releasing).
+- [ ] **Changelog:** Wrote the entry above (or "None"), and left `CHANGELOG.md` and the version in `extension/manifest.json` unchanged unless this is a release.
 - [ ] **Privacy & security hygiene:** Uses only made-up accounts, IDs, and links; contains no personal OS paths, credentials, tokens, or unfixed exploit steps.
 - [ ] **Permissions & vendor limits:** Adds no new permissions in `extension/manifest.json` without owner approval and leaves `extension/vendor/` unmodified.
 - [ ] **Terminology & license:** Follows `GLOSSARY.md` for user-facing wording and keeps any dependencies GPL-3.0 compatible.
