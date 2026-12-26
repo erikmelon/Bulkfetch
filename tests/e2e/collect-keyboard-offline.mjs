@@ -38,6 +38,10 @@ const pageHtml = () => `<!doctype html><html lang="en"><head><title>Keyboard Pic
        srcset="${IMG}/img/small.jpg 540w, ${IMG}/img/big.jpg 1080w" sizes="400px">
   <div id="bg" class="bg-card" aria-label="Green backdrop"></div>
   <video id="live" muted playsinline></video>
+  <img id="tracker" alt="Tracker pixel" src="${IMG}/img/small.jpg" style="width:1px;height:1px;display:block">
+  <img id="tiny-icon" alt="Tiny icon" src="${IMG}/img/small.jpg" style="width:12px;height:12px;display:block">
+  <div style="opacity:0"><img id="transparent-parent-img" alt="Transparent parent image" src="${IMG}/img/small.jpg" style="width:200px;height:150px;display:block"></div>
+  <a id="next-page-link" href="/page2">Go to page 2</a>
 </div>
 <script>
   const c = document.createElement('canvas');
@@ -49,8 +53,31 @@ const pageHtml = () => `<!doctype html><html lang="en"><head><title>Keyboard Pic
 </script>
 </body></html>`;
 
+const page2Html = () => `<!doctype html><html lang="en"><head><title>Second Page</title></head><body>
+  <img id="page2-photo" alt="Second page photo" src="${IMG}/img/extra.jpg" style="width:240px;height:180px;display:block">
+</body></html>`;
+
+const longPageHtml = () => `<!doctype html><html lang="en"><head><title>Long Page</title></head><body>
+  ${'<div>text</div>'.repeat(3100)}
+  <img id="late-photo" alt="Image after 3000 elements" src="${IMG}/img/extra.jpg" style="width:240px;height:180px;display:block">
+</body></html>`;
+
+const slowPageHtml = () => `<!doctype html><html lang="en"><head><title>Slow Measure Page</title></head><body style="margin:0">
+  <img id="slow-photo" alt="Slow srcset photo"
+       src="${IMG}/img/small.jpg"
+       srcset="${IMG}/img/small.jpg 540w, ${IMG}/img/slow.jpg 1080w"
+       style="width:300px;height:200px;display:block">
+</body></html>`;
+
 const server = http.createServer((req, res) => {
   const u = new URL(req.url, 'http://x');
+  if (u.pathname === '/img/slow.jpg' && images.big) {
+    setTimeout(() => {
+      res.writeHead(200, { 'content-type': images.big.type, 'cache-control': 'no-store' });
+      res.end(images.big.bytes);
+    }, 900);
+    return;
+  }
   const m = u.pathname.match(/^\/img\/(\w+)\.\w+$/);
   if (m && images[m[1]]) {
     res.writeHead(200, { 'content-type': images[m[1]].type });
@@ -59,6 +86,18 @@ const server = http.createServer((req, res) => {
   if (u.pathname === '/page') {
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
     return res.end(pageHtml());
+  }
+  if (u.pathname === '/page2') {
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+    return res.end(page2Html());
+  }
+  if (u.pathname === '/long-page') {
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+    return res.end(longPageHtml());
+  }
+  if (u.pathname === '/slow-page') {
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+    return res.end(slowPageHtml());
   }
   res.writeHead(404, { 'content-type': 'text/plain' });
   res.end('not found');
@@ -173,6 +212,9 @@ try {
   check('Enter opens Pick from page and lists 3 page items in document order',
     items.length === 3 && items[0].name === 'Red studio sample' && items[1].name === 'Green backdrop',
     JSON.stringify(items));
+  check('1x1 pixel, 12x12 icon, and image in a transparent parent are left out of the list',
+    !items.some((it) => /Tracker pixel|Tiny icon|Transparent parent/.test(it.name)),
+    JSON.stringify(items.map((it) => it.name)));
   check('polite live region announces scan count',
     /Found 3 items on this page\./.test(await pickerStatus()),
     await pickerStatus());
@@ -278,9 +320,68 @@ try {
     name: e.querySelector('.picker-name').textContent,
     pressed: e.getAttribute('aria-pressed'),
   })));
-  check('Refresh page media discovers new items while keeping existing picks',
+  check('Refresh list discovers new items while keeping existing picks',
     refreshed.length === 4 && refreshed[0].pressed === 'true' && refreshed[3].name === 'Added after scroll',
     JSON.stringify(refreshed));
+
+  // Same-tab navigation updates the open picker list automatically (item 3).
+  await site.click('#next-page-link');
+  await site.waitForSelector('#page2-photo');
+  await panel.waitForFunction(() => {
+    const btns = [...document.querySelectorAll('#page-picker-list .picker-item-btn')];
+    return btns.length === 1 && btns[0].querySelector('.picker-name')?.textContent === 'Second page photo';
+  }, { timeout: 10000 }).catch(() => {});
+  const page2Items = await panel.$$eval('#page-picker-list .picker-item-btn .picker-name', (els) => els.map((e) => e.textContent));
+  check('navigating in the same tab clears the old list and scans the new page',
+    page2Items.length === 1 && page2Items[0] === 'Second page photo',
+    JSON.stringify(page2Items));
+
+  // Long page with >3,000 non-media elements still finds images past the limit (item 2).
+  await site.goto(`${SITE}/long-page`, { waitUntil: 'load' });
+  await panel.waitForFunction(() => {
+    const btns = [...document.querySelectorAll('#page-picker-list .picker-item-btn')];
+    return btns.some((b) => b.querySelector('.picker-name')?.textContent === 'Image after 3000 elements');
+  }, { timeout: 10000 }).catch(() => {});
+  const longItems = await panel.$$eval('#page-picker-list .picker-item-btn .picker-name', (els) => els.map((e) => e.textContent));
+  check('image after 3,000 other elements is still found by Pick from page',
+    longItems.includes('Image after 3000 elements'),
+    JSON.stringify(longItems));
+
+  // Pressing an item in the picker while an Alt+click on it is still measuring does not leave it stuck as busy (item 4).
+  await site.goto(`${SITE}/slow-page`, { waitUntil: 'load' });
+  await site.waitForSelector('#slow-photo');
+  await site.evaluate(() => document.getElementById('slow-photo').decode().catch(() => {}));
+  await panel.waitForFunction(() => {
+    const btns = [...document.querySelectorAll('#page-picker-list .picker-item-btn')];
+    return btns.length === 1 && btns[0].querySelector('.picker-name')?.textContent === 'Slow srcset photo';
+  }, { timeout: 10000 }).catch(() => {});
+  await site.bringToFront();
+  await site.keyboard.down('Alt');
+  await site.mouse.click(100, 100);
+  await site.keyboard.up('Alt');
+  await sleep(100);
+  await panel.bringToFront();
+  await panel.focus('#page-picker-list .picker-item-btn');
+  await panel.keyboard.press('Enter');
+  await panel.waitForFunction(() => {
+    const btn = document.querySelector('#page-picker-list .picker-item-btn');
+    return btn && !btn.hasAttribute('aria-busy');
+  }, { timeout: 5000 }).catch(() => {});
+  const busyFeedback = await panel.evaluate(() => ({
+    busy: document.querySelector('#page-picker-list .picker-item-btn')?.hasAttribute('aria-busy') ?? true,
+    status: document.getElementById('page-picker-status')?.textContent || '',
+  }));
+  await panel.waitForFunction(() => document.querySelector('#page-picker-list .picker-item-btn')?.getAttribute('aria-pressed') === 'true', { timeout: 10000 }).catch(() => {});
+  await panel.focus('#page-picker-list .picker-item-btn');
+  await panel.keyboard.press('Space');
+  await panel.waitForFunction(() => document.querySelector('#page-picker-list .picker-item-btn')?.getAttribute('aria-pressed') === 'false', { timeout: 10000 }).catch(() => {});
+  const afterUnpickSlow = await panel.$eval('#page-picker-list .picker-item-btn', (b) => ({
+    pressed: b.getAttribute('aria-pressed'),
+    busy: b.hasAttribute('aria-busy'),
+  }));
+  check('item pressed while an Alt+click is still measuring clears busy state and can be removed afterwards',
+    !busyFeedback.busy && /checking|being added/i.test(busyFeedback.status) && afterUnpickSlow.pressed === 'false' && !afterUnpickSlow.busy,
+    `busyFeedback=${JSON.stringify(busyFeedback)} afterUnpick=${JSON.stringify(afterUnpickSlow)}`);
 
   // Unscriptable page (chrome://version) disables Pick from page and explains why in plain text.
   await sw.evaluate(async (winId) => {

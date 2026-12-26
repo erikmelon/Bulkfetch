@@ -4,6 +4,7 @@ import {
 } from '../lib/naming.js';
 import { loadTabImage, loadImageUrl, loadVideoParts } from '../lib/loader.js';
 import { isAllowedCollectUrl, isScriptablePageUrl } from '../lib/collect-url.js';
+import { previewAddress } from '../lib/preview.js';
 import { joinTracks } from '../lib/mux.js';
 import { extensionFor, resolveType } from '../lib/imagetype.js';
 import * as folder from '../lib/folder.js';
@@ -164,6 +165,7 @@ const state = {
     items: [],
     total: 0,
     truncated: false,
+    scanLimitReached: false,
     highlightedId: null,
     pendingIds: new Set(),
     itemEls: new Map(),
@@ -1625,7 +1627,7 @@ function onCollectMessage(port, msg) {
     handleScanResult(port, msg);
   } else if (msg?.type === 'picker-status') {
     if (msg.id) finishPendingPickerItem(msg.id);
-    if (msg.text) announcePickerStatus(msg.text, { error: true });
+    if (msg.text) announcePickerStatus(msg.text, { error: msg.status !== 'busy' });
   }
 }
 
@@ -1731,6 +1733,7 @@ function resetPagePickerItems() {
   state.pagePicker.items = [];
   state.pagePicker.total = 0;
   state.pagePicker.truncated = false;
+  state.pagePicker.scanLimitReached = false;
   state.pagePicker.itemEls.clear();
   state.pagePicker.pendingIds.clear();
   els.pagePickerList?.replaceChildren();
@@ -1825,8 +1828,16 @@ function renderPagePickerList() {
     btn.dataset.itemId = item.id;
     btn.classList.toggle('video', item.kind !== 'image');
     btn.setAttribute('aria-label', item.accessibleLabel || item.name);
-    if (item.previewUrl) img.src = item.previewUrl;
-    else img.removeAttribute('src');
+    img.addEventListener('error', () => {
+      if (img.hasAttribute('src')) img.removeAttribute('src');
+    });
+    if (item.previewUrl) {
+      img.src = /^https?:\/\//i.test(item.previewUrl)
+        ? previewAddress(item.previewUrl, false)
+        : item.previewUrl;
+    } else {
+      img.removeAttribute('src');
+    }
     nameEl.textContent = item.name;
     detailsEl.textContent = pickerItemDetails(item);
 
@@ -1844,6 +1855,7 @@ function handleScanResult(port, msg) {
   state.pagePicker.items = Array.isArray(msg.items) ? msg.items : [];
   state.pagePicker.total = Number(msg.total) || state.pagePicker.items.length;
   state.pagePicker.truncated = Boolean(msg.truncated);
+  state.pagePicker.scanLimitReached = Boolean(msg.scanLimitReached);
   state.pagePicker.pendingIds.clear();
   renderPagePickerList();
   renderPagePicker();
@@ -1851,9 +1863,11 @@ function handleScanResult(port, msg) {
   const count = state.pagePicker.items.length;
   const prefix = state.pagePicker.scanIsRefresh ? 'Refreshed: ' : '';
   if (count === 0) {
-    announcePickerStatus(`${prefix}No collectible images or videos found on this page.`);
+    announcePickerStatus(state.pagePicker.scanLimitReached
+      ? `${prefix}No items found in the first part of this page. Some background images on long pages may not be listed.`
+      : `${prefix}No collectible images or videos found on this page.`);
   } else if (state.pagePicker.truncated) {
-    announcePickerStatus(`${prefix}Showing ${count} of ${state.pagePicker.total} items on this page. Scroll the page and activate Refresh page media to see more.`);
+    announcePickerStatus(`${prefix}Showing ${count} of ${state.pagePicker.total} items on this page. Scroll the page and activate Refresh list to see more.`);
   } else {
     announcePickerStatus(`${prefix}Found ${count} ${count === 1 ? 'item' : 'items'} on this page.`);
   }
@@ -1870,7 +1884,7 @@ async function scanActivePage({ refresh: isRefresh = false } = {}) {
   state.pagePicker.scanIsRefresh = isRefresh;
   state.pagePicker.scanning = true;
   renderPagePicker();
-  announcePickerStatus(isRefresh ? 'Refreshing page media…' : 'Scanning page for images and videos…');
+  announcePickerStatus(isRefresh ? 'Refreshing list…' : 'Scanning page for images and videos…');
 
   let port = portForTab(tab.id);
   if (!port) {
@@ -1933,7 +1947,7 @@ function setupPagePicker() {
     if (!id || state.pagePicker.pendingIds.has(id)) return;
     const port = portForTab(state.pagePicker.tabId ?? state.activeTab?.id);
     if (!port) {
-      announcePickerStatus('Connection to the page was lost. Activate Refresh page media to reconnect.', { error: true });
+      announcePickerStatus('Connection to the page was lost. Activate Refresh list to reconnect.', { error: true });
       return;
     }
     const requestId = ++state.pagePicker.requestSeq;
@@ -1943,7 +1957,7 @@ function setupPagePicker() {
       port.postMessage({ type: 'toggle-item', id, requestId });
     } catch {
       finishPendingPickerItem(id);
-      announcePickerStatus('Connection to the page was lost. Activate Refresh page media to reconnect.', { error: true });
+      announcePickerStatus('Connection to the page was lost. Activate Refresh list to reconnect.', { error: true });
     }
   });
 }
@@ -1971,6 +1985,22 @@ function listenToTabs() {
     // A tab that failed while it was still loading gets another try once it has loaded.
     if (entry && change.status === 'complete' && entry.status === 'error' && !state.busy) startLoad(entry, () => loadTabImage(tab));
     if (change.status === 'complete' && tab.active) injectCollector(tabId);
+    if (tab.active && state.pagePicker.open && ('url' in change || change.status === 'complete')) {
+      state.activeTab = { id: tabId, url: tab.pendingUrl || tab.url || '' };
+      clearPageHighlight(tabId);
+      resetPagePickerItems();
+      renderPagePicker();
+      if (!state.busy && state.pagePicker.open && isScriptablePageUrl(state.activeTab.url)) {
+        if (change.status === 'complete' || tab.status === 'complete') {
+          void scanActivePage();
+        } else {
+          state.pagePicker.scanRequestId = ++state.pagePicker.requestSeq;
+          state.pagePicker.scanning = true;
+          renderPagePicker();
+          announcePickerStatus('Loading page…');
+        }
+      }
+    }
     scheduleRefresh();
   });
 }

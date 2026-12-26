@@ -829,13 +829,24 @@
 
   const SCAN_MAX_ITEMS = 60;
   const SCAN_MAX_ELEMENTS = 3000;
+  const SCAN_MIN_SIZE = 16;
   const SKIP_SCAN_TAGS = new Set(['SCRIPT', 'STYLE', 'META', 'LINK', 'HEAD', 'NOSCRIPT', 'TEMPLATE', 'TITLE', 'BR', 'HR']);
   /** page-scoped itemId -> { el, hit } from the latest scan-page request */
   const scannedItems = new Map();
   let scanSeq = 0;
 
-  function isVisibleElement(r, style) {
-    if (!r || r.width <= 0 || r.height <= 0) return false;
+  function isMediaElementTag(el) {
+    return el instanceof HTMLImageElement
+      || el instanceof HTMLVideoElement
+      || (typeof SVGImageElement !== 'undefined' && el instanceof SVGImageElement);
+  }
+
+  function isVisibleElement(el, r, style) {
+    if (!r || r.width < SCAN_MIN_SIZE || r.height < SCAN_MIN_SIZE) return false;
+    if (typeof el.checkVisibility === 'function'
+      && !el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) {
+      return false;
+    }
     if (!style) return true;
     if (style.display === 'none' || style.visibility === 'hidden') return false;
     const opacity = Number.parseFloat(style.opacity);
@@ -861,37 +872,61 @@
     return { picked: false, badge: '', pickedUrl: '' };
   }
 
-  /** Scans visible collectible media elements in document order without eagerly measuring srcset URLs. */
+  /** Scans visible collectible items in document order without eagerly measuring srcset URLs. */
   function scanPage() {
     scannedItems.clear();
     const base = document.baseURI;
     const pageUrl = location.href;
-    const allEls = document.querySelectorAll?.('*') || [];
     const found = [];
     const seenEls = new Set();
-    let inspected = 0;
 
-    for (const el of allEls) {
-      if (inspected >= SCAN_MAX_ELEMENTS) break;
+    // Pass 1: find every visible <img>, <video>, and SVG <image> without an element cap.
+    const mediaEls = document.querySelectorAll?.('img, video, image') || [];
+    for (const el of mediaEls) {
       if (el === host || host.contains?.(el)) continue;
-      if (SKIP_SCAN_TAGS.has(el.tagName)) continue;
-      inspected++;
-
-      const isMediaTag = el instanceof HTMLImageElement
-        || el instanceof HTMLVideoElement
-        || (typeof SVGImageElement !== 'undefined' && el instanceof SVGImageElement);
+      if (!isMediaElementTag(el) || seenEls.has(el)) continue;
       const r = el.getBoundingClientRect?.();
-      if (!r || r.width <= 0 || r.height <= 0) continue;
-      if (!isMediaTag && (r.width < 16 || r.height < 16)) continue;
-
       const style = typeof getComputedStyle === 'function' ? getComputedStyle(el) : null;
-      if (!isVisibleElement(r, style)) continue;
-      if (!isMediaTag && (!style?.backgroundImage || style.backgroundImage === 'none')) continue;
-
+      if (!isVisibleElement(el, r, style)) continue;
       const hit = resolveMediaElement(el, base, pageUrl, style);
-      if (!hit || seenEls.has(el)) continue;
+      if (!hit) continue;
       seenEls.add(el);
       found.push({ el, hit, r, inViewport: isInViewportRect(r) });
+    }
+
+    // Pass 2: scan for CSS background images, capped so huge pages stay responsive.
+    const allEls = document.querySelectorAll?.('*') || [];
+    let inspected = 0;
+    let scanLimitReached = false;
+    for (const el of allEls) {
+      if (el === host || host.contains?.(el)) continue;
+      if (SKIP_SCAN_TAGS.has(el.tagName) || seenEls.has(el) || isMediaElementTag(el)) continue;
+      if (inspected >= SCAN_MAX_ELEMENTS) {
+        scanLimitReached = true;
+        break;
+      }
+      inspected++;
+
+      const r = el.getBoundingClientRect?.();
+      if (!r || r.width < SCAN_MIN_SIZE || r.height < SCAN_MIN_SIZE) continue;
+      const style = typeof getComputedStyle === 'function' ? getComputedStyle(el) : null;
+      if (!style?.backgroundImage || style.backgroundImage === 'none') continue;
+      if (!isVisibleElement(el, r, style)) continue;
+
+      const hit = resolveMediaElement(el, base, pageUrl, style);
+      if (!hit) continue;
+      seenEls.add(el);
+      found.push({ el, hit, r, inViewport: isInViewportRect(r) });
+    }
+
+    if (found.length > 1 && typeof found[0].el.compareDocumentPosition === 'function') {
+      found.sort((a, b) => {
+        if (a.el === b.el) return 0;
+        const pos = a.el.compareDocumentPosition(b.el);
+        if (pos & 4) return -1;
+        if (pos & 2) return 1;
+        return 0;
+      });
     }
 
     let selected = found;
@@ -960,6 +995,7 @@
       items,
       total: found.length,
       truncated: found.length > selected.length,
+      scanLimitReached,
       pageTitle: document.title,
       pageUrl,
     };
@@ -987,8 +1023,10 @@
 
   const ASK_TIMEOUT_MS = 3000;
   const NOT_FOUND_NOTE = 'This streamed video’s files aren’t in the page data seen so far. Reload the page with this panel open, then Alt+click it again.';
+  const NOT_FOUND_PICKER_NOTE = 'This streamed video’s files aren’t in the page data seen so far. Reload the page with this panel open, then try again.';
   const LIVE_NOTE = 'This is a live stream. Live streams can’t be collected.';
   const NOT_LOADED_NOTE = 'This video hasn’t loaded yet. Play it for a moment, then Alt+click it again.';
+  const NOT_LOADED_PICKER_NOTE = 'This video hasn’t loaded yet. Play it for a moment, then try again.';
 
   /**
    * Ids that may name the clicked video in page data: from the links in its
@@ -1143,7 +1181,18 @@
     if (known && picked.get(known) === hit.el && stillShows(hit.el, known)) {
       // Not answered by the panel yet: a quick second click is ignored, so a
       // double-click doesn't add and then remove it.
-      if (!(known in labels)) return;
+      if (!(known in labels)) {
+        if (fromPicker) {
+          port.postMessage({
+            type: 'picker-status',
+            requestId,
+            id,
+            status: 'busy',
+            text: 'This item is still being added. Try again in a moment.',
+          });
+        }
+        return;
+      }
       // The badge goes when the panel's labels drop it: a busy panel keeps the photo.
       port.postMessage({ type: 'unpick', url: known, itemId: id, requestId });
       return;
@@ -1157,12 +1206,23 @@
     }
     if (hit.streamed && !Number.isFinite(hit.el.duration)) {
       // NaN: nothing loaded yet; Infinity: a live stream. Neither can be found by its length.
-      reportError(hit.el.duration === Infinity ? LIVE_NOTE : NOT_LOADED_NOTE);
+      reportError(hit.el.duration === Infinity ? LIVE_NOTE : (fromPicker ? NOT_LOADED_PICKER_NOTE : NOT_LOADED_NOTE));
       return;
     }
     // A quick second Alt+click while the first is still measuring is ignored,
     // so a double-click doesn't add and then remove the photo.
-    if (measuring.has(hit.el)) return;
+    if (measuring.has(hit.el)) {
+      if (fromPicker) {
+        port.postMessage({
+          type: 'picker-status',
+          requestId,
+          id,
+          status: 'busy',
+          text: 'Still checking this item’s sizes. Try again in a moment.',
+        });
+      }
+      return;
+    }
     measuring.add(hit.el);
     flash(hit.el);
     const isVideo = hit.streamed || hit.video;
@@ -1187,7 +1247,7 @@
     picked.delete(placeholder);
     pending.delete(placeholder);
     if (!best) {
-      if (hit.streamed) reportError(NOT_FOUND_NOTE);
+      if (hit.streamed) reportError(fromPicker ? NOT_FOUND_PICKER_NOTE : NOT_FOUND_NOTE);
       else if (fromPicker) reportError('Could not read this item from the page.');
       syncTimer();
       scheduleDraw();
@@ -1278,7 +1338,7 @@
           requestId: msg.requestId,
           id: msg.id,
           status: 'stale',
-          text: 'That item is no longer on the page. Activate Refresh page media to update the list.',
+          text: 'That item is no longer on the page. Activate Refresh list to update the list.',
         });
         return;
       }

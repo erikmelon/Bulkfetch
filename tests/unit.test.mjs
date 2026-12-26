@@ -4127,6 +4127,12 @@ test('collect protocol: scan-page, highlight-item, and toggle-item support image
     append(...nodes) { this.children.push(...nodes); }
     remove() { this.isConnected = false; }
     attachShadow() { this._shadow = new MockEl('SHADOW'); return this._shadow; }
+    compareDocumentPosition(other) {
+      const a = allDom.indexOf(this);
+      const b = allDom.indexOf(other);
+      if (a < 0 || b < 0 || a === b) return 0;
+      return a < b ? 4 : 2;
+    }
   }
 
   class MockImg extends MockEl {
@@ -4286,6 +4292,180 @@ test('collect protocol: scan-page, highlight-item, and toggle-item support image
   send({ type: 'toggle-item', id: scanRes.items[1].id, requestId: 5 });
   const staleErr = posted.find((m) => m.type === 'picker-status' && m.requestId === 5);
   assert.ok(staleErr && staleErr.status === 'stale');
+
+  for (const fn of discListeners) fn();
+});
+
+test('collect protocol: scan-page filters tiny and checkVisibility-hidden items, scans past 3000 elements, and toggle-item answers busy and picker notes', async () => {
+  const posted = [];
+  const msgListeners = [];
+  const discListeners = [];
+  const pendingProbes = [];
+
+  class MockClassList {
+    constructor() { this.set = new Set(); }
+    add(...c) { for (const x of c) this.set.add(x); }
+    remove(...c) { for (const x of c) this.set.delete(x); }
+    toggle(c, force) {
+      const next = force === undefined ? !this.set.has(c) : !!force;
+      if (next) this.set.add(c); else this.set.delete(c);
+      return next;
+    }
+    contains(c) { return this.set.has(c); }
+  }
+
+  class MockEl {
+    constructor(tag = 'DIV', rect = { left: 10, top: 10, width: 200, height: 150 }, style = {}, visible = true) {
+      this.tagName = tag;
+      this.isConnected = true;
+      this.hidden = false;
+      this.style = { ...style };
+      this.classList = new MockClassList();
+      this._attrs = new Map();
+      this._rect = rect;
+      this._visible = visible;
+      this.children = [];
+    }
+    set className(v) { this.classList = new MockClassList(); for (const c of String(v).split(/\s+/).filter(Boolean)) this.classList.add(c); }
+    get className() { return [...this.classList.set].join(' '); }
+    getAttribute(k) { return this._attrs.has(k) ? this._attrs.get(k) : null; }
+    setAttribute(k, v) { this._attrs.set(k, String(v)); }
+    getBoundingClientRect() { return { ...this._rect, right: this._rect.left + this._rect.width, bottom: this._rect.top + this._rect.height }; }
+    checkVisibility() { return this._visible; }
+    querySelectorAll() { return []; }
+    closest() { return null; }
+    contains(other) { return other === this || this.children.includes(other); }
+    append(...nodes) { this.children.push(...nodes); }
+    remove() { this.isConnected = false; }
+    attachShadow() { this._shadow = new MockEl('SHADOW'); return this._shadow; }
+  }
+
+  class MockImg extends MockEl {
+    constructor({ src, srcset = '', alt = '', rect, w = 800, h = 600, visible = true }) {
+      super('IMG', rect, {}, visible);
+      this.currentSrc = src;
+      this.complete = true;
+      this.naturalWidth = w;
+      this.naturalHeight = h;
+      this.setAttribute('src', src);
+      if (srcset) this.setAttribute('srcset', srcset);
+      if (alt) this.setAttribute('alt', alt);
+    }
+  }
+
+  class MockVideo extends MockEl {
+    constructor({ currentSrc = '', srcObject = false, duration = NaN, rect }) {
+      super('VIDEO', rect);
+      this.currentSrc = currentSrc;
+      this.srcObject = srcObject ? {} : null;
+      this.duration = duration;
+      this.videoWidth = 640;
+      this.videoHeight = 360;
+    }
+  }
+
+  const fillerDivs = Array.from({ length: 3050 }, () => new MockEl('DIV', { left: 0, top: 0, width: 100, height: 20 }));
+  const tracker = new MockImg({ src: 'https://cdn.example/pixel.gif', alt: 'Tracker', rect: { left: 0, top: 0, width: 1, height: 1 }, w: 1, h: 1 });
+  const tinyIcon = new MockImg({ src: 'https://cdn.example/icon.png', alt: 'Tiny', rect: { left: 0, top: 0, width: 12, height: 12 }, w: 12, h: 12 });
+  const hiddenByParent = new MockImg({ src: 'https://cdn.example/fade.jpg', alt: 'Transparent parent', rect: { left: 0, top: 0, width: 200, height: 150 }, visible: false });
+  const lateImg = new MockImg({
+    src: 'https://cdn.example/small.jpg',
+    srcset: 'https://cdn.example/small.jpg 540w, https://cdn.example/big.jpg 1080w',
+    alt: 'Late photo',
+    rect: { left: 20, top: 20, width: 300, height: 200 },
+    w: 540,
+    h: 360,
+  });
+  const unloadedVideo = new MockVideo({ srcObject: true, duration: NaN, rect: { left: 20, top: 240, width: 320, height: 180 } });
+
+  const mediaDom = [tracker, tinyIcon, hiddenByParent, lateImg, unloadedVideo];
+  const allDom = [...fillerDivs, ...mediaDom];
+
+  class SlowProbeImage {
+    set src(url) {
+      pendingProbes.push(() => {
+        this.naturalWidth = url.includes('big.jpg') ? 1080 : 540;
+        this.naturalHeight = url.includes('big.jpg') ? 720 : 360;
+        this.complete = true;
+        this.onload?.();
+      });
+    }
+  }
+
+  const doc = {
+    title: 'Long Page',
+    baseURI: 'https://site.example/long',
+    hidden: false,
+    documentElement: { append() {} },
+    createElement(tag) { return new MockEl(tag.toUpperCase()); },
+    elementsFromPoint() { return []; },
+    querySelectorAll(sel) { return sel === 'img, video, image' ? mediaDom : allDom; },
+    addEventListener() {},
+    removeEventListener() {},
+  };
+
+  const ctx = {
+    URL, CustomEvent: class { constructor(t, o) { this.type = t; this.detail = o?.detail; } },
+    innerWidth: 1000, innerHeight: 800,
+    location: { href: 'https://site.example/long' },
+    document: doc,
+    HTMLImageElement: MockImg,
+    HTMLVideoElement: MockVideo,
+    HTMLAnchorElement: class {},
+    Image: SlowProbeImage,
+    getComputedStyle(el) { return { display: 'block', visibility: 'visible', opacity: '1', backgroundImage: el.style.backgroundImage || 'none' }; },
+    chrome: {
+      runtime: {
+        id: 'test-ext',
+        connect: () => ({
+          postMessage: (m) => posted.push(m),
+          onMessage: { addListener: (fn) => msgListeners.push(fn) },
+          onDisconnect: { addListener: (fn) => discListeners.push(fn) },
+        }),
+      },
+    },
+    addEventListener() {},
+    removeEventListener() {},
+    dispatchEvent() {},
+    setInterval() { return 1; },
+    clearInterval() {},
+    setTimeout() { return 1; },
+    clearTimeout() {},
+    requestAnimationFrame(fn) { fn(0); return 1; },
+    cancelAnimationFrame() {},
+  };
+  ctx.window = ctx;
+  ctx.globalThis = ctx;
+
+  vm.runInNewContext(readFileSync(new URL('../extension/content/collect.js', import.meta.url), 'utf8'), ctx);
+  const send = (msg) => { for (const fn of msgListeners) fn(msg); };
+
+  send({ type: 'scan-page', requestId: 1 });
+  const scanRes = posted.find((m) => m.type === 'scan-result' && m.requestId === 1);
+  assert.ok(scanRes);
+  assert.equal(scanRes.scanLimitReached, true);
+  assert.equal(scanRes.items.length, 2, 'only lateImg and unloadedVideo should pass size and checkVisibility filters');
+  assert.equal(scanRes.items[0].name, 'Late photo');
+  assert.equal(scanRes.items[1].kind, 'streamed');
+
+  // Unloaded streamed video from picker gets a note without "Alt+click".
+  send({ type: 'toggle-item', id: scanRes.items[1].id, requestId: 2 });
+  const notLoaded = posted.find((m) => m.type === 'picker-status' && m.requestId === 2);
+  assert.ok(notLoaded && /hasn’t loaded yet/i.test(notLoaded.text) && !/Alt\+click/i.test(notLoaded.text));
+
+  // Start measuring lateImg, then send a second toggle-item while measuring -> busy status instead of silent return.
+  send({ type: 'toggle-item', id: scanRes.items[0].id, requestId: 3 });
+  send({ type: 'toggle-item', id: scanRes.items[0].id, requestId: 4 });
+  const busyMeasuring = posted.find((m) => m.type === 'picker-status' && m.requestId === 4);
+  assert.ok(busyMeasuring && busyMeasuring.status === 'busy');
+
+  // Finish measuring so pick is posted (but panel has not sent labels yet), then toggle again -> busy status.
+  while (pendingProbes.length) pendingProbes.shift()();
+  for (let i = 0; i < 10 && !posted.some((m) => m.type === 'pick'); i++) await Promise.resolve();
+  assert.ok(posted.some((m) => m.type === 'pick'));
+  send({ type: 'toggle-item', id: scanRes.items[0].id, requestId: 5 });
+  const busyPendingLabel = posted.find((m) => m.type === 'picker-status' && m.requestId === 5);
+  assert.ok(busyPendingLabel && busyPendingLabel.status === 'busy');
 
   for (const fn of discListeners) fn();
 });
