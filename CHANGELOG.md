@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **Safer loading from selected tabs:**
+  - Public HTTP and HTTPS tabs now enforce Chrome's public-address check and post-redirect host validation when fetched by the extension, preventing redirects from public tabs to private-network addresses.
+  - Video previews for HTTP and HTTPS tabs now go through the extension's redirect-blocking preview proxy.
+  - Behind a local proxy, image tabs continue to load through the tab itself without retrying from the extension without the public-address check.
+
 ## 1.10.0 — 2026-12-26
 
 - **New setting for people behind a local proxy: Local proxy fallback.** Behind a proxy on your own computer or private network, collect mode now only loads files the page itself can read, unless you turn this on. It's off by default, because it skips Chrome's check that a file comes from a public address. With it on, files load without cookies, and links that redirect still fail.

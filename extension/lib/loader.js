@@ -42,16 +42,22 @@ export async function loadTabImage(tab) {
     return { status: 'not-image', mime: '', reason: 'Browser page, not an image' };
   }
 
-  const direct = await fetchDirect(url);
-  if (direct.status === 'ready') return direct;
+  const isHttp = scheme === 'http:' || scheme === 'https:';
+  const guardOpts = { publicFailedReason: TAB_PUBLIC_FETCH_FAILED_REASON };
+  const direct = await fetchDirect(url, isHttp ? notPrivate(withoutCookies, { url }, guardOpts) : withoutCookies);
+  if (direct.status === 'ready') return isHttp ? playable(direct, false) : direct;
+  if (direct.blocked || direct.redirected) return { status: 'error', reason: direct.reason };
 
-  const probe = await probeInTab(tab.id);
+  const probe = await probeInTab(tab.id, { noRedirect: Boolean(direct.publicRejected) });
   if (probe) {
+    if (probe.redirected) return { status: 'error', reason: TAB_REDIRECT_BLOCKED_REASON };
     if (isVideoMime(probe.contentType)) {
+      if (direct.publicRejected) return { status: 'error', reason: describeFailure(url, direct, probe) };
       // A video tab whose file needs the site's cookies.
-      const second = await fetchDirect(url, withCookies);
-      if (second.status === 'ready') return second;
-      return { status: 'error', reason: describeFailure(url, direct, probe) };
+      const second = await fetchDirect(url, isHttp ? notPrivate(withCookies, { url }, guardOpts) : withCookies);
+      if (second.status === 'ready') return isHttp ? playable(second, true) : second;
+      if (second.blocked || second.redirected) return { status: 'error', reason: second.reason };
+      return { status: 'error', reason: describeFailure(url, second, probe) };
     }
     if (isImageMime(probe.contentType)) {
       if (probe.dataUrl) {
@@ -177,6 +183,8 @@ class PublicFetchError extends Error {}
 
 const REDIRECT_BLOCKED_REASON = 'The link leads to another address, and Chrome couldn’t confirm that it is a public one. If you trust the link, open it in a tab of its own and save it from there';
 const PUBLIC_FETCH_FAILED_REASON = 'Network error, or behind a local proxy: enable Local proxy fallback in Settings';
+const TAB_PUBLIC_FETCH_FAILED_REASON = 'Network error, or Chrome couldn’t confirm that the address is public';
+const TAB_REDIRECT_BLOCKED_REASON = 'The tab’s address redirected, and Chrome couldn’t confirm that the target is public';
 
 /**
  * `fetchFile`, but a redirect or DNS resolution from a public page to a private
@@ -192,7 +200,7 @@ const PUBLIC_FETCH_FAILED_REASON = 'Network error, or behind a local proxy: enab
  * Chrome versions that don't enforce the first step follow the redirect. Then
  * the address it led to is checked, and its answer is never read or saved.
  */
-function notPrivate(fetchFile, page, { allowLocalProxyFallback = false } = {}) {
+function notPrivate(fetchFile, page, { allowLocalProxyFallback = false, publicFailedReason = PUBLIC_FETCH_FAILED_REASON } = {}) {
   if (isLocalPage(page.url)) return fetchFile;
   return async (url, init) => {
     let res;
@@ -201,7 +209,7 @@ function notPrivate(fetchFile, page, { allowLocalProxyFallback = false } = {}) {
     } catch (err) {
       if (init?.signal?.aborted) throw err;
       if (allowLocalProxyFallback !== true) {
-        throw new PublicFetchError(PUBLIC_FETCH_FAILED_REASON);
+        throw new PublicFetchError(publicFailedReason);
       }
       const { targetAddressSpace: _ignored, ...fallbackInit } = init || {};
       res = await withoutCookies(url, { ...fallbackInit, credentials: 'omit', redirect: 'manual' });
@@ -268,12 +276,18 @@ async function fetchDirect(url, fetchFile = withoutCookies) {
  * Runs inside the tab. Must be self-contained: it is serialized and injected.
  * Returns the document's content type and, for an image, its bytes as a data URL.
  */
-async function tabSideProbe() {
+async function tabSideProbe(noRedirect = false) {
   const out = { contentType: document.contentType || '' };
   if (!/^image\//i.test(out.contentType)) return out;
   try {
     // force-cache: reuse the bytes the tab already shows, even if the link has since expired.
-    const res = await fetch(location.href, { credentials: 'include', cache: 'force-cache' });
+    const init = { credentials: 'include', cache: 'force-cache' };
+    if (noRedirect) init.redirect = 'manual';
+    const res = await fetch(location.href, init);
+    if (res.type === 'opaqueredirect') {
+      out.redirected = true;
+      return out;
+    }
     out.httpStatus = res.status;
     out.mime = res.headers.get('content-type') || '';
     if (res.ok) {
@@ -349,14 +363,14 @@ async function fetchInTab(tabId, url, expectedOrigin, { noRedirect = false } = {
   }
 }
 
-async function probeInTab(tabId) {
+async function probeInTab(tabId, { noRedirect = false } = {}) {
   if (typeof tabId !== 'number') return null;
   try {
     // Chrome can freeze background tabs; an injection into one may not return
     // until the tab is unfrozen. Give up after a while so the tile can't stay
     // "loading" forever. The user can press Retry.
     const [injection] = await withTimeout(
-      chrome.scripting.executeScript({ target: { tabId }, func: tabSideProbe }),
+      chrome.scripting.executeScript({ target: { tabId }, func: tabSideProbe, args: [noRedirect] }),
       PROBE_TIMEOUT_MS,
     );
     return injection?.result ?? null;

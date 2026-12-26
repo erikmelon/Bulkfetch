@@ -2642,6 +2642,261 @@ test('loader: a download that was stopped is not tried a second time', async () 
   }
 });
 
+test('loader: loadTabImage blocks public-to-loopback redirects for images and cookie-authenticated videos', async () => {
+  const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]);
+  const mp4 = Buffer.from('00000018667479706d703432000000006d70343269736f6d', 'hex');
+  const prevChrome = globalThis.chrome;
+  const origFetch = globalThis.fetch;
+
+  try {
+    // 1. Chrome enforcing targetAddressSpace: 'public' rejects redirects to 127.0.0.1 before hitting loopback.
+    const privateHits = [];
+    const extCalls = [];
+    globalThis.chrome = {
+      scripting: {
+        executeScript: async ({ target }) => [
+          { result: { contentType: target.tabId === 2 ? 'video/mp4' : 'text/html' } },
+        ],
+      },
+    };
+    globalThis.fetch = async (url, init = {}) => {
+      extCalls.push({ url: String(url), credentials: init.credentials, targetAddressSpace: init.targetAddressSpace });
+      if (String(url).endsWith('/tab-media') || String(url).endsWith('/tab-video')) {
+        if (init.targetAddressSpace === 'public') throw new TypeError('Failed to fetch');
+        privateHits.push(String(url));
+        return Object.defineProperty(
+          new Response(String(url).endsWith('/tab-video') ? mp4 : png, {
+            headers: { 'content-type': String(url).endsWith('/tab-video') ? 'video/mp4' : 'image/png' },
+          }),
+          'url',
+          { value: 'http://127.0.0.1:8080/private' },
+        );
+      }
+      if (String(url).endsWith('/cookie-video')) {
+        if (init.credentials !== 'include') return new Response('forbidden', { status: 403 });
+        if (init.targetAddressSpace === 'public') throw new TypeError('Failed to fetch');
+        privateHits.push(String(url));
+        return Object.defineProperty(new Response(mp4, { headers: { 'content-type': 'video/mp4' } }), 'url', {
+          value: 'http://127.0.0.1:8080/private.mp4',
+        });
+      }
+      return origFetch(url, init);
+    };
+
+    const imgRes = await loadTabImage({ id: 1, url: 'https://public.example/tab-media' });
+    const vidRes = await loadTabImage({ id: 2, url: 'https://public.example/tab-video' });
+    const cookieVidRes = await loadTabImage({ id: 2, url: 'https://public.example/cookie-video' });
+    assert.equal(imgRes.status, 'not-image');
+    assert.equal(vidRes.status, 'error');
+    assert.doesNotMatch(vidRes.reason, /Local proxy fallback|Settings/);
+    assert.equal(cookieVidRes.status, 'error');
+    assert.doesNotMatch(cookieVidRes.reason, /Local proxy fallback|Settings/);
+    assert.equal(privateHits.length, 0);
+    assert.ok(extCalls.length > 0 && extCalls.every((c) => c.targetAddressSpace === 'public'));
+
+    // 2. Chrome ignoring targetAddressSpace: post-redirect res.url check blocks immediately without probing or retrying.
+    let probeCalls = 0;
+    extCalls.length = 0;
+    globalThis.chrome = {
+      scripting: {
+        executeScript: async () => {
+          probeCalls++;
+          return [{ result: { contentType: 'video/mp4' } }];
+        },
+      },
+    };
+    globalThis.fetch = async (url, init = {}) => {
+      extCalls.push({ url: String(url), credentials: init.credentials });
+      if (String(url).endsWith('/cookie-video') && init.credentials !== 'include') {
+        return new Response('forbidden', { status: 403 });
+      }
+      return Object.defineProperty(new Response(png, { headers: { 'content-type': 'image/png' } }), 'url', {
+        value: 'http://127.0.0.1:8080/private.png',
+      });
+    };
+
+    const directBlocked = await loadTabImage({ id: 1, url: 'https://public.example/tab-media' });
+    assert.equal(directBlocked.status, 'error');
+    assert.match(directBlocked.reason, /private network/);
+    assert.equal(probeCalls, 0);
+    assert.deepEqual(extCalls.map((c) => c.credentials), ['omit']);
+
+    extCalls.length = 0;
+    const secondBlocked = await loadTabImage({ id: 2, url: 'https://public.example/cookie-video' });
+    assert.equal(secondBlocked.status, 'error');
+    assert.match(secondBlocked.reason, /private network/);
+    assert.equal(probeCalls, 1);
+    assert.deepEqual(extCalls.map((c) => c.credentials), ['omit', 'include']);
+  } finally {
+    globalThis.fetch = origFetch;
+    if (prevChrome === undefined) delete globalThis.chrome;
+    else globalThis.chrome = prevChrome;
+  }
+});
+
+test('loader: loadTabImage routes HTTP(S) video previews through /video-preview and keeps fetchFile guarded', async () => {
+  const mp4 = Buffer.from('00000018667479706d703432000000006d70343269736f6d', 'hex');
+  const prevChrome = globalThis.chrome;
+  const origFetch = globalThis.fetch;
+  let landsOn = 'https://cdn2.example/clip.mp4';
+  let needsCookies = false;
+
+  try {
+    globalThis.chrome = {
+      scripting: {
+        executeScript: async () => [{ result: { contentType: 'video/mp4' } }],
+      },
+    };
+    globalThis.fetch = async (url, init = {}) => {
+      if (needsCookies && init.credentials !== 'include') return new Response('forbidden', { status: 403 });
+      return Object.defineProperty(new Response(mp4, { headers: { 'content-type': 'video/mp4' } }), 'url', { value: landsOn });
+    };
+
+    const played = (result) => Object.fromEntries(new URL(result.playUrl, 'chrome-extension://x').searchParams);
+
+    const directVid = await loadTabImage({ id: 10, url: 'https://public.example/v.mp4' });
+    assert.equal(directVid.status, 'ready');
+    assert.equal(directVid.kind, 'video');
+    assert.deepEqual(played(directVid), { cookies: '0', url: 'https://cdn2.example/clip.mp4' });
+    landsOn = 'http://127.0.0.1/private.mp4';
+    await assert.rejects(directVid.fetchFile('https://public.example/v.mp4', {}), /private network/);
+
+    needsCookies = true;
+    landsOn = 'https://cdn2.example/auth-clip.mp4';
+    const cookieVid = await loadTabImage({ id: 11, url: 'https://public.example/auth.mp4' });
+    assert.equal(cookieVid.status, 'ready');
+    assert.equal(cookieVid.kind, 'video');
+    assert.deepEqual(played(cookieVid), { cookies: '1', url: 'https://cdn2.example/auth-clip.mp4' });
+    landsOn = 'http://192.168.1.1/private.mp4';
+    await assert.rejects(cookieVid.fetchFile('https://public.example/auth.mp4', {}), /private network/);
+  } finally {
+    globalThis.fetch = origFetch;
+    if (prevChrome === undefined) delete globalThis.chrome;
+    else globalThis.chrome = prevChrome;
+  }
+});
+
+test('loader: loadTabImage behind a local proxy loads image tabs via probeInTab with redirect: manual and skips withCookies for videos', async () => {
+  const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]);
+  const pngDataUrl = `data:image/png;base64,${Buffer.from(png).toString('base64')}`;
+  const prevChrome = globalThis.chrome;
+  const origFetch = globalThis.fetch;
+
+  try {
+    const extCalls = [];
+    const probeInits = [];
+    let probeContentType = 'image/png';
+    let probeRedirects = false;
+
+    globalThis.fetch = async (url, init = {}) => {
+      if (String(url).startsWith('data:')) return origFetch(url, init);
+      extCalls.push({ url: String(url), credentials: init.credentials, targetAddressSpace: init.targetAddressSpace });
+      throw new TypeError('Failed to fetch');
+    };
+    globalThis.chrome = {
+      scripting: {
+        executeScript: async ({ func, args = [] }) => {
+          const sandbox = {
+            document: { contentType: probeContentType },
+            location: new URL('https://public.example/photo.png'),
+            FileReader: class {
+              readAsDataURL() {
+                this.result = pngDataUrl;
+                queueMicrotask(() => this.onload?.());
+              }
+            },
+            fetch: async (_u, init = {}) => {
+              probeInits.push({ ...init });
+              if (probeRedirects && init.redirect === 'manual') {
+                return { type: 'opaqueredirect', ok: false, status: 0, headers: new Headers() };
+              }
+              return new Response(png, { status: 200, headers: { 'content-type': 'image/png' } });
+            },
+          };
+          const fn = vm.runInNewContext(`(${func.toString()})`, sandbox);
+          return [{ result: await fn(...args) }];
+        },
+      },
+    };
+
+    // Image tab behind a local proxy still loads through the tab itself, with redirect: 'manual'.
+    const imgOk = await loadTabImage({ id: 20, url: 'https://public.example/photo.png' });
+    assert.equal(imgOk.status, 'ready');
+    assert.equal(imgOk.source, 'tab');
+    assert.equal(extCalls.length, 1);
+    assert.equal(extCalls[0].targetAddressSpace, 'public');
+    assert.equal(probeInits.at(-1).redirect, 'manual');
+
+    // A redirecting in-tab probe fetch is blocked when public-only fetch was rejected.
+    extCalls.length = 0;
+    probeRedirects = true;
+    const imgRedirected = await loadTabImage({ id: 20, url: 'https://public.example/photo.png' });
+    assert.equal(imgRedirected.status, 'error');
+    assert.match(imgRedirected.reason, /redirected/i);
+    assert.doesNotMatch(imgRedirected.reason, /Local proxy fallback|Settings/);
+    assert.equal(extCalls.length, 1);
+
+    // Video tab never retries with cookies or without targetAddressSpace: 'public'.
+    extCalls.length = 0;
+    probeContentType = 'video/mp4';
+    const vidBlocked = await loadTabImage({ id: 21, url: 'https://public.example/clip.mp4' });
+    assert.equal(vidBlocked.status, 'error');
+    assert.doesNotMatch(vidBlocked.reason, /Local proxy fallback|Settings/);
+    assert.equal(extCalls.length, 1);
+    assert.equal(extCalls[0].credentials, 'omit');
+    assert.equal(extCalls[0].targetAddressSpace, 'public');
+  } finally {
+    globalThis.fetch = origFetch;
+    if (prevChrome === undefined) delete globalThis.chrome;
+    else globalThis.chrome = prevChrome;
+  }
+});
+
+test('loader: loadTabImage preserves local tabs and data:/blob:/file: tabs', async () => {
+  const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]);
+  const mp4 = Buffer.from('00000018667479706d703432000000006d70343269736f6d', 'hex');
+  const origFetch = globalThis.fetch;
+  const calls = [];
+
+  globalThis.fetch = async (url, init = {}) => {
+    calls.push({ url: String(url), targetAddressSpace: init.targetAddressSpace });
+    if (String(url).endsWith('.mp4')) {
+      return Object.defineProperty(new Response(mp4, { headers: { 'content-type': 'video/mp4' } }), 'url', {
+        value: String(url).replace('localhost', '127.0.0.1'),
+      });
+    }
+    return Object.defineProperty(new Response(png, { headers: { 'content-type': 'image/png' } }), 'url', {
+      value: String(url),
+    });
+  };
+
+  try {
+    const localImg = await loadTabImage({ id: 30, url: 'http://127.0.0.1:8080/photo.png' });
+    assert.equal(localImg.status, 'ready');
+    assert.equal(localImg.kind, 'image');
+
+    const localVid = await loadTabImage({ id: 31, url: 'http://localhost:8080/clip.mp4' });
+    assert.equal(localVid.status, 'ready');
+    assert.equal(localVid.kind, 'video');
+    assert.ok(localVid.playUrl?.startsWith('/video-preview?'));
+
+    const dataImg = await loadTabImage({ id: 32, url: `data:image/png;base64,${Buffer.from(png).toString('base64')}` });
+    assert.equal(dataImg.status, 'ready');
+
+    const blobImg = await loadTabImage({ id: 33, url: 'blob:https://public.example/1234' });
+    assert.equal(blobImg.status, 'ready');
+
+    const fileVid = await loadTabImage({ id: 34, url: 'file:///tmp/clip.mp4' });
+    assert.equal(fileVid.status, 'ready');
+    assert.equal(fileVid.kind, 'video');
+    assert.equal(fileVid.playUrl, undefined);
+
+    assert.ok(calls.every((c) => c.targetAddressSpace === undefined));
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
 import { answerPreview, previewAddress } from '../extension/lib/preview.js';
 
 test('collect: only the user\'s own Alt+click collects; events a page makes are left alone', async () => {
