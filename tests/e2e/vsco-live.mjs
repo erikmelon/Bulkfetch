@@ -6,80 +6,38 @@
 // - an account that doesn't exist.
 // The page-scroll fallback is covered by vsco-offline.mjs, not here: it
 // would mean tampering with the real site's pages.
-import puppeteer from 'puppeteer-core';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { parseStateText, readGalleryState } from '../../extension/lib/vsco.js';
+import { E2E_DIR, createRunner, launchExtension, openPanel, requireChrome, seedOpfsFolder, sleep } from './harness.mjs';
 
-const HERE = import.meta.dirname;
-const EXT = path.resolve(HERE, '../../extension');
-const PROFILE = path.join(HERE, 'profile-vsco');
-const SHOTS = path.join(HERE, 'shots');
+const PROFILE = path.join(E2E_DIR, 'profile-vsco');
+const SHOTS = path.join(E2E_DIR, 'shots');
 const [SMALL, LARGE] = process.argv.slice(2);
 if (!SMALL || !LARGE) {
   console.error('Usage: node vsco-live.mjs <smallGalleryUser> <largeGalleryUser>');
   process.exit(2);
 }
-const CHROME = process.env.CHROME_PATH || await firstExisting([
-  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-  '/Applications/Google Chrome Beta.app/Contents/MacOS/Google Chrome Beta',
-  '/Applications/Google Chrome Dev.app/Contents/MacOS/Google Chrome Dev',
-  '/Applications/Google Chrome Canary.app/Contents/MacOS/Google Chrome Canary',
-]);
-async function firstExisting(paths) {
-  for (const p of paths) {
-    try { await fs.access(p); return p; } catch { /* not installed */ }
-  }
-  return null;
-}
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-let failures = 0;
-function check(name, ok, detail = '') {
-  console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? '  — ' + detail : ''}`);
-  if (!ok) failures++;
-}
+const CHROME = await requireChrome();
+const runner = createRunner();
+const { check } = runner;
 
-await fs.rm(PROFILE, { recursive: true, force: true });
 await fs.mkdir(SHOTS, { recursive: true });
-const browser = await puppeteer.launch({
+const { browser, sw, extId, close } = await launchExtension({
+  chrome: CHROME,
+  profileDir: PROFILE,
   // A visible window: this runs against the real site, as a person's browser would.
-  executablePath: CHROME, headless: false, pipe: true, enableExtensions: [EXT], userDataDir: PROFILE,
-  args: ['--no-first-run', '--no-default-browser-check'], defaultViewport: null,
+  headless: false,
 });
-console.log(`Testing ${await browser.version()} (${CHROME})`);
 
 try {
-  const swTarget = await browser.waitForTarget((t) => t.type() === 'service_worker' && t.url().endsWith('/background.js'));
-  const sw = await swTarget.worker();
-  const extId = new URL(swTarget.url()).host;
-
   const gallery = (u) => `https://vsco.co/${u}/gallery`;
   const windowId = await sw.evaluate(async (u) => (await chrome.windows.create({ url: u, width: 1400, height: 900 })).id, gallery(SMALL));
   const vscoPage = await (await browser.waitForTarget((t) => t.url().includes(`vsco.co/${SMALL}`))).page();
   await vscoPage.waitForNetworkIdle({ idleTime: 800, timeout: 30000 }).catch(() => {});
 
-  const panelUrl = `chrome-extension://${extId}/sidepanel/sidepanel.html?windowId=${windowId}`;
-  await sw.evaluate((u) => chrome.windows.create({ url: u, width: 420, height: 1000 }), panelUrl);
-  const panel = await (await browser.waitForTarget((t) => t.url() === panelUrl)).page();
-  await panel.setViewport({ width: 400, height: 1100 });
-  panel.on('console', (m) => m.type() === 'error' && console.log('  [panel console]', m.text()));
-  await panel.evaluate(async () => {
-    const root = await navigator.storage.getDirectory();
-    const dir = await root.getDirectoryHandle('VSCO', { create: true });
-    for await (const [n] of dir.entries()) await dir.removeEntry(n);
-    await new Promise((resolve, reject) => {
-      const r = indexedDB.open('tab-image-downloader', 1);
-      r.onupgradeneeded = () => r.result.createObjectStore('handles');
-      r.onsuccess = () => {
-        const tx = r.result.transaction('handles', 'readwrite');
-        tx.objectStore('handles').put(dir, 'lastFolder');
-        tx.oncomplete = () => { r.result.close(); resolve(); };
-        tx.onerror = () => reject(tx.error);
-      };
-      r.onerror = () => reject(r.error);
-    });
-  });
-  await panel.reload();
+  const panel = await openPanel(browser, sw, extId, windowId, { logConsole: true });
+  await seedOpfsFolder(panel, 'VSCO', undefined, { clear: true });
   await panel.waitForSelector('#vsco:not([hidden])', { timeout: 10000 });
 
   const tiles = () => panel.$$eval('#grid .tile', (els) => els.map((e) => ({
@@ -117,7 +75,7 @@ try {
   const photos = (page.items || []).filter((i) => i.kind === 'image');
   const hasVideos = photos.length < (page.items || []).length;
   check(`${SMALL}: the gallery has photos and fits on its first page`, photos.length > 0 && !page.nextCursor, `${photos.length} photos, status ${page.status}`);
-  if (failures) throw new Error('Choose another small gallery: the checks below need one that fits on its first page.');
+  if (runner.failures) throw new Error('Choose another small gallery: the checks below need one that fits on its first page.');
   check('VSCO section shows only for the gallery tab', (await text('#vsco-title')).includes(`@${SMALL}`));
   let r = await collect();
   check(`${SMALL}: every photo is in the grid`, r.tiles.length === photos.length, r.status);
@@ -186,7 +144,6 @@ try {
     check('unknown account: gallery URL changed (VSCO redirected away), so VSCO mode is not offered', true, vscoPage.url());
   }
 } finally {
-  await browser.close();
+  await close();
 }
-console.log(failures ? `\n${failures} check(s) failed` : '\nAll checks passed');
-process.exit(failures ? 1 : 0);
+runner.finish();

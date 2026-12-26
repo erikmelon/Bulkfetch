@@ -3,43 +3,24 @@
 // clips (MediaRecorder); a local server serves the page on localhost and the
 // files on 127.0.0.1, so they are cross-site as on social sites.
 // Setup: npm install && python3 make_fixtures.py   Run: node collect-video-offline.mjs
-import puppeteer from 'puppeteer-core';
 import http from 'node:http';
 import fs from 'node:fs/promises';
 import crypto from 'node:crypto';
 import path from 'node:path';
 import os from 'node:os';
+import { E2E_DIR, altClick as pageAltClick, createRunner, launchExtension, openPanel, readCollectorOverlay, readOpfsHashes, readVideoTiles, recordClips, requireChrome, seedOpfsFolder, serveByteRange, sleep, waitVideoTilesSettled } from './harness.mjs';
 
-const HERE = import.meta.dirname;
-const EXT = path.resolve(HERE, '../../extension');
 // Outside the repo: a synced folder (Dropbox) can lock a profile and fail the next run's cleanup.
 const PROFILE = path.join(os.tmpdir(), 'tab-image-downloader-profile-collect-video');
-const SHOTS = path.join(HERE, 'shots');
-const CHROME = process.env.CHROME_PATH || await firstExisting([
-  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-  'C:/Program Files/Google/Chrome/Application/chrome.exe',
-]);
-async function firstExisting(paths) {
-  for (const p of paths) {
-    try { await fs.access(p); return p; } catch { /* not installed */ }
-  }
-  return null;
-}
-if (!CHROME) {
-  console.error('No Chrome found. Set CHROME_PATH to the Chrome executable.');
-  process.exit(2);
-}
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const SHOTS = path.join(E2E_DIR, 'shots');
+const CHROME = await requireChrome();
 const sha = (buf) => crypto.createHash('sha256').update(buf).digest('hex');
-let failures = 0;
-function check(name, ok, detail = '') {
-  console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? '  — ' + detail : ''}`);
-  if (!ok) failures++;
-}
+const runner = createRunner();
+const { check } = runner;
 
 // ------------------------------------------------------------ server
 const media = {}; // path -> { type, body }
-const image = await fs.readFile(path.join(HERE, 'fixtures', 'house1.jpg'));
+const image = await fs.readFile(path.join(E2E_DIR, 'fixtures', 'house1.jpg'));
 /** fetch() requests (dest "empty") per path, with the page that made them. */
 const fetchLog = [];
 /** Video files requested as images (to measure them), per path. */
@@ -51,13 +32,7 @@ let turnsAsked = 0;
 let MED; // media origin (127.0.0.1)
 
 function serveMedia(req, res, { type, body }) {
-  const range = /^bytes=(\d+)-(\d*)$/.exec(req.headers.range || '');
-  if (range) {
-    const start = Number(range[1]);
-    const end = range[2] ? Math.min(Number(range[2]), body.length - 1) : body.length - 1;
-    res.writeHead(206, { 'content-type': type, 'content-length': end - start + 1, 'content-range': `bytes ${start}-${end}/${body.length}`, 'accept-ranges': 'bytes' });
-    return res.end(body.subarray(start, end + 1));
-  }
+  if (serveByteRange(req, res, body, type)) return;
   res.writeHead(200, { 'content-type': type, 'content-length': body.length, 'accept-ranges': 'bytes' });
   res.end(body);
 }
@@ -160,54 +135,21 @@ MED = `http://127.0.0.1:${PORT}`;
 const SITE = `http://localhost:${PORT}`;
 
 // ------------------------------------------------------------ browser
-await fs.rm(PROFILE, { recursive: true, force: true });
 await fs.mkdir(SHOTS, { recursive: true });
-const browser = await puppeteer.launch({
-  executablePath: CHROME, headless: true, pipe: true, enableExtensions: [EXT], userDataDir: PROFILE, defaultViewport: null,
-  args: ['--no-first-run', '--no-default-browser-check', '--autoplay-policy=no-user-gesture-required'],
-});
-console.log(`Testing ${await browser.version()} (${CHROME})`);
+const { browser, sw, extId, close } = await launchExtension({ chrome: CHROME, profileDir: PROFILE, extraArgs: ['--autoplay-policy=no-user-gesture-required'] });
 
 try {
   // Record two real clips in Chrome: 2.5 s of changing colours, 320 × 240.
-  const rec = await browser.newPage();
-  await rec.goto(`${MED}/recorder`);
-  const clips = await rec.evaluate(async () => {
-    async function record(types) {
-      const c = document.createElement('canvas');
-      c.width = 320; c.height = 240;
-      const g = c.getContext('2d');
-      let t = 0;
-      const timer = setInterval(() => { g.fillStyle = `hsl(${t++ * 10},70%,50%)`; g.fillRect(0, 0, 320, 240); }, 40);
-      const mimeType = types.find((x) => MediaRecorder.isTypeSupported(x));
-      const r = new MediaRecorder(c.captureStream(25), { mimeType });
-      const parts = [];
-      r.ondataavailable = (e) => parts.push(e.data);
-      r.start();
-      await new Promise((res) => setTimeout(res, 2500));
-      r.stop();
-      await new Promise((res) => { r.onstop = res; });
-      clearInterval(timer);
-      const bytes = new Uint8Array(await new Blob(parts).arrayBuffer());
-      let bin = '';
-      for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-      return { mimeType, b64: btoa(bin) };
-    }
-    return {
-      mp4: await record(['video/mp4;codecs=avc1', 'video/mp4']),
-      webm: await record(['video/webm;codecs=vp9', 'video/webm']),
-    };
+  const clips = await recordClips(browser, `${MED}/recorder`, {
+    mp4: ['video/mp4;codecs=avc1', 'video/mp4'],
+    webm: ['video/webm;codecs=vp9', 'video/webm'],
   });
-  await rec.close();
-  const mp4 = Buffer.from(clips.mp4.b64, 'base64');
-  const webm = Buffer.from(clips.webm.b64, 'base64');
+  const mp4 = clips.mp4.buffer;
+  const webm = clips.webm.buffer;
   media['/v/clip.mp4'] = { type: 'video/mp4', body: mp4 };
   media['/v/clip.webm'] = { type: 'video/webm', body: webm };
   console.log(`  recorded ${clips.mp4.mimeType} (${mp4.length} B) and ${clips.webm.mimeType} (${webm.length} B)`);
 
-  const swTarget = await browser.waitForTarget((t) => t.type() === 'service_worker' && t.url().endsWith('/background.js'));
-  const sw = await swTarget.worker();
-  const extId = new URL(swTarget.url()).host;
   const windowId = await sw.evaluate(async (site) => (await chrome.windows.create({ url: `${site}/page`, width: 1000, height: 900 })).id, SITE);
   const site = await (await browser.waitForTarget((t) => t.url() === `${SITE}/page`)).page();
   await site.setViewport({ width: 1000, height: 3400 }); // everything in view, so every badge shows
@@ -216,83 +158,17 @@ try {
   await site.waitForFunction(() => ['v1', 'v2', 'v4'].every((id) => document.getElementById(id).readyState >= 1)
     && document.getElementById('v3').currentSrc.startsWith('blob:'), { timeout: 20000 });
 
-  const panelUrl = `chrome-extension://${extId}/sidepanel/sidepanel.html?windowId=${windowId}`;
-  await sw.evaluate((u) => chrome.windows.create({ url: u, width: 420, height: 1000 }), panelUrl);
-  const panel = await (await browser.waitForTarget((t) => t.url() === panelUrl)).page();
-  await panel.setViewport({ width: 400, height: 1100 });
-  panel.on('console', (m) => m.type() === 'error' && console.log('  [panel console]', m.text()));
-  panel.on('pageerror', (e) => console.log('  [panel error]', e.message));
-  await panel.evaluate(async () => {
-    await chrome.storage.local.set({ settings: { prefix: 'Post', separator: '_', start: 1, digits: 2 } });
-    const dir = await (await navigator.storage.getDirectory()).getDirectoryHandle('CollectedVideos', { create: true });
-    await new Promise((resolve, reject) => {
-      const r = indexedDB.open('tab-image-downloader', 1);
-      r.onupgradeneeded = () => r.result.createObjectStore('handles');
-      r.onsuccess = () => {
-        const tx = r.result.transaction('handles', 'readwrite');
-        tx.objectStore('handles').put(dir, 'lastFolder');
-        tx.oncomplete = () => { r.result.close(); resolve(); };
-        tx.onerror = () => reject(tx.error);
-      };
-      r.onerror = () => reject(r.error);
-    });
-  });
-  await panel.reload();
+  const panel = await openPanel(browser, sw, extId, windowId, { logConsole: true, logPageError: true });
+  await seedOpfsFolder(panel, 'CollectedVideos', { prefix: 'Post', separator: '_', start: 1, digits: 2 });
   await panel.waitForSelector('#download');
   await site.waitForFunction(() => [...document.documentElement.children].some((e) => e.style?.zIndex === '2147483647'), { timeout: 10000 });
 
-  const tiles = () => panel.$$eval('#grid .tile', (els) => els.map((e) => ({
-    key: e.dataset.key,
-    status: ['loading', 'ready', 'not-image', 'error'].find((c) => e.classList.contains(c)),
-    video: e.classList.contains('video'),
-    fname: e.querySelector('.fname').textContent,
-    info: e.querySelector('.info').textContent,
-  })));
+  const tiles = () => readVideoTiles(panel);
   const short = (t) => t.map((x) => `${x.key.replace(`pick:${MED}`, '')} ${x.status}${x.video ? '/video' : ''} ${x.fname} [${x.info}]`).join(' | ');
-  /** The panel updates names and counts once per frame, so wait for one before reading them. */
-  const nextFrame = () => panel.evaluate(() => new Promise((r) => requestAnimationFrame(() => setTimeout(r))));
-  async function settled(n) {
-    let t = [];
-    for (let i = 0; i < 150; i++) {
-      t = await tiles();
-      // Video tiles read their size from the tile's own player.
-      if (t.length === n && t.every((x) => x.status !== 'loading' && (!x.video || /×/.test(x.info)))) break;
-      await sleep(100);
-    }
-    await nextFrame();
-    return tiles();
-  }
+  const settled = (n) => waitVideoTilesSettled(panel, n);
   const pageCounts = () => site.$eval('#counts', (e) => e.textContent);
-  const centre = (sel) => site.$eval(sel, (e) => {
-    e.scrollIntoView({ block: 'center' });
-    const r = e.getBoundingClientRect();
-    return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
-  });
-  async function altClick(sel, double = false) {
-    const { x, y } = await centre(sel);
-    await site.keyboard.down('Alt');
-    await site.mouse.click(x, y);
-    if (double) await site.mouse.click(x, y, { clickCount: 2 });
-    await site.keyboard.up('Alt');
-  }
-  // Badge and note texts in the collector's closed shadow root, read through the DevTools protocol.
-  async function overlay() {
-    const cdp = await site.createCDPSession();
-    const { root } = await cdp.send('DOM.getDocument', { depth: -1, pierce: true });
-    const out = { badges: [], notes: [] };
-    (function walk(n) {
-      const cls = n.attributes?.[n.attributes.indexOf('class') + 1];
-      const text = n.children?.find((c) => c.nodeType === 3)?.nodeValue ?? '';
-      if (n.nodeName === 'DIV' && n.attributes?.includes('class')) {
-        if (/^b( |$)/.test(cls) && !n.attributes.includes('hidden')) out.badges.push(text);
-        if (cls === 'note') out.notes.push(text);
-      }
-      for (const c of [...(n.children || []), ...(n.shadowRoots || [])]) walk(c);
-    })(root);
-    await cdp.detach();
-    out.badges.sort();
-    return out;
-  }
+  const altClick = (sel, double = false) => pageAltClick(site, sel, { double });
+  const overlay = () => readCollectorOverlay(site);
 
   // ---------------------------------------------------------------- collecting
   await altClick('#layer1');
@@ -404,15 +280,7 @@ try {
   await panel.waitForSelector('#summary-dialog[open]', { timeout: 60000 });
   const summary = await panel.$eval('#summary-dialog', (d) => d.innerText);
   await panel.click('#summary-dialog button[value=close]');
-  const files = await panel.evaluate(async () => {
-    const dir = await (await navigator.storage.getDirectory()).getDirectoryHandle('CollectedVideos');
-    const out = {};
-    for await (const [n, h] of dir.entries()) {
-      const buf = await (await h.getFile()).arrayBuffer();
-      out[n] = [...new Uint8Array(await crypto.subtle.digest('SHA-256', buf))].map((b) => b.toString(16).padStart(2, '0')).join('');
-    }
-    return out;
-  });
+  const files = await readOpfsHashes(panel, 'CollectedVideos');
   check('summary: 4 files saved', /Saved 4 files/.test(summary), summary.replace(/\n+/g, ' | '));
   check('videos and the image saved byte for byte, in collect order',
     files['Post_01.webm'] === sha(webm) && files['Post_02.jpg'] === sha(image) && files['Post_03.mp4'] === sha(mp4) && files['Post_04.mp4'] === sha(mp4), Object.keys(files).sort().join(','));
@@ -433,8 +301,7 @@ try {
   for (let i = 0; i < 100 && slow.sent < sentBefore + 4 * SLOW_CHUNK; i++) await sleep(100);
   await panel.close();
   await sleep(1500);
-  await sw.evaluate((u) => chrome.windows.create({ url: u, width: 420, height: 1000 }), panelUrl);
-  const reopened = await (await browser.waitForTarget((x) => x.url() === panelUrl)).page();
+  const reopened = await openPanel(browser, sw, extId, windowId, { viewport: null });
   await reopened.waitForSelector('#download');
   await sleep(1500);
   const left = await reopened.evaluate(async () => {
@@ -448,9 +315,8 @@ try {
   check('… and every file saved before is still there',
     ['Post_01.webm', 'Post_02.jpg', 'Post_03.mp4', 'Post_04.mp4'].every((n) => left[n] > 0), JSON.stringify(left));
 } finally {
-  await browser.close();
+  await close();
   server.closeAllConnections();
   server.close();
 }
-console.log(failures ? `\n${failures} check(s) failed` : '\nAll checks passed');
-process.exit(failures ? 1 : 0);
+runner.finish();

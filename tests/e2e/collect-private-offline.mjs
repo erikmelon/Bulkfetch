@@ -4,37 +4,17 @@
 // told to treat one of them as public. The other stands in for a router or a
 // local app: a check fails if it gets a request it should not get.
 // Setup: npm install && python3 make_fixtures.py   Run: node collect-private-offline.mjs
-import puppeteer from 'puppeteer-core';
 import http from 'node:http';
 import fs from 'node:fs/promises';
-import os from 'node:os';
 import path from 'node:path';
+import { E2E_DIR, createRunner, launchExtension, openPanel, requireChrome, sleep } from './harness.mjs';
 
-const HERE = import.meta.dirname;
-const EXT = path.resolve(HERE, '../../extension');
-const CHROME = process.env.CHROME_PATH || await firstExisting([
-  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-  'C:/Program Files/Google/Chrome/Application/chrome.exe',
-]);
-async function firstExisting(paths) {
-  for (const p of paths) {
-    try { await fs.access(p); return p; } catch { /* not installed */ }
-  }
-  return null;
-}
-if (!CHROME) {
-  console.error('No Chrome found. Set CHROME_PATH to the Chrome executable.');
-  process.exit(2);
-}
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-let failures = 0;
-function check(name, ok, detail = '') {
-  console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? '  — ' + detail : ''}`);
-  if (!ok) failures++;
-}
+const CHROME = await requireChrome();
+const runner = createRunner();
+const { check } = runner;
 
 // ------------------------------------------------------------ servers
-const image = await fs.readFile(path.join(HERE, 'fixtures', 'house1.jpg'));
+const image = await fs.readFile(path.join(E2E_DIR, 'fixtures', 'house1.jpg'));
 // Enough for the extension to see an MP4; Chrome can't play it.
 const video = Buffer.concat([Buffer.from('00000018667479706d703432000000006d70343269736f6d', 'hex'), Buffer.alloc(2000)]);
 const listen = (server) => new Promise((r) => server.listen(0, '127.0.0.1', () => r(server.address().port)));
@@ -92,25 +72,20 @@ proxy.on('connect', (_req, socket) => socket.end('HTTP/1.1 502 Bad Gateway\r\n\r
 const PROXY = `http://127.0.0.1:${await listen(proxy)}`;
 
 // ------------------------------------------------------------ browser
-async function withPanel(args, run) {
-  const profile = await fs.mkdtemp(path.join(os.tmpdir(), 'bulkfetch-collect-private-'));
-  const browser = await puppeteer.launch({
-    executablePath: CHROME, headless: true, pipe: true, enableExtensions: [EXT], userDataDir: profile, defaultViewport: null,
-    args: ['--no-first-run', '--no-default-browser-check', ...args],
+async function withPanel(extraArgs, run) {
+  const { browser, sw, extId, close } = await launchExtension({
+    chrome: CHROME,
+    tempPrefix: 'bulkfetch-collect-private-',
+    extraArgs,
   });
   try {
-    console.log(`Testing ${await browser.version()} (${CHROME})`);
     await browser.setCookie(
       { name: 'login', value: '1', domain: '127.0.0.1', path: '/', sameSite: 'Strict' },
       { name: 'cdn_auth', value: '1', domain: 'cdn.example', path: '/' },
     );
-    const swTarget = await browser.waitForTarget((t) => t.type() === 'service_worker' && t.url().endsWith('/background.js'));
-    const sw = await swTarget.worker();
     const windowId = await sw.evaluate(async (u) => (await chrome.windows.create({ url: u, width: 900, height: 800 })).id, `${SITE}/page`);
     const site = await (await browser.waitForTarget((t) => t.url() === `${SITE}/page`)).page();
-    const panelUrl = `chrome-extension://${new URL(swTarget.url()).host}/sidepanel/sidepanel.html?windowId=${windowId}`;
-    await sw.evaluate((u) => chrome.windows.create({ url: u, width: 420, height: 900 }), panelUrl);
-    const panel = await (await browser.waitForTarget((t) => t.url() === panelUrl)).page();
+    const panel = await openPanel(browser, sw, extId, windowId, { height: 900, viewport: null });
     await site.waitForFunction(() => [...document.documentElement.children].some((e) => e.style?.zIndex === '2147483647'), { timeout: 10000 });
 
     /** Alt+clicks a picture or video with this address, and returns its tile once it has loaded. */
@@ -136,8 +111,7 @@ async function withPanel(args, run) {
     }
     await run(collect, panel);
   } finally {
-    await browser.close();
-    await fs.rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).catch(() => {});
+    await close();
   }
 }
 const got = (tile) => `${tile.status}: ${tile.info}; reached the private server: ${reached.join(', ') || 'nothing'}`;
@@ -197,5 +171,4 @@ try {
     s.closeAllConnections();
   }
 }
-console.log(failures ? `\n${failures} check(s) failed` : '\nAll checks passed');
-process.exitCode = failures ? 1 : 0;
+runner.finish({ exit: false });

@@ -9,63 +9,18 @@
 // 127.0.0.1 as a CDN that, like the real ones, gives only a byte range when
 // the URL carries bytestart/byteend.
 // Setup: npm install   Run: node collect-streamed-offline.mjs
-import puppeteer from 'puppeteer-core';
 import http from 'node:http';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
+import { E2E_DIR, altClick as pageAltClick, createRunner, launchExtension, mp4Tracks, openPanel, readCollectorOverlay, readVideoTiles, recordMediaTracks, requireChrome, seedOpfsFolder, serveByteRange, sleep, waitVideoTilesSettled } from './harness.mjs';
 
-const HERE = import.meta.dirname;
-const EXT = path.resolve(HERE, '../../extension');
 // Outside the repo: a synced folder (Dropbox) can lock a profile and fail the next run's cleanup.
 const PROFILE = path.join(os.tmpdir(), 'tab-image-downloader-profile-collect-streamed');
-const SHOTS = path.join(HERE, 'shots');
-const CHROME = process.env.CHROME_PATH || await firstExisting([
-  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-  'C:/Program Files/Google/Chrome/Application/chrome.exe',
-]);
-async function firstExisting(paths) {
-  for (const p of paths) {
-    try { await fs.access(p); return p; } catch { /* not installed */ }
-  }
-  return null;
-}
-if (!CHROME) {
-  console.error('No Chrome found. Set CHROME_PATH to the Chrome executable.');
-  process.exit(2);
-}
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-let failures = 0;
-function check(name, ok, detail = '') {
-  console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? '  — ' + detail : ''}`);
-  if (!ok) failures++;
-}
-
-/** Track handlers ('vide', 'soun') and the video track's width × height, read from an MP4's boxes. */
-function mp4Tracks(buf) {
-  const out = { handlers: [], size: '' };
-  const walk = (start, end) => {
-    for (let at = start; at + 8 <= end;) {
-      let size = buf.readUInt32BE(at);
-      const type = buf.toString('latin1', at + 4, at + 8);
-      let head = 8;
-      if (size === 1) { size = Number(buf.readBigUInt64BE(at + 8)); head = 16; }
-      if (size === 0) size = end - at;
-      if (size < head) break;
-      if (['moov', 'trak', 'mdia'].includes(type)) walk(at + head, at + size);
-      if (type === 'hdlr') out.handlers.push(buf.toString('latin1', at + head + 8, at + head + 12));
-      if (type === 'tkhd') {
-        const v = buf[at + head];
-        const w = buf.readUInt32BE(at + head + (v === 1 ? 88 : 76)) >>> 16;
-        const h = buf.readUInt32BE(at + head + (v === 1 ? 92 : 80)) >>> 16;
-        if (w && h) out.size = `${w}x${h}`;
-      }
-      at += size;
-    }
-  };
-  walk(0, buf.length);
-  return out;
-}
+const SHOTS = path.join(E2E_DIR, 'shots');
+const CHROME = await requireChrome();
+const runner = createRunner();
+const { check } = runner;
 
 // ------------------------------------------------------------ server
 const media = {}; // CDN file name -> bytes
@@ -280,13 +235,7 @@ function handle(req, res) {
     let bytes = body;
     // Like the CDNs: bytestart/byteend give only that piece of the file.
     if (u.searchParams.has('bytestart')) bytes = body.subarray(Number(u.searchParams.get('bytestart')), Number(u.searchParams.get('byteend')) + 1);
-    const range = /^bytes=(\d+)-(\d*)$/.exec(req.headers.range || '');
-    if (range) {
-      const start = Number(range[1]);
-      const end = range[2] ? Math.min(Number(range[2]), bytes.length - 1) : bytes.length - 1;
-      res.writeHead(206, { 'content-type': 'video/mp4', 'content-length': end - start + 1, 'content-range': `bytes ${start}-${end}/${bytes.length}`, 'accept-ranges': 'bytes', 'access-control-allow-origin': '*' });
-      return res.end(bytes.subarray(start, end + 1));
-    }
+    if (serveByteRange(req, res, bytes, 'video/mp4', { 'access-control-allow-origin': '*' })) return;
     res.writeHead(200, { 'content-type': 'video/mp4', 'content-length': bytes.length, 'accept-ranges': 'bytes', 'access-control-allow-origin': '*' });
     return res.end(bytes);
   }
@@ -299,70 +248,26 @@ MED = `http://127.0.0.1:${PORT}`;
 const SITE = `http://localhost:${PORT}`;
 
 // ------------------------------------------------------------ browser
-await fs.rm(PROFILE, { recursive: true, force: true });
 await fs.mkdir(SHOTS, { recursive: true });
-const browser = await puppeteer.launch({
-  executablePath: CHROME, headless: true, pipe: true, enableExtensions: [EXT], userDataDir: PROFILE, defaultViewport: null,
-  args: ['--no-first-run', '--no-default-browser-check', '--autoplay-policy=no-user-gesture-required'],
-});
-console.log(`Testing ${await browser.version()} (${CHROME})`);
+const { browser, sw, extId, close } = await launchExtension({ chrome: CHROME, profileDir: PROFILE, extraArgs: ['--autoplay-policy=no-user-gesture-required'] });
 
 try {
   // Record the media in Chrome: three video-only sizes and one audio-only file, at the same time so they are equally long.
-  const rec = await browser.newPage();
-  await rec.goto(`${MED}/recorder`);
-  DURATION = await rec.evaluate(async (MED) => {
-    const record = async (stream, type) => {
-      const r = new MediaRecorder(stream, { mimeType: type });
-      const parts = [];
-      r.ondataavailable = (e) => parts.push(e.data);
-      r.start();
-      await new Promise((x) => setTimeout(x, 2500));
-      r.stop();
-      await new Promise((x) => { r.onstop = x; });
-      return new Blob(parts);
-    };
-    const canvas = (w, h, hue) => {
-      const c = Object.assign(document.createElement('canvas'), { width: w, height: h });
-      const g = c.getContext('2d');
-      let t = 0;
-      setInterval(() => { g.fillStyle = `hsl(${hue + t++ * 9},70%,50%)`; g.fillRect(0, 0, w, h); }, 40);
-      return c.captureStream(25);
-    };
-    const ac = new AudioContext();
-    const osc = ac.createOscillator();
-    const dst = ac.createMediaStreamDestination();
-    osc.connect(dst);
-    osc.start();
-    const [v180, v270, v360, a] = await Promise.all([
-      record(canvas(320, 180, 0), 'video/mp4;codecs=avc1.42E01E'),
-      record(canvas(480, 270, 120), 'video/webm;codecs=vp9'),
-      record(canvas(640, 360, 240), 'video/mp4;codecs=avc1.42E01E'),
-      record(dst.stream, 'audio/mp4;codecs=mp4a.40.2'),
-    ]);
-    for (const [n, b] of Object.entries({ v180, v270, v360, a })) await fetch(`${MED}/upload/${n}`, { method: 'POST', body: b });
-    // The duration a player of the small video and the audio reports.
-    const ms = new MediaSource();
-    const v = document.createElement('video');
-    v.src = URL.createObjectURL(ms);
-    await new Promise((r) => ms.addEventListener('sourceopen', r, { once: true }));
-    const sbs = ['video/mp4;codecs=avc1.42E01E', 'audio/mp4;codecs=mp4a.40.2'].map((t) => ms.addSourceBuffer(t));
-    for (const [i, b] of [v180, a].entries()) {
-      sbs[i].appendBuffer(await b.arrayBuffer());
-      await new Promise((r) => sbs[i].addEventListener('updateend', r, { once: true }));
-    }
-    ms.endOfStream();
-    return ms.duration;
-  }, MED);
-  await rec.close();
+  DURATION = await recordMediaTracks(browser, `${MED}/recorder`, [
+    { name: 'v180', kind: 'video', width: 320, height: 180, hue: 0, mimeType: 'video/mp4;codecs=avc1.42E01E' },
+    { name: 'v270', kind: 'video', width: 480, height: 270, hue: 120, mimeType: 'video/webm;codecs=vp9' },
+    { name: 'v360', kind: 'video', width: 640, height: 360, hue: 240, mimeType: 'video/mp4;codecs=avc1.42E01E' },
+    { name: 'a', kind: 'audio', mimeType: 'audio/mp4;codecs=mp4a.40.2' },
+  ], {
+    uploadBase: MED,
+    hueStep: 9,
+    measure: { names: ['v180', 'a'], types: ['video/mp4;codecs=avc1.42E01E', 'audio/mp4;codecs=mp4a.40.2'] },
+  });
   console.log(`  recorded 320×180 and 640×360 H.264, 480×270 VP9 (WebM) and AAC audio; players report ${DURATION} s`);
   const login = await browser.newPage();
   await login.goto(`${MED}/login`);
   await login.close();
 
-  const swTarget = await browser.waitForTarget((t) => t.type() === 'service_worker' && t.url().endsWith('/background.js'));
-  const sw = await swTarget.worker();
-  const extId = new URL(swTarget.url()).host;
   // The feed is open before the panel: its XHR data arrives before collect mode starts.
   const windowId = await sw.evaluate(async (site) => (await chrome.windows.create({ url: `${site}/feed`, width: 1000, height: 900 })).id, SITE);
   let site = await (await browser.waitForTarget((t) => t.url() === `${SITE}/feed`)).page();
@@ -371,76 +276,17 @@ try {
   await playersReady();
   await sleep(500);
 
-  const panelUrl = `chrome-extension://${extId}/sidepanel/sidepanel.html?windowId=${windowId}`;
-  await sw.evaluate((u) => chrome.windows.create({ url: u, width: 420, height: 1000 }), panelUrl);
-  const panel = await (await browser.waitForTarget((t) => t.url() === panelUrl)).page();
-  await panel.setViewport({ width: 400, height: 1100 });
-  panel.on('console', (m) => ['error', 'warn'].includes(m.type()) && console.log('  [panel console]', m.text()));
-  panel.on('pageerror', (e) => console.log('  [panel error]', e.message));
-  await panel.evaluate(async () => {
-    await chrome.storage.local.set({ settings: { prefix: 'Reel', separator: '_', start: 1, digits: 2 } });
-    const dir = await (await navigator.storage.getDirectory()).getDirectoryHandle('Streamed', { create: true });
-    await new Promise((resolve, reject) => {
-      const r = indexedDB.open('tab-image-downloader', 1);
-      r.onupgradeneeded = () => r.result.createObjectStore('handles');
-      r.onsuccess = () => {
-        const tx = r.result.transaction('handles', 'readwrite');
-        tx.objectStore('handles').put(dir, 'lastFolder');
-        tx.oncomplete = () => { r.result.close(); resolve(); };
-        tx.onerror = () => reject(tx.error);
-      };
-      r.onerror = () => reject(r.error);
-    });
-  });
-  await panel.reload();
+  const panel = await openPanel(browser, sw, extId, windowId, { logConsole: 'warn', logPageError: true });
+  await seedOpfsFolder(panel, 'Streamed', { prefix: 'Reel', separator: '_', start: 1, digits: 2 });
   await panel.waitForSelector('#download');
   const collectorOn = (p) => p.waitForFunction(() => [...document.documentElement.children].some((e) => e.style?.zIndex === '2147483647'), { timeout: 10000 }).then(() => true, () => false);
   await collectorOn(site);
 
-  const tiles = () => panel.$$eval('#grid .tile', (els) => els.map((e) => ({
-    key: e.dataset.key,
-    status: ['loading', 'ready', 'not-image', 'error'].find((c) => e.classList.contains(c)),
-    video: e.classList.contains('video'),
-    fname: e.querySelector('.fname').textContent,
-    info: e.querySelector('.info').textContent,
-  })));
+  const tiles = () => readVideoTiles(panel);
   const short = (t) => t.map((x) => `${x.key.replace(`pick:${MED}/cdn/`, '')} ${x.status}${x.video ? '/video' : ''} ${x.fname} [${x.info}]`).join(' | ');
-  /** The panel updates names and counts once per frame, so wait for one before reading them. */
-  const nextFrame = () => panel.evaluate(() => new Promise((r) => requestAnimationFrame(() => setTimeout(r))));
-  async function settled(n) {
-    let t = [];
-    for (let i = 0; i < 150; i++) {
-      t = await tiles();
-      if (t.length === n && t.every((x) => x.status !== 'loading' && (!x.video || /×/.test(x.info)))) break;
-      await sleep(100);
-    }
-    await nextFrame();
-    return tiles();
-  }
-  const centre = (p, sel) => p.$eval(sel, (e) => {
-    e.scrollIntoView({ block: 'center' });
-    const r = e.getBoundingClientRect();
-    return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
-  });
-  async function altClick(p, sel, double = false) {
-    const { x, y } = await centre(p, sel);
-    await p.keyboard.down('Alt');
-    await p.mouse.click(x, y);
-    if (double) await p.mouse.click(x, y, { clickCount: 2 });
-    await p.keyboard.up('Alt');
-  }
-  async function notes(p) {
-    const cdp = await p.createCDPSession();
-    const { root } = await cdp.send('DOM.getDocument', { depth: -1, pierce: true });
-    const out = [];
-    (function walk(n) {
-      const cls = n.attributes?.[n.attributes.indexOf('class') + 1];
-      if (n.nodeName === 'DIV' && cls === 'note') out.push(n.children?.find((c) => c.nodeType === 3)?.nodeValue ?? '');
-      for (const c of [...(n.children || []), ...(n.shadowRoots || [])]) walk(c);
-    })(root);
-    await cdp.detach();
-    return out;
-  }
+  const settled = (n) => waitVideoTilesSettled(panel, n);
+  const altClick = (p, sel, double = false) => pageAltClick(p, sel, { double });
+  const notes = async (p) => (await readCollectorOverlay(p)).notes;
   const extFetches = () => cdnLog.filter((r) => r.by === 'extension');
 
   // ---------------------------------------------------------------- data that came before collect mode
@@ -691,9 +537,7 @@ try {
   // The only tab at this address now (the closing section below opens another later).
   const site2 = await (await browser.waitForTarget((x) => x.url() === `${SITE}/twins/TwinXXX1` && x.type() === 'page')).page();
   await site2.waitForFunction(() => document.readyState === 'complete');
-  const panel2Url = `chrome-extension://${extId}/sidepanel/sidepanel.html?windowId=${window2}`;
-  await sw.evaluate((u) => chrome.windows.create({ url: u, width: 420, height: 900 }), panel2Url);
-  const panel2 = await (await browser.waitForTarget((x) => x.url() === panel2Url)).page();
+  const panel2 = await openPanel(browser, sw, extId, window2, { height: 900, viewport: null });
   await panel2.waitForSelector('#download');
   check('a second window\'s panel puts its own collector in that window', await collectorOn(site2));
   await panel2.close();
@@ -748,9 +592,8 @@ try {
   }, DURATION);
   check('after the panel closes, a tab it never stopped no longer keeps the data it loads', kept !== 'no answer' && kept.parts === null, JSON.stringify(kept));
 } finally {
-  await browser.close();
+  await close();
   server.closeAllConnections();
   server.close();
 }
-console.log(failures ? `\n${failures} check(s) failed` : '\nAll checks passed');
-process.exit(failures ? 1 : 0);
+runner.finish();
