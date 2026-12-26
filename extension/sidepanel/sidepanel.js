@@ -26,6 +26,7 @@ const LARGE_FILE_BYTES = 8 * 1024 * 1024;
 const PROGRESS_PAINT_MS = 150;
 // Types Chrome cannot display. They are still saved, just without a preview.
 const NO_PREVIEW_TYPES = new Set(['image/heic', 'image/heif', 'image/tiff', 'image/jxl']);
+const ANNOUNCE_CORE_SCRIPT = 'lib/announce-core.js';
 const COLLECT_SCRIPT = 'content/collect.js';
 const VIDEO_DATA_SCRIPT = 'content/videodata.js';
 const COLLECT_PORT = 'tid-collect';
@@ -1506,7 +1507,7 @@ let lastLabels = '';
 function injectCollector(tabId) {
   // The video data hook first (in the page's world), so the collector can ask it at once.
   chrome.scripting.executeScript({ target: { tabId }, files: [VIDEO_DATA_SCRIPT], world: 'MAIN', injectImmediately: true }).catch(() => {});
-  chrome.scripting.executeScript({ target: { tabId }, files: [COLLECT_SCRIPT] }).catch(() => {});
+  chrome.scripting.executeScript({ target: { tabId }, files: [ANNOUNCE_CORE_SCRIPT, COLLECT_SCRIPT] }).catch(() => {});
 }
 
 // The video data hook (content/videodata.js) must see a page's data as it
