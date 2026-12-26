@@ -30,6 +30,7 @@ jobs:
 
   # Lists the offline suites from the files, so a new one runs without a change here.
   # Suites that record AAC sound (mp4a) run on macOS: Chrome on Linux can't encode it.
+  # On Intel, because jobs for the arm64 machines (macos-latest) can wait until they are cancelled.
   browser-suites:
     name: List browser suites
     runs-on: ubuntu-latest
@@ -44,7 +45,7 @@ jobs:
         working-directory: tests/e2e
         run: |
           items=$(for suite in e2e.mjs *-offline.mjs; do
-            if grep -q mp4a "$suite"; then os=macos-latest; else os=ubuntu-latest; fi
+            if grep -q mp4a "$suite"; then os=macos-26-intel; else os=ubuntu-latest; fi
             printf '{"suite":"%s","os":"%s"},' "$suite" "$os"
           done)
           echo "suites=[${items%,}]" >> "$GITHUB_OUTPUT"
