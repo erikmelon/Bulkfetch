@@ -10,9 +10,10 @@ const WINDOW_BYTES = 1024 * 1024; // 1 MiB max in-flight credit window per strea
 const CREDIT_THRESHOLD = 256 * 1024; // replenish credit once 256 KiB is consumed
 const DISCONNECT_ERROR = 'The page it is downloaded through was closed or left';
 
-/** @type {Map<number, Promise<Bridge>>} */
+/** @type {Map<string, Promise<Bridge>>} */
 const bridges = new Map();
 let nextRequestId = 0;
+const bridgeKey = (tabId, origin) => `${tabId}\0${origin}`;
 
 /**
  * A fetch()-like function that makes its requests from a page of the site
@@ -25,8 +26,10 @@ let nextRequestId = 0;
 export function tabFetch(page) {
   return async (url, { headers, signal } = {}) => {
     signal?.throwIfAborted();
+    const expectedOrigin = originOf(page?.url);
+    if (!expectedOrigin) throw new Error('Cannot fetch through this page: invalid or opaque origin');
     const tabId = await abortable(tabOfSite(page), signal);
-    const bridge = await getBridge(tabId, signal);
+    const bridge = await getBridge(tabId, expectedOrigin, signal);
     signal?.throwIfAborted();
 
     const id = ++nextRequestId;
@@ -112,6 +115,7 @@ export function tabFetch(page) {
         url: String(url),
         headers: [...new Headers(headers)],
         credit: WINDOW_BYTES,
+        expectedOrigin,
       });
     } catch {
       bridge.evict();
@@ -179,41 +183,48 @@ export function tabFetch(page) {
  * Returns the cached persistent bridge for `tabId`, creating and injecting it
  * once if needed. Concurrent callers share the same setup promise.
  */
-async function getBridge(tabId, signal) {
-  let pending = bridges.get(tabId);
+async function getBridge(tabId, expectedOrigin, signal) {
+  const key = bridgeKey(tabId, expectedOrigin);
+  let pending = bridges.get(key);
   if (!pending) {
-    pending = openBridge(tabId);
-    bridges.set(tabId, pending);
+    pending = openBridge(tabId, expectedOrigin);
+    bridges.set(key, pending);
     pending.catch(() => {
-      if (bridges.get(tabId) === pending) bridges.delete(tabId);
+      if (bridges.get(key) === pending) bridges.delete(key);
     });
   }
   const bridge = await abortable(pending, signal);
-  if (bridge.disconnected) {
-    if (bridges.get(tabId) === pending) bridges.delete(tabId);
-    return getBridge(tabId, signal);
+  if (bridge.disconnected || bridge.origin !== expectedOrigin) {
+    if (bridges.get(key) === pending) bridges.delete(key);
+    return getBridge(tabId, expectedOrigin, signal);
   }
   return bridge;
 }
 
-async function openBridge(tabId) {
-  await chrome.scripting.executeScript({
+async function openBridge(tabId, expectedOrigin) {
+  const key = bridgeKey(tabId, expectedOrigin);
+  const results = await chrome.scripting.executeScript({
     target: { tabId },
     func: serveInPage,
-    args: [BRIDGE_PORT_NAME],
+    args: [BRIDGE_PORT_NAME, expectedOrigin],
     injectImmediately: true,
   });
+  const injection = results?.[0];
+  if (injection?.error) {
+    throw new Error(String(injection.error.message || injection.error));
+  }
   const port = chrome.tabs.connect(tabId, { name: BRIDGE_PORT_NAME, frameId: 0 });
   const requests = new Map();
   const bridge = {
     tabId,
+    origin: expectedOrigin,
     port,
     requests,
     disconnected: false,
     evict() {
       bridge.disconnected = true;
-      const cur = bridges.get(tabId);
-      if (cur) cur.then((b) => { if (b === bridge && bridges.get(tabId) === cur) bridges.delete(tabId); }, () => {});
+      const cur = bridges.get(key);
+      if (cur) cur.then((b) => { if (b === bridge && bridges.get(key) === cur) bridges.delete(key); }, () => {});
     },
   };
 
@@ -270,11 +281,26 @@ async function openBridge(tabId) {
   return bridge;
 }
 
-const originOf = (url) => { try { return new URL(url).origin; } catch { return ''; } };
-const isUsableTab = (tab, origin) => Boolean(tab && originOf(tab.url) === origin && !tab.discarded && !tab.frozen);
+const originOf = (url) => {
+  try {
+    const origin = new URL(url).origin;
+    return origin && origin !== 'null' ? origin : '';
+  } catch {
+    return '';
+  }
+};
+const isUsableTab = (tab, origin) => Boolean(
+  origin
+  && tab
+  && originOf(tab.url) === origin
+  && (!tab.pendingUrl || originOf(tab.pendingUrl) === origin)
+  && !tab.discarded
+  && !tab.frozen
+);
 
 async function tabOfSite({ id, url }) {
   const origin = originOf(url);
+  if (!origin) throw new Error('Cannot fetch through this page: invalid or opaque origin');
   // Check the preferred tab directly before falling back to an origin-scoped query.
   if (typeof id === 'number' && typeof chrome.tabs.get === 'function') {
     try {
@@ -425,7 +451,10 @@ export function fromBase64(text) {
  * Multiplexes concurrent requests over a persistent port with credit-based
  * flow control and chunk coalescing.
  */
-function serveInPage(portName) {
+function serveInPage(portName, expectedOrigin) {
+  if (!expectedOrigin || expectedOrigin === 'null' || location.origin !== expectedOrigin) {
+    throw new Error('Origin mismatch: the tab navigated away from the originating site');
+  }
   const SENTINEL = '__tidTabFetchBridge';
   if (globalThis[SENTINEL]) return;
   globalThis[SENTINEL] = true;
@@ -500,6 +529,10 @@ function serveInPage(portName) {
 
   chrome.runtime.onConnect.addListener((port) => {
     if (port.name !== portName) return;
+    if (location.origin !== expectedOrigin) {
+      try { port.disconnect(); } catch { /* port already closed */ }
+      return;
+    }
     const active = new Map();
     let portClosed = false;
 
@@ -559,6 +592,10 @@ function serveInPage(portName) {
       active.set(id, entry);
       let reader = null;
       try {
+        const requiredOrigin = msg.expectedOrigin || expectedOrigin;
+        if (!requiredOrigin || requiredOrigin === 'null' || location.origin !== requiredOrigin) {
+          throw new Error('Origin mismatch: the tab navigated away from the originating site');
+        }
         const res = await fetch(url, { credentials: 'include', headers, signal: entry.aborter.signal });
         if (entry.closed || portClosed) return;
         if (!safePost({ type: 'head', id, status: res.status, statusText: res.statusText, headers: [...res.headers] })) return;
