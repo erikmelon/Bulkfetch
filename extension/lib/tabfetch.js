@@ -43,7 +43,6 @@ export function tabFetch(page, options = {}) {
     });
 
     const req = {
-      id,
       headResolve,
       headReject,
       headSettled: false,
@@ -102,10 +101,6 @@ export function tabFetch(page, options = {}) {
     bridge.requests.set(id, req);
 
     if (signal) {
-      if (signal.aborted) {
-        cleanup();
-        throw signal.reason;
-      }
       req.onAbort = () => fail(signal.reason, true);
       signal.addEventListener('abort', req.onAbort, { once: true });
     }
@@ -219,7 +214,6 @@ async function openBridge(tabId, expectedOrigin) {
   const port = chrome.tabs.connect(tabId, { name: BRIDGE_PORT_NAME, frameId: 0 });
   const requests = new Map();
   const bridge = {
-    tabId,
     origin: expectedOrigin,
     port,
     requests,
@@ -350,71 +344,13 @@ function abortable(promise, signal) {
   });
 }
 
-// Fast base64 codec: native Uint8Array.{toBase64,fromBase64} when available,
+// Fast base64 decoder: native Uint8Array.fromBase64 when available,
 // with a lookup-table fallback for Chrome 116+ (and Node 22).
 const B64_ALPHA = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
-const B64_ENC = new TextEncoder().encode(B64_ALPHA);
 const B64_DEC = new Uint8Array(256);
 for (let i = 0; i < 64; i++) B64_DEC[B64_ALPHA.charCodeAt(i)] = i;
-const B64_PAIR = new Uint16Array(4096);
-for (let i = 0; i < 64; i++) {
-  for (let j = 0; j < 64; j++) {
-    B64_PAIR[(i << 6) | j] = B64_ALPHA.charCodeAt(i) | (B64_ALPHA.charCodeAt(j) << 8);
-  }
-}
-const LITTLE_ENDIAN = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1;
-const UTF8_DECODER = new TextDecoder('utf-8');
 const UTF8_ENCODER = new TextEncoder();
-const ENC_SCRATCH_BUF = new ArrayBuffer(Math.ceil((256 * 1024) / 3) * 4);
-const ENC_SCRATCH_U8 = new Uint8Array(ENC_SCRATCH_BUF);
-const ENC_SCRATCH_U32 = new Uint32Array(ENC_SCRATCH_BUF);
 const DEC_SCRATCH = new Uint8Array(Math.ceil((256 * 1024) / 3) * 4);
-
-export function toBase64(bytes) {
-  if (typeof Uint8Array.prototype.toBase64 === 'function') return bytes.toBase64();
-  const len = bytes.length;
-  if (!len) return '';
-  const outLen = ((len + 2) / 3 | 0) * 4;
-  const useScratch = outLen <= ENC_SCRATCH_U8.length;
-  const u8 = useScratch ? ENC_SCRATCH_U8 : new Uint8Array(outLen);
-  let i = 0;
-  let o = 0;
-  const end = len - 2;
-  if (LITTLE_ENDIAN) {
-    const u32 = useScratch ? ENC_SCRATCH_U32 : new Uint32Array(u8.buffer);
-    let o32 = 0;
-    while (i < end) {
-      const b0 = bytes[i++];
-      const b1 = bytes[i++];
-      const b2 = bytes[i++];
-      u32[o32++] = B64_PAIR[(b0 << 4) | (b1 >>> 4)] | (B64_PAIR[((b1 & 15) << 8) | b2] << 16);
-    }
-    o = o32 << 2;
-  } else {
-    while (i < end) {
-      const n = (bytes[i++] << 16) | (bytes[i++] << 8) | bytes[i++];
-      u8[o++] = B64_ENC[n >>> 18];
-      u8[o++] = B64_ENC[(n >>> 12) & 63];
-      u8[o++] = B64_ENC[(n >>> 6) & 63];
-      u8[o++] = B64_ENC[n & 63];
-    }
-  }
-  if (i < len) {
-    const b0 = bytes[i++];
-    u8[o++] = B64_ENC[b0 >>> 2];
-    if (i < len) {
-      const b1 = bytes[i];
-      u8[o++] = B64_ENC[((b0 & 3) << 4) | (b1 >>> 4)];
-      u8[o++] = B64_ENC[(b1 & 15) << 2];
-      u8[o++] = 61;
-    } else {
-      u8[o++] = B64_ENC[(b0 & 3) << 4];
-      u8[o++] = 61;
-      u8[o++] = 61;
-    }
-  }
-  return UTF8_DECODER.decode(outLen === u8.length ? u8 : u8.subarray(0, outLen));
-}
 
 export function fromBase64(text) {
   if (typeof Uint8Array.fromBase64 === 'function') return Uint8Array.fromBase64(text);
