@@ -20,7 +20,8 @@ const { check } = runner;
 // ------------------------------------------------------------ server
 /** name -> {type, bytes}; filled once Chrome has drawn the images. */
 const images = {};
-const log = { images: [] };
+const log = { images: [], requests: [] };
+const openStuck = new Set();
 let heldImages = null; // while set, image requests wait for this promise
 let IMG; // image origin (127.0.0.1), set when listening
 
@@ -50,16 +51,56 @@ const page = () => `<!doctype html><html><head><title>Test post</title><style>
   document.getElementById('layer').addEventListener('dblclick', () => { likes++; show(); });
 </script></body></html>`;
 
+const responsivePage = () => `<!doctype html><html><head><title>Responsive test</title><style>
+  body { margin: 0; font: 14px sans-serif; display: grid; grid-template-columns: 400px 400px; gap: 20px; padding: 20px; }
+  img { width: 400px; height: 300px; object-fit: cover; display: block; }
+</style></head><body>
+<img id="hidpi" src="${IMG}/img/tiny.jpg?case=hidpi"
+     srcset="${IMG}/img/tiny.jpg?case=hidpi 320w, ${IMG}/img/mid.jpg?case=hidpi 640w, ${IMG}/img/big.jpg?case=hidpi 1080w"
+     sizes="400px">
+<img id="src-orig" src="${IMG}/img/huge.jpg?case=src"
+     srcset="${IMG}/img/tiny.jpg?case=src 320w, ${IMG}/img/big.jpg?case=src 1080w"
+     sizes="400px">
+<img id="slow" src="${IMG}/img/mid.jpg?case=slow"
+     srcset="${IMG}/img/mid.jpg?case=slow 640w, ${IMG}/img/big.jpg?case=slow 1080w, ${IMG}/slow/huge.jpg?case=slow 2000w"
+     sizes="400px">
+<img id="stuck" src="${IMG}/img/mid.jpg?case=stuck"
+     srcset="${IMG}/img/mid.jpg?case=stuck 640w, ${IMG}/img/big.jpg?case=stuck 1080w, ${IMG}/stuck/huge.jpg?case=stuck 2000w"
+     sizes="400px">
+</body></html>`;
+
 async function handle(req, res) {
   const u = new URL(req.url, 'http://x');
   const send = (status, type, body) => { res.writeHead(status, { 'content-type': type === 'text/html' ? 'text/html; charset=utf-8' : type }); res.end(body); };
   const m = u.pathname.match(/^\/img\/(\w+)\.\w+$/);
   if (m && images[m[1]]) {
     log.images.push(m[1]);
+    log.requests.push(`${u.pathname}${u.search}`);
     await heldImages;
     return send(200, images[m[1]].type, images[m[1]].bytes);
   }
+  const slowMatch = u.pathname.match(/^\/slow\/(\w+)\.\w+$/);
+  if (slowMatch && images[slowMatch[1]]) {
+    const img = images[slowMatch[1]];
+    log.requests.push(`${u.pathname}${u.search}`);
+    res.writeHead(200, { 'content-type': img.type, 'content-length': img.bytes.length });
+    const headSize = Math.min(4096, img.bytes.length);
+    res.write(img.bytes.subarray(0, headSize));
+    const timer = setTimeout(() => {
+      if (!res.destroyed && !res.writableEnded) res.end(img.bytes.subarray(headSize));
+    }, 3600);
+    req.on('close', () => clearTimeout(timer));
+    return;
+  }
+  const stuckMatch = u.pathname.match(/^\/stuck\/(\w+)\.\w+$/);
+  if (stuckMatch && images[stuckMatch[1]]) {
+    log.requests.push(`${u.pathname}${u.search}`);
+    openStuck.add(res);
+    req.on('close', () => openStuck.delete(res));
+    return;
+  }
   if (u.pathname === '/page' || u.pathname === '/page2') return send(200, 'text/html', page());
+  if (u.pathname === '/responsive') return send(200, 'text/html', responsivePage());
   if (u.pathname === '/elsewhere') return send(200, 'text/html', '<title>elsewhere</title>followed the link');
   send(404, 'text/plain', 'not found');
 }
@@ -87,8 +128,11 @@ try {
     return [...new Uint8Array(await blob.arrayBuffer())];
   }, w, h, color, type);
   for (const [name, w, h, color, type] of [
+    ['huge', 2000, 1500, '#8e44ad', 'image/jpeg'],
     ['big', 1080, 1350, '#c0392b', 'image/jpeg'],
+    ['mid', 640, 800, '#c0392b', 'image/jpeg'],
     ['small', 540, 675, '#c0392b', 'image/jpeg'],
+    ['tiny', 320, 400, '#c0392b', 'image/jpeg'],
     ['bg', 800, 600, '#27ae60', 'image/png'],
     ['other', 600, 600, '#2980b9', 'image/jpeg'],
   ]) images[name] = { type, bytes: Buffer.from(await draw(w, h, color, type)) };
@@ -274,12 +318,66 @@ try {
   check('Clear goes back to tabs mode', t.every((x) => x.key.startsWith('tab:')) && await panel.$eval('#picks', (e) => e.hidden));
   check('badges disappear after clearing', (await badges()).length === 0, (await badges()).join(','));
 
+  // ---------------------------------------------------------------- responsive srcset, undescribed src, slow and stuck sizes
+  await site2.setViewport({ width: 1000, height: 1300, deviceScaleFactor: 2 });
+  log.requests.length = 0;
+  await site2.goto(`${SITE}/responsive`, { waitUntil: 'networkidle0' });
+  await site2.waitForFunction(() => [...document.documentElement.children].some((e) => e.style?.zIndex === '2147483647'), { timeout: 10000 }).catch(() => {});
+  await site2.evaluate(() => Promise.all([...document.images].map((i) => i.decode().catch(() => {}))));
+
+  // 1. srcset + sizes at deviceScaleFactor: 2 where page already shows the largest (1080w) file.
+  const hidpiState = await site2.$eval('#hidpi', (e) => ({ currentSrc: e.currentSrc, naturalWidth: e.naturalWidth }));
+  check('hidpi page already shows 1080w with density-scaled naturalWidth',
+    hidpiState.currentSrc.includes('/img/big.jpg?case=hidpi') && hidpiState.naturalWidth < 1080, JSON.stringify(hidpiState));
+  const hidpiBefore = log.requests.filter((r) => r.includes('case=hidpi')).length;
+  await altClick('#hidpi', 1, site2);
+  await waitTiles(1);
+  t = await tiles();
+  const hidpiReqs = log.requests.filter((r) => r.includes('case=hidpi'));
+  check('hidpi srcset saves the 1080 px file without fetching smaller sizes',
+    t[0]?.key === `pick:${IMG}/img/big.jpg?case=hidpi` && t[0]?.info === '1080 × 1350 · JPG'
+    && hidpiBefore === 1 && !hidpiReqs.some((r) => r.includes('tiny.jpg') || r.includes('mid.jpg')),
+    `${t[0]?.key} ${t[0]?.info} reqs=${JSON.stringify(hidpiReqs)}`);
+
+  // 2. Larger src (2000 px) that isn't in srcset.
+  await altClick('#src-orig', 1, site2);
+  await waitTiles(2);
+  t = await tiles();
+  const srcReqs = log.requests.filter((r) => r.includes('case=src'));
+  check('larger src not in srcset is measured and chosen',
+    t[1]?.key === `pick:${IMG}/img/huge.jpg?case=src` && t[1]?.info === '2000 × 1500 · JPG'
+    && !srcReqs.some((r) => r.includes('tiny.jpg')),
+    `${t[1]?.key} ${t[1]?.info} reqs=${JSON.stringify(srcReqs)}`);
+
+  // 3. Largest size (2000 px) sent slowly over more than 3 seconds.
+  const tSlow = Date.now();
+  await altClick('#slow', 1, site2);
+  await waitTiles(3, false);
+  const slowPickMs = Date.now() - tSlow;
+  await waitTiles(3, true);
+  t = await tiles();
+  check('slow largest size (>3s) finishes probing early and is chosen',
+    t[2]?.key === `pick:${IMG}/slow/huge.jpg?case=slow` && t[2]?.info === '2000 × 1500 · JPG' && slowPickMs < 2000,
+    `${t[2]?.key} ${t[2]?.info} pickMs=${slowPickMs}`);
+
+  // 4. Largest size that never sends any data falls back to 1080 px around 3 seconds.
+  const tStuck = Date.now();
+  await altClick('#stuck', 1, site2);
+  await waitTiles(4, true);
+  const stuckMs = Date.now() - tStuck;
+  t = await tiles();
+  check('stuck largest size falls back to 1080 px after ~3 seconds',
+    t[3]?.key === `pick:${IMG}/img/big.jpg?case=stuck` && t[3]?.info === '1080 × 1350 · JPG'
+    && stuckMs >= 2500 && stuckMs < 10000,
+    `${t[3]?.key} ${t[3]?.info} ms=${stuckMs}`);
+
   await panel.close();
   await sleep(800);
   check('closing the panel removes the collector from the page', !(await collectorOn()) && !(await collectorOn(site2)));
   await altClick('#layer');
   check('without the panel, Alt+click reaches the page again', (await pageCounts()) === 'clicks 2 · likes 0', await pageCounts());
 } finally {
+  for (const res of openStuck) res.destroy();
   await close();
   server.close();
 }

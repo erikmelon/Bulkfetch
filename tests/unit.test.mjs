@@ -532,6 +532,22 @@ test('collect: tied top w descriptors fall back across formats, and undescribed 
   });
   assert.equal(bgBest.url, 'https://cdn.test/bg2.jpg');
   assert.equal(probedBg.length, 2);
+
+  // Undescribed src that isn't in srcset must be measured before stopping,
+  // while smaller srcset widths dominated by the top w candidate are still skipped.
+  const probedSrc = [];
+  const srcBest = await probeCandidates([
+    { url: 'https://cdn.test/320.jpg', descriptor: '320w', width: 0, height: 0 },
+    { url: 'https://cdn.test/640.jpg', descriptor: '640w', width: 0, height: 0 },
+    { url: 'https://cdn.test/1080.jpg', descriptor: '1080w', shown: true, width: 0, height: 0 },
+    { url: 'https://cdn.test/original.jpg', descriptor: '', width: 0, height: 0 },
+  ], async (c) => {
+    probedSrc.push(c.url);
+    if (c.url.endsWith('1080.jpg')) { c.width = 1080; c.height = 1350; }
+    if (c.url.endsWith('original.jpg')) { c.width = 2000; c.height = 1500; }
+  });
+  assert.equal(srcBest.url, 'https://cdn.test/original.jpg');
+  assert.deepEqual(probedSrc, ['https://cdn.test/1080.jpg', 'https://cdn.test/original.jpg']);
 });
 
 test('collect: wrong w and x descriptors keep checking remaining candidates so the real largest wins', async () => {
@@ -2925,18 +2941,73 @@ test('collect DOM: reuses decoded naturalWidth/naturalHeight and probes only the
   assert.equal(pick1.height, 900);
   assert.deepEqual(loadedUrls, []);
 
-  // 6-width srcset with currentSrc already decoded at 480w: probes only 2048w.
+  // 6-width srcset with density-scaled DOM naturalWidth (e.g. 400 on 2x screen):
+  // does not seed DOM dims for srcset images, probes 2048w via Image() and picks it.
   const resp = new h.MockImageElement('https://cdn.test/p-480.jpg', { left: 10, top: 10, width: 180, height: 120 });
   resp.setAttribute('srcset', [320, 480, 720, 1080, 1440, 2048].map((w) => `https://cdn.test/p-${w}.jpg ${w}w`).join(', '));
   resp.complete = true;
-  resp.naturalWidth = 480;
-  resp.naturalHeight = 360;
+  resp.naturalWidth = 200;
+  resp.naturalHeight = 150;
   h.setElementsAtPoint(() => [resp]);
   const pick2 = await h.pickElement(resp);
   assert.equal(pick2.url, 'https://cdn.test/p-2048.jpg');
   assert.equal(pick2.width, 2048);
   assert.equal(pick2.height, 1536);
   assert.deepEqual(loadedUrls, ['https://cdn.test/p-2048.jpg']);
+
+  // srcset image already showing the largest file (2048w) with density-scaled naturalWidth=400:
+  // measures currentSrc via Image() (1 probe) instead of trusting DOM naturalWidth.
+  loadedUrls.length = 0;
+  const hidpi = new h.MockImageElement('https://cdn.test/p-2048.jpg', { left: 10, top: 10, width: 180, height: 120 });
+  hidpi.setAttribute('srcset', [320, 1080, 2048].map((w) => `https://cdn.test/p-${w}.jpg ${w}w`).join(', '));
+  hidpi.complete = true;
+  hidpi.naturalWidth = 400;
+  hidpi.naturalHeight = 300;
+  h.setElementsAtPoint(() => [hidpi]);
+  const pick3 = await h.pickElement(hidpi);
+  assert.equal(pick3.url, 'https://cdn.test/p-2048.jpg');
+  assert.equal(pick3.width, 2048);
+  assert.equal(pick3.height, 1536);
+  assert.deepEqual(loadedUrls, ['https://cdn.test/p-2048.jpg']);
+
+  // Slow image whose naturalWidth/naturalHeight appear before onload resolves early via polling.
+  loadedUrls.length = 0;
+  let abortedIncomplete = false;
+  h.ctx.Image = class SlowHeaderImage {
+    constructor() {
+      this.naturalWidth = 0;
+      this.naturalHeight = 0;
+      this.complete = false;
+    }
+    set src(u) {
+      if (!u) { abortedIncomplete = true; return; }
+      this._src = u;
+      loadedUrls.push(u);
+      // Populate dimensions asynchronously without firing onload.
+      setTimeout(() => {
+        this.naturalWidth = 2000;
+        this.naturalHeight = 1500;
+      }, 5);
+    }
+  };
+  const slowImg = new h.MockImageElement('https://cdn.test/slow.jpg', { left: 10, top: 10, width: 180, height: 120 });
+  slowImg.complete = false;
+  h.setElementsAtPoint(() => [slowImg]);
+  const prevPosted = h.posted.length;
+  h.emitWin('click', {
+    isTrusted: true, altKey: true, button: 0, clientX: 50, clientY: 50,
+    preventDefault() {}, stopImmediatePropagation() {},
+  });
+  // Advance the harness's mocked measure poll interval after naturalWidth is set.
+  await sleepMs(20);
+  for (const t of [...h.intervals.values()]) if (t.ms < 100) t.fn();
+  for (let i = 0; i < 10 && h.posted.length === prevPosted; i++) await Promise.resolve();
+  assert.equal(h.posted.length, prevPosted + 1);
+  const pick4 = h.posted.at(-1);
+  assert.equal(pick4.url, 'https://cdn.test/slow.jpg');
+  assert.equal(pick4.width, 2000);
+  assert.equal(pick4.height, 1500);
+  assert.equal(abortedIncomplete, true);
 });
 
 test('preview: a collected video plays through the extension, with cookies only when its link needs them', async () => {

@@ -181,6 +181,7 @@
 
   const MEASURE_TIMEOUT_MS = 15_000;
   const PROBE_STALL_MS = 3_000;
+  const MEASURE_POLL_MS = 25;
   const DESCRIPTOR_TOLERANCE = 0.9;
 
   /**
@@ -296,6 +297,7 @@
       for (const r of remaining) {
         if (r.original && !c.original) return false;
         const rd = parseDescriptor(r.descriptor);
+        if (!r.original && !rd) return false;
         if (rd?.type === 'w' && c.width < rd.value) return false;
         if (d?.type === 'x' && rd?.type === 'x' && rd.value > d.value) return false;
       }
@@ -390,11 +392,13 @@
           return chooseLargest(list);
         }
 
+        const isDominated = (c) => ranked.some((m) => isMeasured(m) && canStopWith(m, [c]));
         for (let i = 0; i < unmeasured.length; i++) {
           const rem = remainingMs();
           if (rem <= 0) break;
 
           const c = unmeasured[i];
+          if (isDominated(c)) continue;
           const rest = unmeasured.slice(i + 1);
           const p = startProbe(c);
           const waitLimit = (rest.length > 0 || hasMeasured())
@@ -696,7 +700,8 @@
         }
       };
       if (el instanceof HTMLImageElement) {
-        for (const c of parseSrcset(el.getAttribute('srcset'), base)) add(c.url, { descriptor: c.descriptor });
+        const srcset = el.getAttribute('srcset');
+        for (const c of parseSrcset(srcset, base)) add(c.url, { descriptor: c.descriptor });
         const pic = el.closest('picture');
         if (pic) {
           for (const s of pic.querySelectorAll('source')) {
@@ -704,7 +709,9 @@
           }
         }
         add(el.getAttribute('src'));
-        const domReady = el.complete && el.naturalWidth > 0 && el.naturalHeight > 0;
+        // Responsive <img> elements (srcset or <picture>) scale naturalWidth/naturalHeight
+        // by density/sizes, so only reuse DOM dimensions for plain single-source images.
+        const domReady = !srcset && !pic && el.complete && el.naturalWidth > 0 && el.naturalHeight > 0;
         add(el.currentSrc, {
           shown: true,
           width: domReady ? el.naturalWidth : 0,
@@ -841,22 +848,34 @@
         if (settled) return;
         settled = true;
         clearTimeout(t);
+        clearInterval(poll);
         im.onload = im.onerror = null;
         resolve();
       };
+      const readSize = () => {
+        if (im.naturalWidth > 0 && im.naturalHeight > 0) {
+          c.width = im.naturalWidth;
+          c.height = im.naturalHeight;
+          const incomplete = !im.complete;
+          done();
+          if (incomplete) im.src = '';
+          return true;
+        }
+        return false;
+      };
       const t = setTimeout(done, MEASURE_TIMEOUT_MS);
+      const poll = setInterval(readSize, MEASURE_POLL_MS);
       token?.onAbort(() => {
         if (settled) return;
         done();
         im.src = '';
       });
       im.onload = () => {
-        c.width = im.naturalWidth;
-        c.height = im.naturalHeight;
-        done();
+        if (!readSize()) done();
       };
       im.onerror = done;
       im.src = c.url;
+      readSize();
     });
   }
 
