@@ -460,6 +460,39 @@
     return { url: resolved };
   }
 
+  /** Extracts a readable filename from a URL path, or '' when unavailable. */
+  function filenameFromUrl(url) {
+    if (typeof url !== 'string' || !url) return '';
+    try {
+      const u = new URL(url);
+      const seg = u.pathname.split('/').filter(Boolean).pop() || '';
+      if (!seg) return '';
+      let decoded = seg;
+      try { decoded = decodeURIComponent(seg); } catch { /* keep raw segment */ }
+      const cleaned = decoded.replace(/\s+/g, ' ').trim();
+      if (!cleaned) return '';
+      return cleaned.length > 80 ? `${cleaned.slice(0, 77)}…` : cleaned;
+    } catch {
+      return '';
+    }
+  }
+
+  /**
+   * Builds a concise display name and a screen-reader accessible label for a
+   * scanned page item, falling back to position and dimensions when alt/title
+   * metadata is absent.
+   */
+  function buildMediaLabel({ alt = '', ariaLabel = '', title = '', url = '', kind = 'image', index = 0, total = 0, width = 0, height = 0 } = {}) {
+    const clean = (s) => String(s || '').replace(/\s+/g, ' ').trim();
+    const kindLabel = kind === 'image' ? 'Image' : 'Video';
+    const rawName = clean(alt) || clean(ariaLabel) || clean(title) || filenameFromUrl(url);
+    const position = index > 0 && total > 0 ? `${kindLabel} ${index} of ${total}` : kindLabel;
+    const dims = width > 0 && height > 0 ? `${Math.round(width)} by ${Math.round(height)}` : '';
+    const name = rawName || position;
+    const parts = rawName ? [rawName, position, dims] : [position, dims];
+    return { name, accessibleLabel: parts.filter(Boolean).join(', ') };
+  }
+
   const api = {
     parseSrcset,
     parseDescriptor,
@@ -470,6 +503,8 @@
     videoFile,
     isAllowedCollectUrl,
     validateVideoParts,
+    filenameFromUrl,
+    buildMediaLabel,
   };
   if (typeof chrome === 'undefined' || !chrome.runtime?.id) {
     globalThis.TidCollectTest = api;
@@ -512,6 +547,9 @@
     .b.err { background: #fa746f; color: #490006; }
     .flash { position: fixed; border: 3px solid #7da6ff; outline: 2px solid #111113; border-radius: 4px;
              box-sizing: border-box; transition: opacity .5s; }
+    .focus-ring { position: fixed; border: 3px solid #111113; outline: 3px solid #7da6ff;
+                  box-shadow: 0 0 0 5px #fff, 0 2px 12px rgba(0,0,0,.45); border-radius: 4px;
+                  box-sizing: border-box; pointer-events: none; }
     .note { position: fixed; max-width: 296px; padding: 6px 10px; box-sizing: border-box;
             border: 2px solid #fff; border-radius: 12px; background: #111113; color: #ececef;
             font: 13px/1.35 system-ui, sans-serif; box-shadow: 0 2px 8px rgba(0,0,0,.4); }
@@ -519,6 +557,9 @@
   </style>`;
   document.documentElement.append(host);
   const badges = new Map();
+  let highlightedEl = null;
+  let focusRing = null;
+  let focusRingState = { visible: false, left: '', top: '', width: '', height: '' };
 
   /**
    * video element -> its player's box (null when none has an id), so that
@@ -571,6 +612,28 @@
       }
       updates.push({ url, text, visible, left, top });
     }
+    let nextRing = null;
+    if (highlightedEl) {
+      if (highlightedEl.isConnected) {
+        const r = highlightedEl.getBoundingClientRect();
+        if (r.width > 0 && r.height > 0 && r.right > 0 && r.left < innerWidth && r.bottom > 0 && r.top < innerHeight) {
+          nextRing = {
+            visible: true,
+            left: `${r.left}px`,
+            top: `${r.top}px`,
+            width: `${r.width}px`,
+            height: `${r.height}px`,
+          };
+        } else {
+          nextRing = { visible: false, left: '', top: '', width: '', height: '' };
+        }
+      } else {
+        highlightedEl = null;
+        nextRing = { visible: false, left: '', top: '', width: '', height: '' };
+      }
+    } else if (focusRingState.visible) {
+      nextRing = { visible: false, left: '', top: '', width: '', height: '' };
+    }
     // Write phase: remove stale badges and apply only changed badge properties.
     for (const [url, b] of badges) {
       if (!wanted.has(url)) {
@@ -599,6 +662,23 @@
         if (b.style.left !== left) b.style.left = left;
         if (b.style.top !== top) b.style.top = top;
       }
+    }
+    if (nextRing) {
+      if (nextRing.visible) {
+        if (!focusRing) {
+          focusRing = document.createElement('div');
+          focusRing.className = 'focus-ring';
+          root.append(focusRing);
+        }
+        if (focusRing.hidden) focusRing.hidden = false;
+        if (focusRingState.left !== nextRing.left) focusRing.style.left = nextRing.left;
+        if (focusRingState.top !== nextRing.top) focusRing.style.top = nextRing.top;
+        if (focusRingState.width !== nextRing.width) focusRing.style.width = nextRing.width;
+        if (focusRingState.height !== nextRing.height) focusRing.style.height = nextRing.height;
+      } else if (focusRing && !focusRing.hidden) {
+        focusRing.hidden = true;
+      }
+      focusRingState = nextRing;
     }
   }
 
@@ -629,7 +709,7 @@
     }
   };
   const onViewportChange = () => {
-    if (picked.size > 0 && !document.hidden) scheduleDraw();
+    if ((picked.size > 0 || highlightedEl) && !document.hidden) scheduleDraw();
   };
   const onVisibilityChange = () => {
     syncTimer();
@@ -663,82 +743,246 @@
   }
 
   // ------------------------------------------------------------ finding the image
+  /** Resolves a single DOM element into its collectible media candidates, or null. */
+  function resolveMediaElement(el, base = document.baseURI, pageUrl = location.href, computedStyle = null) {
+    if (!el || el === host) return null;
+    const found = new Map();
+    const add = (url, { shown = false, descriptor = '', original = false, width = 0, height = 0 } = {}) => {
+      if (!url || /^(data|blob):/i.test(url)) return;
+      const u = absUrl(url, base);
+      if (!isAllowedCollectUrl(u, pageUrl)) return;
+      const c = found.get(u);
+      if (c) {
+        c.shown ||= shown;
+        c.original ||= original;
+        if (descriptor) {
+          const cur = parseDescriptor(c.descriptor);
+          const next = parseDescriptor(descriptor);
+          if (!cur || (next && (next.type === cur.type ? next.value > cur.value : next.type === 'w'))) {
+            c.descriptor = descriptor;
+          }
+        }
+        if (width > 0 && height > 0 && (c.width <= 0 || c.height <= 0)) {
+          c.width = width;
+          c.height = height;
+        }
+      } else {
+        found.set(u, {
+          url: u,
+          shown,
+          descriptor,
+          original,
+          width: width > 0 && height > 0 ? width : 0,
+          height: width > 0 && height > 0 ? height : 0,
+        });
+      }
+    };
+    if (el instanceof HTMLImageElement) {
+      const srcset = el.getAttribute('srcset');
+      for (const c of parseSrcset(srcset, base)) add(c.url, { descriptor: c.descriptor });
+      const pic = el.closest?.('picture');
+      if (pic) {
+        for (const s of pic.querySelectorAll('source')) {
+          for (const c of parseSrcset(s.getAttribute('srcset'), base)) add(c.url, { descriptor: c.descriptor });
+        }
+      }
+      add(el.getAttribute('src'));
+      // Responsive <img> elements (srcset or <picture>) scale naturalWidth/naturalHeight
+      // by density/sizes, so only reuse DOM dimensions for plain single-source images.
+      const domReady = !srcset && !pic && el.complete && el.naturalWidth > 0 && el.naturalHeight > 0;
+      add(el.currentSrc, {
+        shown: true,
+        width: domReady ? el.naturalWidth : 0,
+        height: domReady ? el.naturalHeight : 0,
+      });
+    } else if (el instanceof HTMLVideoElement) {
+      const file = videoFile({
+        currentSrc: el.currentSrc,
+        sources: [...(el.querySelectorAll?.('source') || [])].map((s) => s.getAttribute('src')),
+        srcObject: !!el.srcObject,
+      }, base, pageUrl);
+      // A streamed video is the click's target: don't take the poster behind it.
+      if (file?.streamed) return { el, streamed: true };
+      // The panel's tile reads the video's size itself.
+      if (file) return { el, video: true, candidates: [{ url: file.url, shown: true, width: 0, height: 0 }] };
+    } else if (typeof SVGImageElement !== 'undefined' && el instanceof SVGImageElement) {
+      add(el.href?.baseVal, { shown: true });
+    } else if (computedStyle || typeof getComputedStyle === 'function') {
+      const bg = (computedStyle || getComputedStyle(el))?.backgroundImage;
+      if (bg && bg !== 'none') for (const m of bg.matchAll(/url\(["']?(.*?)["']?\)/g)) add(m[1], { shown: true });
+    }
+    if (!found.size) return null;
+    for (const c of [...found.values()]) for (const v of originalVariants(c.url)) add(v, { original: true });
+    return { el, candidates: [...found.values()] };
+  }
+
   /** The image element under the point and every URL the page offers for it. */
   function imageAt(x, y) {
     const base = document.baseURI;
     const pageUrl = location.href;
     for (const el of document.elementsFromPoint(x, y)) {
-      if (el === host) continue;
-      const found = new Map();
-      const add = (url, { shown = false, descriptor = '', original = false, width = 0, height = 0 } = {}) => {
-        if (!url || /^(data|blob):/i.test(url)) return;
-        const u = absUrl(url, base);
-        if (!isAllowedCollectUrl(u, pageUrl)) return;
-        const c = found.get(u);
-        if (c) {
-          c.shown ||= shown;
-          c.original ||= original;
-          if (descriptor) {
-            const cur = parseDescriptor(c.descriptor);
-            const next = parseDescriptor(descriptor);
-            if (!cur || (next && (next.type === cur.type ? next.value > cur.value : next.type === 'w'))) {
-              c.descriptor = descriptor;
-            }
-          }
-          if (width > 0 && height > 0 && (c.width <= 0 || c.height <= 0)) {
-            c.width = width;
-            c.height = height;
-          }
-        } else {
-          found.set(u, {
-            url: u,
-            shown,
-            descriptor,
-            original,
-            width: width > 0 && height > 0 ? width : 0,
-            height: width > 0 && height > 0 ? height : 0,
-          });
-        }
-      };
-      if (el instanceof HTMLImageElement) {
-        const srcset = el.getAttribute('srcset');
-        for (const c of parseSrcset(srcset, base)) add(c.url, { descriptor: c.descriptor });
-        const pic = el.closest('picture');
-        if (pic) {
-          for (const s of pic.querySelectorAll('source')) {
-            for (const c of parseSrcset(s.getAttribute('srcset'), base)) add(c.url, { descriptor: c.descriptor });
-          }
-        }
-        add(el.getAttribute('src'));
-        // Responsive <img> elements (srcset or <picture>) scale naturalWidth/naturalHeight
-        // by density/sizes, so only reuse DOM dimensions for plain single-source images.
-        const domReady = !srcset && !pic && el.complete && el.naturalWidth > 0 && el.naturalHeight > 0;
-        add(el.currentSrc, {
-          shown: true,
-          width: domReady ? el.naturalWidth : 0,
-          height: domReady ? el.naturalHeight : 0,
-        });
-      } else if (el instanceof HTMLVideoElement) {
-        const file = videoFile({
-          currentSrc: el.currentSrc,
-          sources: [...el.querySelectorAll('source')].map((s) => s.getAttribute('src')),
-          srcObject: !!el.srcObject,
-        }, base, pageUrl);
-        // A streamed video is the click's target: don't take the poster behind it.
-        if (file?.streamed) return { el, streamed: true };
-        // The panel's tile reads the video's size itself.
-        if (file) return { el, video: true, candidates: [{ url: file.url, shown: true, width: 0, height: 0 }] };
-      } else if (el instanceof SVGImageElement) {
-        add(el.href.baseVal, { shown: true });
-      } else {
-        const bg = getComputedStyle(el).backgroundImage;
-        if (bg && bg !== 'none') for (const m of bg.matchAll(/url\(["']?(.*?)["']?\)/g)) add(m[1], { shown: true });
-      }
-      if (!found.size) continue;
-      for (const c of [...found.values()]) for (const v of originalVariants(c.url)) add(v, { original: true });
-      return { el, candidates: [...found.values()] };
+      const hit = resolveMediaElement(el, base, pageUrl);
+      if (hit) return hit;
     }
     return null;
+  }
+
+  const SCAN_MAX_ITEMS = 60;
+  const SCAN_MAX_ELEMENTS = 3000;
+  const SKIP_SCAN_TAGS = new Set(['SCRIPT', 'STYLE', 'META', 'LINK', 'HEAD', 'NOSCRIPT', 'TEMPLATE', 'TITLE', 'BR', 'HR']);
+  /** page-scoped itemId -> { el, hit } from the latest scan-page request */
+  const scannedItems = new Map();
+  let scanSeq = 0;
+
+  function isVisibleElement(r, style) {
+    if (!r || r.width <= 0 || r.height <= 0) return false;
+    if (!style) return true;
+    if (style.display === 'none' || style.visibility === 'hidden') return false;
+    const opacity = Number.parseFloat(style.opacity);
+    if (Number.isFinite(opacity) && opacity <= 0) return false;
+    return true;
+  }
+
+  function isInViewportRect(r) {
+    return r.right > 0 && r.left < innerWidth && r.bottom > 0 && r.top < innerHeight;
+  }
+
+  function pickedInfoFor(el, hit) {
+    const known = urlOf.get(el);
+    if (known && picked.get(known) === el && stillShows(el, known)) {
+      if (pending.has(known)) return { picked: true, badge: '…', pickedUrl: known };
+      if (known in labels) return { picked: true, badge: labels[known], pickedUrl: known };
+    }
+    if (hit.candidates) {
+      for (const c of hit.candidates) {
+        if (c.url in labels) return { picked: true, badge: labels[c.url], pickedUrl: c.url };
+      }
+    }
+    return { picked: false, badge: '', pickedUrl: '' };
+  }
+
+  /** Scans visible collectible media elements in document order without eagerly measuring srcset URLs. */
+  function scanPage() {
+    scannedItems.clear();
+    const base = document.baseURI;
+    const pageUrl = location.href;
+    const allEls = document.querySelectorAll?.('*') || [];
+    const found = [];
+    const seenEls = new Set();
+    let inspected = 0;
+
+    for (const el of allEls) {
+      if (inspected >= SCAN_MAX_ELEMENTS) break;
+      if (el === host || host.contains?.(el)) continue;
+      if (SKIP_SCAN_TAGS.has(el.tagName)) continue;
+      inspected++;
+
+      const isMediaTag = el instanceof HTMLImageElement
+        || el instanceof HTMLVideoElement
+        || (typeof SVGImageElement !== 'undefined' && el instanceof SVGImageElement);
+      const r = el.getBoundingClientRect?.();
+      if (!r || r.width <= 0 || r.height <= 0) continue;
+      if (!isMediaTag && (r.width < 16 || r.height < 16)) continue;
+
+      const style = typeof getComputedStyle === 'function' ? getComputedStyle(el) : null;
+      if (!isVisibleElement(r, style)) continue;
+      if (!isMediaTag && (!style?.backgroundImage || style.backgroundImage === 'none')) continue;
+
+      const hit = resolveMediaElement(el, base, pageUrl, style);
+      if (!hit || seenEls.has(el)) continue;
+      seenEls.add(el);
+      found.push({ el, hit, r, inViewport: isInViewportRect(r) });
+    }
+
+    let selected = found;
+    if (found.length > SCAN_MAX_ITEMS) {
+      const visibleFirst = found.filter((entry) => entry.inViewport);
+      const rest = found.filter((entry) => !entry.inViewport);
+      selected = [...visibleFirst, ...rest].slice(0, SCAN_MAX_ITEMS);
+    }
+
+    const total = selected.length;
+    const items = selected.map(({ el, hit, r, inViewport }, i) => {
+      const id = `page-item-${++scanSeq}`;
+      scannedItems.set(id, { el, hit });
+      const kind = hit.streamed ? 'streamed' : hit.video ? 'video' : 'image';
+      let previewUrl = '';
+      if (kind === 'image') {
+        const shownCand = hit.candidates.find((c) => c.shown) || hit.candidates[0];
+        previewUrl = shownCand?.url || '';
+      } else {
+        previewUrl = stillOf(el);
+        if (!previewUrl && el.poster) {
+          const poster = absUrl(el.poster, base);
+          if (isAllowedCollectUrl(poster, pageUrl)) previewUrl = poster;
+        }
+      }
+      const width = el instanceof HTMLImageElement
+        ? (el.naturalWidth || Math.round(r.width))
+        : el instanceof HTMLVideoElement
+          ? (el.videoWidth || Math.round(r.width))
+          : Math.round(r.width);
+      const height = el instanceof HTMLImageElement
+        ? (el.naturalHeight || Math.round(r.height))
+        : el instanceof HTMLVideoElement
+          ? (el.videoHeight || Math.round(r.height))
+          : Math.round(r.height);
+      const shownUrl = hit.candidates?.find((c) => c.shown)?.url || hit.candidates?.[0]?.url || '';
+      const { name, accessibleLabel } = buildMediaLabel({
+        alt: el.getAttribute?.('alt') || '',
+        ariaLabel: el.getAttribute?.('aria-label') || '',
+        title: el.getAttribute?.('title') || '',
+        url: shownUrl,
+        kind,
+        index: i + 1,
+        total,
+        width,
+        height,
+      });
+      const pickState = pickedInfoFor(el, hit);
+      return {
+        id,
+        kind,
+        previewUrl,
+        name,
+        accessibleLabel,
+        width,
+        height,
+        inViewport,
+        picked: pickState.picked,
+        badge: pickState.badge,
+        pickedUrl: pickState.pickedUrl,
+        candidateUrls: (hit.candidates || []).map((c) => c.url),
+      };
+    });
+
+    return {
+      items,
+      total: found.length,
+      truncated: found.length > selected.length,
+      pageTitle: document.title,
+      pageUrl,
+    };
+  }
+
+  function highlightItem(id) {
+    if (!id) {
+      highlightedEl = null;
+      drawBadges();
+      return;
+    }
+    const entry = scannedItems.get(id);
+    if (!entry || !entry.el.isConnected) {
+      highlightedEl = null;
+      drawBadges();
+      return;
+    }
+    const r = entry.el.getBoundingClientRect();
+    if (r.top < 0 || r.bottom > innerHeight || r.left < 0 || r.right > innerWidth) {
+      entry.el.scrollIntoView?.({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
+    }
+    highlightedEl = entry.el;
+    drawBadges();
   }
 
   const ASK_TIMEOUT_MS = 3000;
@@ -886,30 +1130,34 @@
     e.stopImmediatePropagation();
   }
 
-  // Only the user's own clicks count: a page can make click events of its own,
-  // and must not be able to collect files with them.
-  async function onClick(e) {
-    if (!e.isTrusted || !e.altKey || e.button !== 0) return;
-    swallow(e);
-    lastPoint = { x: e.clientX, y: e.clientY };
-    playerContainer = new WeakMap();
-    const hit = imageAt(e.clientX, e.clientY);
-    if (!hit) {
-      note('No image here.');
-      return;
-    }
+  /** Shared pick and unpick pipeline used by pointer Alt+click and sidepanel toggle-item. */
+  async function toggleMediaHit(hit, { fromPicker = false, id = null, requestId = null } = {}) {
+    const reportError = (text) => {
+      if (fromPicker) {
+        port.postMessage({ type: 'picker-status', requestId, id, status: 'error', text });
+      } else {
+        note(text);
+      }
+    };
     const known = urlOf.get(hit.el);
     if (known && picked.get(known) === hit.el && stillShows(hit.el, known)) {
       // Not answered by the panel yet: a quick second click is ignored, so a
       // double-click doesn't add and then remove it.
       if (!(known in labels)) return;
       // The badge goes when the panel's labels drop it: a busy panel keeps the photo.
-      port.postMessage({ type: 'unpick', url: known });
+      port.postMessage({ type: 'unpick', url: known, itemId: id, requestId });
       return;
+    }
+    if (fromPicker && hit.candidates) {
+      const matched = hit.candidates.find((c) => c.url in labels);
+      if (matched) {
+        port.postMessage({ type: 'unpick', url: matched.url, itemId: id, requestId });
+        return;
+      }
     }
     if (hit.streamed && !Number.isFinite(hit.el.duration)) {
       // NaN: nothing loaded yet; Infinity: a live stream. Neither can be found by its length.
-      note(hit.el.duration === Infinity ? LIVE_NOTE : NOT_LOADED_NOTE);
+      reportError(hit.el.duration === Infinity ? LIVE_NOTE : NOT_LOADED_NOTE);
       return;
     }
     // A quick second Alt+click while the first is still measuring is ignored,
@@ -939,7 +1187,8 @@
     picked.delete(placeholder);
     pending.delete(placeholder);
     if (!best) {
-      if (hit.streamed) note(NOT_FOUND_NOTE);
+      if (hit.streamed) reportError(NOT_FOUND_NOTE);
+      else if (fromPicker) reportError('Could not read this item from the page.');
       syncTimer();
       scheduleDraw();
       return;
@@ -965,7 +1214,24 @@
       } : null,
       pageTitle: document.title,
       pageUrl: location.href,
+      itemId: id,
+      requestId,
     });
+  }
+
+  // Only the user's own clicks count: a page can make click events of its own,
+  // and must not be able to collect files with them.
+  async function onClick(e) {
+    if (!e.isTrusted || !e.altKey || e.button !== 0) return;
+    swallow(e);
+    lastPoint = { x: e.clientX, y: e.clientY };
+    playerContainer = new WeakMap();
+    const hit = imageAt(e.clientX, e.clientY);
+    if (!hit) {
+      note('No image here.');
+      return;
+    }
+    await toggleMediaHit(hit);
   }
 
   function onOther(e) {
@@ -997,12 +1263,38 @@
       note(msg.text);
     } else if (msg?.type === 'note') {
       note(msg.text);
+    } else if (msg?.type === 'scan-page') {
+      playerContainer = new WeakMap();
+      const result = scanPage();
+      port.postMessage({ type: 'scan-result', requestId: msg.requestId, ...result });
+    } else if (msg?.type === 'highlight-item') {
+      highlightItem(msg.id ?? null);
+    } else if (msg?.type === 'toggle-item') {
+      playerContainer = new WeakMap();
+      const entry = scannedItems.get(msg.id);
+      if (!entry || !entry.el.isConnected) {
+        port.postMessage({
+          type: 'picker-status',
+          requestId: msg.requestId,
+          id: msg.id,
+          status: 'stale',
+          text: 'That item is no longer on the page. Activate Refresh page media to update the list.',
+        });
+        return;
+      }
+      const freshHit = resolveMediaElement(entry.el) || entry.hit;
+      entry.hit = freshHit;
+      void toggleMediaHit(freshHit, { fromPicker: true, id: msg.id, requestId: msg.requestId });
     }
   });
 
   port.onDisconnect.addListener(() => {
     void chrome.runtime.lastError;
     disconnected = true;
+    highlightedEl = null;
+    focusRing = null;
+    focusRingState = { visible: false, left: '', top: '', width: '', height: '' };
+    scannedItems.clear();
     // The panel closed (or this page went into the back/forward cache): stop catching clicks and remove everything this script added.
     window.removeEventListener('click', onClick, true);
     for (const t of BLOCKED) window.removeEventListener(t, onOther, true);

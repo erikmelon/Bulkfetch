@@ -2329,7 +2329,7 @@ test('collect badges: timer and listeners are gated by picked.size and document.
 });
 
 // ------------------------------------------------------------ collect URL validation
-import { isAllowedCollectUrl } from '../extension/lib/collect-url.js';
+import { isAllowedCollectUrl, isScriptablePageUrl } from '../extension/lib/collect-url.js';
 import { loadVideoParts } from '../extension/lib/loader.js';
 
 test('collect URL policy: allows public HTTP(S) and blocks non-HTTP(S) schemes', () => {
@@ -4043,3 +4043,250 @@ test('guardrails: runGuardrails scans synthetic directory, skips vendor/binaries
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// ------------------------------------------------------------ sidepanel media picker helpers & collect.js protocol
+
+test('collect-url: isScriptablePageUrl allows regular http/https pages and rejects chrome:// and Web Store', () => {
+  assert.equal(isScriptablePageUrl('https://example.com/gallery'), true);
+  assert.equal(isScriptablePageUrl('http://localhost:8080/page'), true);
+  assert.equal(isScriptablePageUrl('chrome://extensions/'), false);
+  assert.equal(isScriptablePageUrl('chrome://settings/'), false);
+  assert.equal(isScriptablePageUrl('chrome-extension://abcdefghijklmnop/sidepanel.html'), false);
+  assert.equal(isScriptablePageUrl('about:blank'), false);
+  assert.equal(isScriptablePageUrl('https://chromewebstore.google.com/detail/test/123'), false);
+  assert.equal(isScriptablePageUrl('https://chrome.google.com/webstore/detail/test/123'), false);
+  assert.equal(isScriptablePageUrl('https://chrome.google.com/other'), true);
+  assert.equal(isScriptablePageUrl(''), false);
+  assert.equal(isScriptablePageUrl(null), false);
+});
+
+test('collect: filenameFromUrl and buildMediaLabel build readable names and accessible fallbacks', () => {
+  const { filenameFromUrl, buildMediaLabel } = collectCtx.TidCollectTest;
+  assert.equal(filenameFromUrl('https://cdn.example/photos/sunset%20beach.jpg?w=480'), 'sunset beach.jpg');
+  assert.equal(filenameFromUrl('https://cdn.example/'), '');
+  assert.equal(filenameFromUrl('not a url'), '');
+
+  const withAlt = buildMediaLabel({
+    alt: 'Red barn at dusk', url: 'https://cdn.example/a.jpg', kind: 'image', index: 2, total: 5, width: 1080, height: 1350,
+  });
+  assert.equal(withAlt.name, 'Red barn at dusk');
+  assert.equal(withAlt.accessibleLabel, 'Red barn at dusk, Image 2 of 5, 1080 by 1350');
+
+  const withAria = buildMediaLabel({
+    alt: '', ariaLabel: 'Promo clip', kind: 'video', index: 1, total: 3, width: 1920, height: 1080,
+  });
+  assert.equal(withAria.name, 'Promo clip');
+  assert.equal(withAria.accessibleLabel, 'Promo clip, Video 1 of 3, 1920 by 1080');
+
+  const fallback = buildMediaLabel({
+    alt: '', ariaLabel: '', title: '', url: '', kind: 'image', index: 3, total: 12, width: 1080, height: 1350,
+  });
+  assert.equal(fallback.name, 'Image 3 of 12');
+  assert.equal(fallback.accessibleLabel, 'Image 3 of 12, 1080 by 1350');
+});
+
+test('collect protocol: scan-page, highlight-item, and toggle-item support images, backgrounds, and videos without eager srcset probing', async () => {
+  const posted = [];
+  const msgListeners = [];
+  const discListeners = [];
+  let imageProbeCount = 0;
+
+  class MockClassList {
+    constructor() { this.set = new Set(); }
+    add(...c) { for (const x of c) this.set.add(x); }
+    remove(...c) { for (const x of c) this.set.delete(x); }
+    toggle(c, force) {
+      const next = force === undefined ? !this.set.has(c) : !!force;
+      if (next) this.set.add(c); else this.set.delete(c);
+      return next;
+    }
+    contains(c) { return this.set.has(c); }
+  }
+
+  class MockEl {
+    constructor(tag = 'DIV', rect = { left: 10, top: 10, width: 200, height: 150 }, style = {}) {
+      this.tagName = tag;
+      this.isConnected = true;
+      this.hidden = false;
+      this.style = { ...style };
+      this.classList = new MockClassList();
+      this._attrs = new Map();
+      this._rect = rect;
+      this.children = [];
+      this.scrolledIntoView = 0;
+    }
+    set className(v) { this.classList = new MockClassList(); for (const c of String(v).split(/\s+/).filter(Boolean)) this.classList.add(c); }
+    get className() { return [...this.classList.set].join(' '); }
+    getAttribute(k) { return this._attrs.has(k) ? this._attrs.get(k) : null; }
+    setAttribute(k, v) { this._attrs.set(k, String(v)); }
+    getBoundingClientRect() { return { ...this._rect, right: this._rect.left + this._rect.width, bottom: this._rect.top + this._rect.height }; }
+    scrollIntoView() { this.scrolledIntoView++; this._rect.top = 20; }
+    querySelectorAll() { return []; }
+    closest() { return null; }
+    contains(other) { return other === this || this.children.includes(other); }
+    append(...nodes) { this.children.push(...nodes); }
+    remove() { this.isConnected = false; }
+    attachShadow() { this._shadow = new MockEl('SHADOW'); return this._shadow; }
+  }
+
+  class MockImg extends MockEl {
+    constructor({ src, srcset = '', alt = '', rect, w = 800, h = 600 }) {
+      super('IMG', rect);
+      this.currentSrc = src;
+      this.complete = true;
+      this.naturalWidth = w;
+      this.naturalHeight = h;
+      this.setAttribute('src', src);
+      if (srcset) this.setAttribute('srcset', srcset);
+      if (alt) this.setAttribute('alt', alt);
+    }
+  }
+
+  class MockVideo extends MockEl {
+    constructor({ currentSrc = '', srcObject = false, duration = NaN, rect }) {
+      super('VIDEO', rect);
+      this.currentSrc = currentSrc;
+      this.srcObject = srcObject ? {} : null;
+      this.duration = duration;
+      this.videoWidth = 640;
+      this.videoHeight = 360;
+    }
+  }
+
+  const img1 = new MockImg({
+    src: 'https://cdn.example/small.jpg',
+    srcset: 'https://cdn.example/small.jpg 540w, https://cdn.example/big.jpg 1080w',
+    alt: 'Mountain sunrise',
+    rect: { left: 20, top: 20, width: 400, height: 300 },
+    w: 540,
+    h: 405,
+  });
+  const bgEl = new MockEl('DIV', { left: 20, top: 1400, width: 300, height: 200 }, {
+    backgroundImage: 'url("https://cdn.example/hero-bg.png")',
+    display: 'block',
+    visibility: 'visible',
+    opacity: '1',
+  });
+  const hiddenImg = new MockImg({
+    src: 'https://cdn.example/hidden.jpg',
+    rect: { left: 0, top: 0, width: 0, height: 0 },
+  });
+  const liveVideo = new MockVideo({
+    srcObject: true,
+    duration: Infinity,
+    rect: { left: 20, top: 400, width: 320, height: 180 },
+  });
+
+  const allDom = [img1, bgEl, hiddenImg, liveVideo];
+  let hostEl = null;
+
+  class MockProbeImage {
+    set src(url) {
+      imageProbeCount++;
+      queueMicrotask(() => {
+        if (url.includes('big.jpg')) { this.naturalWidth = 1080; this.naturalHeight = 810; }
+        else if (url.includes('hero-bg.png')) { this.naturalWidth = 800; this.naturalHeight = 600; }
+        else { this.naturalWidth = 540; this.naturalHeight = 405; }
+        this.complete = true;
+        this.onload?.();
+      });
+    }
+  }
+
+  const doc = {
+    title: 'Sample Gallery',
+    baseURI: 'https://site.example/gallery',
+    hidden: false,
+    documentElement: { append(el) { hostEl = el; } },
+    createElement(tag) { return new MockEl(tag.toUpperCase()); },
+    elementsFromPoint() { return []; },
+    querySelectorAll() { return allDom; },
+    addEventListener() {},
+    removeEventListener() {},
+  };
+
+  const ctx = {
+    URL, CustomEvent: class { constructor(t, o) { this.type = t; this.detail = o?.detail; } },
+    innerWidth: 1000, innerHeight: 800,
+    location: { href: 'https://site.example/gallery' },
+    document: doc,
+    HTMLImageElement: MockImg,
+    HTMLVideoElement: MockVideo,
+    HTMLAnchorElement: class {},
+    Image: MockProbeImage,
+    getComputedStyle(el) { return { display: 'block', visibility: 'visible', opacity: '1', backgroundImage: el.style.backgroundImage || 'none' }; },
+    chrome: {
+      runtime: {
+        id: 'test-ext',
+        connect: () => ({
+          postMessage: (m) => posted.push(m),
+          onMessage: { addListener: (fn) => msgListeners.push(fn) },
+          onDisconnect: { addListener: (fn) => discListeners.push(fn) },
+        }),
+      },
+    },
+    addEventListener() {},
+    removeEventListener() {},
+    dispatchEvent() {},
+    setInterval() { return 1; },
+    clearInterval() {},
+    setTimeout(fn) { return 1; },
+    clearTimeout() {},
+    requestAnimationFrame(fn) { fn(0); return 1; },
+    cancelAnimationFrame() {},
+  };
+  ctx.window = ctx;
+  ctx.globalThis = ctx;
+
+  vm.runInNewContext(readFileSync(new URL('../extension/content/collect.js', import.meta.url), 'utf8'), ctx);
+  const send = (msg) => { for (const fn of msgListeners) fn(msg); };
+
+  // 1. scan-page returns visible items in document order without eagerly probing srcset URLs.
+  send({ type: 'scan-page', requestId: 1 });
+  const scanRes = posted.find((m) => m.type === 'scan-result' && m.requestId === 1);
+  assert.ok(scanRes);
+  assert.equal(imageProbeCount, 0, 'scan-page must not eagerly probe srcset candidates');
+  assert.equal(scanRes.items.length, 3);
+  assert.equal(scanRes.items[0].name, 'Mountain sunrise');
+  assert.equal(scanRes.items[0].kind, 'image');
+  assert.equal(scanRes.items[0].previewUrl, 'https://cdn.example/small.jpg');
+  assert.equal(scanRes.items[1].name, 'hero-bg.png');
+  assert.equal(scanRes.items[1].inViewport, false);
+  assert.equal(scanRes.items[2].kind, 'streamed');
+
+  // 2. highlight-item scrolls off-screen element into view, draws focus-ring, and clears on null.
+  send({ type: 'highlight-item', id: scanRes.items[1].id });
+  assert.equal(bgEl.scrolledIntoView, 1);
+  const ring = hostEl._shadow.children.find((c) => c.classList.contains('focus-ring'));
+  assert.ok(ring && ring.hidden === false);
+  send({ type: 'highlight-item', id: null });
+  assert.equal(ring.hidden, true);
+
+  // 3. toggle-item picks the largest srcset candidate and then unpicks it once labels confirm.
+  send({ type: 'toggle-item', id: scanRes.items[0].id, requestId: 2 });
+  for (let i = 0; i < 10 && !posted.some((m) => m.type === 'pick'); i++) await Promise.resolve();
+  const pickMsg = posted.find((m) => m.type === 'pick');
+  assert.ok(pickMsg);
+  assert.equal(pickMsg.url, 'https://cdn.example/big.jpg');
+  assert.equal(pickMsg.itemId, scanRes.items[0].id);
+
+  send({ type: 'labels', labels: { 'https://cdn.example/big.jpg': '1' } });
+  send({ type: 'toggle-item', id: scanRes.items[0].id, requestId: 3 });
+  const unpickMsg = posted.find((m) => m.type === 'unpick');
+  assert.ok(unpickMsg);
+  assert.equal(unpickMsg.url, 'https://cdn.example/big.jpg');
+
+  // 4. toggle-item on a live stream posts picker-status error instead of crashing.
+  send({ type: 'toggle-item', id: scanRes.items[2].id, requestId: 4 });
+  const liveErr = posted.find((m) => m.type === 'picker-status' && m.requestId === 4);
+  assert.ok(liveErr && /live stream/i.test(liveErr.text));
+
+  // 5. toggle-item on a removed DOM node posts stale status.
+  bgEl.remove();
+  send({ type: 'toggle-item', id: scanRes.items[1].id, requestId: 5 });
+  const staleErr = posted.find((m) => m.type === 'picker-status' && m.requestId === 5);
+  assert.ok(staleErr && staleErr.status === 'stale');
+
+  for (const fn of discListeners) fn();
+});
+

@@ -19,7 +19,7 @@
     <div class="menu" id="help" popover role="group" aria-labelledby="help-title">
       <h2 id="help-title">Shortcuts and help</h2>
       <ul>
-        <li>Select image or video tabs in the tab strip, or <span class="alt-click">Alt+click</span> images and videos on any page to collect them. Do the same again to remove one.</li>
+        <li>Select image or video tabs in the tab strip, <span class="alt-click">Alt+click</span> images and videos on any page, or use <strong>Pick from page</strong> to collect them with the keyboard. Do the same again to remove one.</li>
         <li>Collecting works in the active tab while this panel is open, and takes the largest size the page offers.</li>
         <li>Drag tiles to change the save order, or focus a tile and press <span class="alt-key">Alt</span> + arrow keys.</li>
         <li>Untick a tile to skip it, or press Space on it.</li>
@@ -40,8 +40,21 @@
 
     <section class="strip" id="picks" hidden aria-labelledby="picks-title">
       <h2 class="visually-hidden" id="picks-title">Collected from pages</h2>
-      <p class="hint"><span class="alt-click">Alt+click</span> to add or remove.</p>
+      <p class="hint"><span class="alt-click">Alt+click</span> or use Pick from page to add or remove.</p>
       <button type="button" class="link" id="picks-clear">Clear and go back to tabs</button>
+    </section>
+
+    <section class="strip page-picker" id="page-picker" aria-labelledby="page-picker-title">
+      <h2 class="visually-hidden" id="page-picker-title">Pick from page</h2>
+      <div class="page-picker-bar">
+        <button type="button" class="secondary page-picker-toggle" id="page-picker-toggle" aria-expanded="false" aria-controls="page-picker-panel">Pick from page</button>
+        <button type="button" class="link" id="page-picker-refresh" hidden>Refresh page media</button>
+      </div>
+      <p class="hint page-picker-unavailable" id="page-picker-unavailable" hidden></p>
+      <p class="page-picker-status" id="page-picker-status" role="status" aria-live="polite" aria-atomic="true"></p>
+      <div class="page-picker-panel" id="page-picker-panel" hidden>
+        <ul class="page-picker-list" id="page-picker-list" aria-label="Items on the active page"></ul>
+      </div>
     </section>
 
     <section class="strip" id="vsco" hidden aria-labelledby="vsco-title">
@@ -60,7 +73,7 @@
       <div class="empty" id="empty" hidden>
         <p><strong>No tabs selected</strong></p>
         <p>Select image or video tabs in the tab strip. They appear here in tab order.</p>
-        <p>Or <span class="alt-click">Alt+click</span> images on any page to collect them here, without opening them in tabs.</p>
+        <p>Or <span class="alt-click">Alt+click</span> images on any page, or use <strong>Pick from page</strong> above with your keyboard, to collect them here without opening them in tabs.</p>
       </div>
     </section>
   </main>
@@ -166,6 +179,23 @@
         <span class="fname"></span>
         <span class="info"></span>
       </div>
+    </li>
+  </template>
+
+  <template id="picker-item-template">
+    <li class="picker-item">
+      <button type="button" class="picker-item-btn" aria-pressed="false">
+        <span class="picker-check" aria-hidden="true"></span>
+        <span class="picker-thumb" aria-hidden="true">
+          <img alt="" decoding="async" loading="lazy">
+          <span class="icon picker-kind-icon"></span>
+        </span>
+        <span class="picker-meta">
+          <span class="picker-name"></span>
+          <span class="picker-details"></span>
+        </span>
+        <span class="picker-badge" aria-hidden="true"></span>
+      </button>
     </li>
   </template>
 </body>
