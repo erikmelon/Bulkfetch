@@ -11,7 +11,6 @@
 import { execFileSync } from 'node:child_process';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 
 const EXCLUDED_PREFIXES = ['extension/vendor/'];
 
@@ -263,7 +262,7 @@ export function formatViolation(v) {
 
 function main() {
   const args = process.argv.slice(2);
-  let rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  let rootDir = path.resolve(import.meta.dirname, '..');
   const rootFlagIdx = args.indexOf('--root');
   if (rootFlagIdx !== -1 && args[rootFlagIdx + 1]) {
     rootDir = path.resolve(args[rootFlagIdx + 1]);
@@ -281,6 +280,6 @@ function main() {
   console.log(`Guardrail checks passed (${scannedCount} files scanned).`);
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (process.argv[1] && path.resolve(process.argv[1]) === import.meta.filename) {
   main();
 }
