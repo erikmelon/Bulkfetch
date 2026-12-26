@@ -248,7 +248,7 @@ try {
 
   // Untick #2, drag-free reorder via keyboard: move tile 1 right.
   await panel.click('#grid .tile:nth-child(2) .check input');
-  await panel.focus('#grid .tile:nth-child(1)');
+  await panel.focus('#grid .tile:nth-child(1) input[type=checkbox]');
   await panel.keyboard.down('Alt');
   await panel.keyboard.press('ArrowRight');
   await panel.keyboard.up('Alt');

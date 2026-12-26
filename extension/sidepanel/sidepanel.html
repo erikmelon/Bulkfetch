@@ -116,7 +116,7 @@
       <button type="button" class="primary" id="download" disabled>Download</button>
     </div>
     <div class="progress" id="progress" hidden>
-      <div class="progress-bar"><div class="progress-fill" id="progress-fill"></div></div>
+      <div class="progress-bar" id="progress-bar" role="progressbar" aria-label="Download progress" aria-valuemin="0" aria-valuemax="100"><div class="progress-fill" id="progress-fill"></div></div>
       <p class="progress-text" id="progress-text" aria-live="polite"></p>
     </div>
   </footer>
@@ -147,7 +147,7 @@
   </dialog>
 
   <template id="tile-template">
-    <li class="tile" draggable="true" tabindex="0">
+    <li class="tile" draggable="true">
       <div class="thumb">
         <img alt="" decoding="async" draggable="false">
         <video muted preload="metadata" playsinline disablepictureinpicture disableremoteplayback draggable="false" tabindex="-1"></video>
