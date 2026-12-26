@@ -56,8 +56,8 @@ export async function altClick(page, selector, { double = false } = {}) {
     return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
   });
   await page.keyboard.down('Alt');
-  await page.mouse.click(x, y);
-  if (double) await page.mouse.click(x, y, { clickCount: 2 });
+  // Both clicks are sent at once: with a pause between them, the second click undoes the first.
+  await page.mouse.click(x, y, { count: double ? 2 : 1 });
   await page.keyboard.up('Alt');
 }
 
