@@ -1,31 +1,19 @@
 // Renders the extension's icons from the drawings in tools/icons, with an installed Chrome.
 // Run: node tools/make_icons.mjs (set CHROME_PATH to use another Chrome)
 import { spawnSync } from 'node:child_process';
-import { access, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { findChrome } from '../tests/e2e/chrome.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const OUT = join(HERE, '..', 'extension', 'icons');
 // The small sizes have drawings of their own: scaled down, the large one turns to mush.
 const ICONS = { 16: 'icon-16.svg', 32: 'icon-32.svg', 48: 'icon.svg', 128: 'icon.svg' };
-const CHROMES = [
-  process.env.CHROME_PATH,
-  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-  'C:/Program Files/Google/Chrome/Application/chrome.exe',
-  'C:/Program Files (x86)/Google/Chrome/Application/chrome.exe',
-  '/usr/bin/google-chrome',
-];
-
-async function findChrome() {
-  for (const path of CHROMES) {
-    if (path && await access(path).then(() => true, () => false)) return path;
-  }
-  throw new Error('Chrome not found. Set CHROME_PATH.');
-}
 
 const chrome = await findChrome();
+if (!chrome) throw new Error('Chrome not found. Set CHROME_PATH.');
 const work = await mkdtemp(join(tmpdir(), 'icons-'));
 try {
   for (const [size, file] of Object.entries(ICONS)) {
