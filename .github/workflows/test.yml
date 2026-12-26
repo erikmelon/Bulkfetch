@@ -66,7 +66,7 @@ jobs:
         with:
           python-version: '3.12'
       - run: npm install --ignore-scripts --no-audit --no-fund
-      - run: pip install --only-binary :all: pillow==13.0.0
+      - run: pip install --only-binary=pillow pillow==13.0.0
       - run: python3 make_fixtures.py
       # Uses the Chrome that comes with the runner.
       - run: node "$SUITE"
