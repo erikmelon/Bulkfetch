@@ -85,6 +85,10 @@ Why Bulkfetch asks for each permission:
 
 For full details on local storage, collect-mode scripts, and network traffic, see [PRIVACY.md](PRIVACY.md).
 
+## Accessibility
+
+Bulkfetch works with the keyboard alone, and is made to work with screen readers, large text and high-contrast themes. [ACCESSIBILITY.md](ACCESSIBILITY.md) lists the keys, the known limits and how to report a problem.
+
 ## How it works
 
 - **Image and video detection.** A tab counts as an image or a video based on its real content, never its URL ending. The extension reads the file's first bytes; the `Content-Type` header alone is never enough, and a file whose type isn't recognised is not saved. The extension comes from the actual type, so a WebP served as `image/jpeg` is still saved as `.webp`, and a video gets its real container's extension. For a video, only the first bytes are read when the tab is shown; the download is then cancelled. If a video file needs the site's cookies, the extension sends them. Formats are never converted. The bytes are written exactly as downloaded.
@@ -122,6 +126,7 @@ tests/unit.test.mjs      node --test tests/unit.test.mjs
 tests/e2e/               end-to-end tests in real Chrome (see below)
 docs/                    the website, served by GitHub Pages
 PRIVACY.md               privacy policy, permissions, local storage and network traffic
+ACCESSIBILITY.md         keyboard use, screen readers, known limits and how to report a problem
 tools/icons/             the icon drawings: one for 48 and 128 px, one each for 32 and 16 px
 tools/make_icons.mjs     renders them to extension/icons (needs Chrome)
 tools/collect-probe.js   console script: lists every size a page offers for an Alt+clicked image
