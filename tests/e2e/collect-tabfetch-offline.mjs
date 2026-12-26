@@ -291,7 +291,7 @@ try {
   await altClick(tab, SLOW);
   t = await settled(1);
   check('a video whose file starts normally is collected', t[0]?.status === 'ready', JSON.stringify(t));
-  await sleep(500);
+  for (let i = 0; i < 100 && slowOpen.size; i++) await sleep(100);
   check('checking a file\'s first bytes stops its download in the page', slowOpen.size === 0, `${slowOpen.size} still open`);
   await download({ numbering: false });
   await panel.waitForFunction(() => document.querySelector('#conflict-dialog[open]') || /0\.\d MB/.test(document.body.innerText), { timeout: 20000 }).catch(() => {});

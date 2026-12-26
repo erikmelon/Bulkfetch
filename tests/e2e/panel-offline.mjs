@@ -50,14 +50,17 @@ large.write('free', 28, 'latin1');
 
 let flakyMode = 'ok';
 const flakyPending = [];
+const sendFlakyError = (res) => {
+  res.writeHead(500, { 'content-type': 'text/html' });
+  res.end('<!doctype html><title>flaky.png</title>');
+};
 const releaseFlaky = (mode) => {
   flakyMode = mode;
   while (flakyPending.length) {
     const res = flakyPending.shift();
     if (res.destroyed) continue;
     if (mode === 'error') {
-      res.writeHead(500);
-      res.end();
+      sendFlakyError(res);
     } else {
       res.writeHead(200, { 'content-type': 'image/png' });
       res.end(images[0]);
@@ -77,10 +80,7 @@ const server = http.createServer((req, res) => {
       flakyPending.push(res);
       return;
     }
-    if (flakyMode === 'error') {
-      res.writeHead(500);
-      return res.end();
-    }
+    if (flakyMode === 'error') return sendFlakyError(res);
     res.writeHead(200, { 'content-type': 'image/png' });
     return res.end(images[0]);
   }
@@ -348,6 +348,11 @@ try {
     /Skipped/.test(labelSkipped) && !/House_02\.png/.test(labelSkipped) && /House_02\.png/.test(labelReticked),
     `${labelSkipped} -> ${labelReticked}`);
 
+  const politeAnnouncement = async () => {
+    await nextFrame();
+    await nextFrame();
+    return panel.$eval('[data-announcer] [role="status"][aria-live="polite"]', (e) => e.textContent);
+  };
   const second = await panel.$eval('#grid .tile:nth-child(2)', (e) => e.dataset.key);
   await panel.keyboard.down('Alt');
   await panel.keyboard.press('ArrowRight');
@@ -358,6 +363,10 @@ try {
     tag: document.activeElement.tagName,
   }));
   check('[guard] Alt+arrow moves the tile and keeps its focus', moved.third === second && moved.focused === second && moved.tag === 'INPUT', JSON.stringify(moved));
+  const moveAnnouncement = await politeAnnouncement();
+  check('[new] Alt+arrow announces position and file name',
+    moveAnnouncement === 'Moved to position 3 of 12, House_03.png.',
+    JSON.stringify(moveAnnouncement));
 
   for (const width of [360, 460]) {
     await size(width);
@@ -377,6 +386,23 @@ try {
   }
   await size(360);
   await panel.click('#reset-order');
+  const resetAnnouncement = await politeAnnouncement();
+  check('[new] Reset order is announced', resetAnnouncement === 'Order reset.', JSON.stringify(resetAnnouncement));
+
+  await panel.focus('#grid .tile:nth-child(1) input[type=checkbox]');
+  await panel.keyboard.down('Alt');
+  await panel.keyboard.press('ArrowLeft');
+  await panel.keyboard.up('Alt');
+  const firstBoundary = await politeAnnouncement();
+  await panel.focus('#grid .tile:last-child input[type=checkbox]');
+  await panel.keyboard.down('Alt');
+  await panel.keyboard.press('ArrowRight');
+  await panel.keyboard.up('Alt');
+  const lastBoundary = await politeAnnouncement();
+  check('[new] Alt+arrow at the first and last place announces it',
+    firstBoundary === 'Already first, House_01.png.' && lastBoundary === 'Already last, House_12.png.',
+    JSON.stringify({ firstBoundary, lastBoundary }));
+  await toTop();
 
   // Clicking a tile's picture focuses its control without toggling it, and dragging still works.
   await panel.evaluate(() => document.activeElement?.blur());
@@ -691,11 +717,19 @@ try {
 
   // ---------------------------------------------------------------- focus preservation on state change & indeterminate progressbar
   await size(360, 700);
-  flakyMode = 'hold';
+  // The tab gets its error page before the panel asks for the image. A tab that finishes loading
+  // after its tile has failed makes the panel try again by itself, which hides Retry.
+  flakyMode = 'error';
   const flakyTabIndex = await sw.evaluate(async (w, url) => {
-    const tab = await chrome.tabs.create({ windowId: w, url, active: false });
-    return tab.index;
+    const { id, index } = await chrome.tabs.create({ windowId: w, url, active: false });
+    const until = Date.now() + 10000;
+    while ((await chrome.tabs.get(id)).status !== 'complete') {
+      if (Date.now() > until) throw new Error('The flaky.png tab did not finish loading.');
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    return index;
   }, windowId, `${BASE}/flaky.png`);
+  flakyMode = 'hold';
   await highlight([0, flakyTabIndex]);
   await panel.waitForFunction(() => document.querySelectorAll('#grid .tile').length === 2
     && document.querySelector('#grid .tile:nth-child(2)').classList.contains('loading'), { timeout: 10000 });
