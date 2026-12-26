@@ -550,6 +550,24 @@ test('collect: tied top w descriptors fall back across formats, and undescribed 
   assert.deepEqual(probedSrc, ['https://cdn.test/1080.jpg', 'https://cdn.test/original.jpg']);
 });
 
+test('collect: mixed w and x candidates do not stop at a w candidate while x candidates remain', async () => {
+  const probed = [];
+  const best = await probeCandidates([
+    { url: 'https://cdn.test/320.png', descriptor: '320w', width: 0, height: 0 },
+    { url: 'https://cdn.test/640.png', descriptor: '640w', shown: true, width: 0, height: 0 },
+    { url: 'https://cdn.test/1080.png', descriptor: '1x', width: 0, height: 0 },
+    { url: 'https://cdn.test/2000.png', descriptor: '2x', width: 0, height: 0 },
+  ], async (c) => {
+    probed.push(c.url);
+    if (c.url.endsWith('320.png')) { c.width = 320; c.height = 240; }
+    if (c.url.endsWith('640.png')) { c.width = 640; c.height = 480; }
+    if (c.url.endsWith('1080.png')) { c.width = 1080; c.height = 810; }
+    if (c.url.endsWith('2000.png')) { c.width = 2000; c.height = 1500; }
+  });
+  assert.equal(best.url, 'https://cdn.test/2000.png');
+  assert.deepEqual(probed, ['https://cdn.test/640.png', 'https://cdn.test/2000.png']);
+});
+
 test('collect: wrong w and x descriptors keep checking remaining candidates so the real largest wins', async () => {
   // Top 2048w candidate lies and is actually 400x300; 720w is actually 1600x1200.
   const probedW = [];

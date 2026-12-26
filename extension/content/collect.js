@@ -299,6 +299,7 @@
         const rd = parseDescriptor(r.descriptor);
         if (!r.original && !rd) return false;
         if (rd?.type === 'w' && c.width < rd.value) return false;
+        if (d?.type === 'w' && rd?.type === 'x') return false;
         if (d?.type === 'x' && rd?.type === 'x' && rd.value > d.value) return false;
       }
       return true;
