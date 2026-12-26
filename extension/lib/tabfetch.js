@@ -21,9 +21,11 @@ const bridgeKey = (tabId, origin) => `${tabId}\0${origin}`;
  * that does. Supports `headers` and `signal`; the file's server must allow
  * the page to read it (CORS).
  * @param {{id: number, url: string}} page the tab a file was found in, and its address then
+ * @param {{redirect?: RequestRedirect}} [options]
  * @returns {(url: string, init?: {headers?: HeadersInit, signal?: AbortSignal}) => Promise<Response>}
  */
-export function tabFetch(page) {
+export function tabFetch(page, options = {}) {
+  const redirect = options?.redirect;
   return async (url, { headers, signal } = {}) => {
     signal?.throwIfAborted();
     const expectedOrigin = originOf(page?.url);
@@ -116,6 +118,7 @@ export function tabFetch(page) {
         headers: [...new Headers(headers)],
         credit: WINDOW_BYTES,
         expectedOrigin,
+        redirect,
       });
     } catch {
       bridge.evict();
@@ -266,7 +269,9 @@ async function openBridge(tabId, expectedOrigin) {
       return;
     }
     if (msg.type === 'error') {
-      req.fail(new Error(msg.message));
+      const err = new Error(msg.message);
+      if (msg.redirected) err.redirected = true;
+      req.fail(err);
     }
   });
 
@@ -596,8 +601,14 @@ function serveInPage(portName, expectedOrigin) {
         if (!requiredOrigin || requiredOrigin === 'null' || location.origin !== requiredOrigin) {
           throw new Error('Origin mismatch: the tab navigated away from the originating site');
         }
-        const res = await fetch(url, { credentials: 'include', headers, signal: entry.aborter.signal });
+        const fetchInit = { credentials: 'include', headers, signal: entry.aborter.signal };
+        if (msg.redirect) fetchInit.redirect = msg.redirect;
+        const res = await fetch(url, fetchInit);
         if (entry.closed || portClosed) return;
+        if (res.type === 'opaqueredirect') {
+          safePost({ type: 'error', id, redirected: true, message: 'Redirect blocked' });
+          return;
+        }
         if (!safePost({ type: 'head', id, status: res.status, statusText: res.statusText, headers: [...res.headers] })) return;
         reader = res.body?.getReader();
         if (reader) {

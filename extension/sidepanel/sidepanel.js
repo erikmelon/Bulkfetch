@@ -48,6 +48,7 @@ const els = {
   chooseFolder: $('choose-folder'),
   numberingButton: $('numbering-button'),
   numbering: $('numbering'),
+  allowLocalProxyFallback: $('allow-local-proxy-fallback'),
   actions: $('actions'),
   download: $('download'),
   progress: $('progress'),
@@ -119,6 +120,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const state = {
   windowId: null,
   settings: { ...DEFAULT_SETTINGS },
+  allowLocalProxyFallback: false,
   useAll: false,
   /** @type {Map<string, Entry>} cache of every tab seen (and VSCO photos), so re-selecting does not refetch */
   entries: new Map(),
@@ -769,6 +771,7 @@ function fillNamingForm() {
   els.separator.value = s.separator;
   document.querySelector(`input[name=start][value="${s.start}"]`).checked = true;
   document.querySelector(`input[name=digits][value="${s.digits}"]`).checked = true;
+  if (els.allowLocalProxyFallback) els.allowLocalProxyFallback.checked = state.allowLocalProxyFallback;
 }
 
 const SETTINGS_SAVE_DEBOUNCE_MS = 250;
@@ -831,6 +834,12 @@ function setupNaming() {
     updateDerived();
     flushSettingsSave();
   });
+  els.allowLocalProxyFallback?.addEventListener('change', () => {
+    state.allowLocalProxyFallback = Boolean(els.allowLocalProxyFallback.checked);
+    chrome.storage.local.set({ allowLocalProxyFallback: state.allowLocalProxyFallback }).catch((err) => {
+      console.warn('Could not save proxy fallback setting', err);
+    });
+  });
 }
 
 // ---------------------------------------------------------------- folder
@@ -867,8 +876,8 @@ function setBusy(busy) {
   state.busy = busy;
   document.body.classList.toggle('panel-busy', busy);
   for (const el of [els.prefix, els.separator, els.chooseFolder, els.numberingButton, els.useAll, els.toggleAll, els.resetOrder,
-    ...document.querySelectorAll('input[name=start], input[name=digits]')]) {
-    el.disabled = busy;
+    els.allowLocalProxyFallback, ...document.querySelectorAll('input[name=start], input[name=digits]')]) {
+    if (el) el.disabled = busy;
   }
   if (busy && els.numbering.matches(':popover-open')) els.numbering.hidePopover();
   renderVsco();
@@ -1503,7 +1512,9 @@ function addPick(msg, tabId) {
   const page = { id: tabId, url: msg.pageUrl };
   entry.shown = msg.shown;
   // A streamed video found in page data comes with its audio file (or none, when the file has sound).
-  entry.load = kind === 'streamed' ? () => loadVideoParts(url, audio, page) : () => loadImageUrl(url, page, kind);
+  entry.load = kind === 'streamed'
+    ? () => loadVideoParts(url, audio, page, { allowLocalProxyFallback: state.allowLocalProxyFallback })
+    : () => loadImageUrl(url, page, kind, { allowLocalProxyFallback: state.allowLocalProxyFallback });
   state.entries.set(key, entry);
   state.picks.push(key);
   setNaturalOrder([...state.picks]);
@@ -1556,8 +1567,9 @@ async function init() {
   const forcedWindow = Number(new URLSearchParams(location.search).get('windowId'));
   state.windowId = forcedWindow || (await chrome.windows.getCurrent()).id;
 
-  const { settings } = await chrome.storage.local.get('settings');
+  const { settings, allowLocalProxyFallback } = await chrome.storage.local.get(['settings', 'allowLocalProxyFallback']);
   state.settings = normalizeSettings(settings);
+  state.allowLocalProxyFallback = allowLocalProxyFallback === true;
   fillNamingForm();
   setupNaming();
   setupReordering();
