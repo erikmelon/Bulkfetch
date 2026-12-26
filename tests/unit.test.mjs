@@ -2151,6 +2151,103 @@ test('collect URL policy: blocks loopback, link-local, and private-network hosts
   assert.equal(isAllowedCollectUrl('http://cdn.tt.localhost:8080/v.mp4', 'http://www.tt.localhost:8080/'), true);
 });
 
+test('collect URL policy: blocks single-label hosts, internal DNS suffixes, and RFC 2765/8215/6666/6to4 IPv6 from public pages', () => {
+  const pub = 'https://public.example/gallery';
+  const blocked = [
+    // 7 verified bypass URLs
+    'http://intranet/inert.png',
+    'http://router/inert.png',
+    'http://metadata.google.internal/inert.png',
+    'http://host.docker.internal:8080/inert.png',
+    'http://nas.home.arpa/inert.png',
+    'http://[::ffff:0:127.0.0.1]/inert.png',
+    'http://[64:ff9b:1::127.0.0.1]/inert.png',
+    // Additional single-label, trailing-dot, and internal DNS suffix cases
+    'http://intranet./inert.png',
+    'http://internal/inert.png',
+    'http://home.arpa/inert.png',
+    'http://home.arpa./inert.png',
+    'http://localdomain/inert.png',
+    'http://box.localdomain/inert.png',
+    // Additional IPv6 ranges: RFC 2765, RFC 8215, RFC 6666, 6to4 private
+    'http://[::ffff:0:10.0.0.1]/inert.png',
+    'http://[::ffff:0:169.254.169.254]/inert.png',
+    'http://[64:ff9b:1::8.8.8.8]/inert.png',
+    'http://[100::1]/inert.png',
+    'http://[2002:7f00:1::1]/inert.png',
+    'http://[2002:c0a8:101::1]/inert.png',
+    'http://[2002:a9fe:a9fe::1]/inert.png',
+  ];
+  for (const url of blocked) {
+    assert.equal(isAllowedCollectUrl(url, pub), false, `expected blocked from public page: ${url}`);
+    assert.equal(isAllowedCollectUrl(url, undefined), false, `expected fail-closed without pageUrl: ${url}`);
+    assert.equal(isAllowedCollectUrl(url, 'not-a-url'), false, `expected fail-closed on malformed pageUrl: ${url}`);
+    assert.equal(isAllowedCollectUrl(url, 'file:///tmp/page.html'), false, `expected fail-closed on non-HTTP(S) pageUrl: ${url}`);
+    assert.equal(collectCtx.TidCollectTest.isAllowedCollectUrl(url, pub), false, `collect.js parity: ${url}`);
+    assert.equal(collectCtx.TidCollectTest.isAllowedCollectUrl(url, undefined), false, `collect.js fail-closed parity: ${url}`);
+  }
+
+  // Public FQDNs, public IPv4, and public IPv6 (including public embedded IPv4) remain allowed.
+  for (const ok of [
+    'https://scontent.cdninstagram.com/v/photo.jpg',
+    'http://[::ffff:0:8.8.8.8]/photo.jpg',
+    'http://[2002:0808:0808::1]/photo.jpg',
+    'http://[100:0:0:1::1]/photo.jpg',
+    'https://myinternal.example/photo.jpg',
+  ]) {
+    assert.equal(isAllowedCollectUrl(ok, pub), true, `expected allowed: ${ok}`);
+    assert.equal(collectCtx.TidCollectTest.isAllowedCollectUrl(ok, pub), true, `collect.js parity: ${ok}`);
+  }
+
+  // Internal/local pages may still collect internal/local media.
+  for (const [target, page] of [
+    ['http://intranet/inert.png', 'http://intranet/gallery'],
+    ['http://nas.home.arpa/inert.png', 'http://localhost:8080/page'],
+    ['http://[::ffff:0:127.0.0.1]/inert.png', 'http://intranet/gallery'],
+  ]) {
+    assert.equal(isAllowedCollectUrl(target, page), true, `expected allowed from local page ${page}: ${target}`);
+    assert.equal(collectCtx.TidCollectTest.isAllowedCollectUrl(target, page), true, `collect.js local parity: ${target}`);
+  }
+});
+
+test('loader: loadImageUrl blocks single-label, internal DNS, and RFC 2765/8215 IPv6 URLs with zero fetch calls', async () => {
+  const bypassUrls = [
+    'http://intranet/inert.png',
+    'http://router/inert.png',
+    'http://metadata.google.internal/inert.png',
+    'http://host.docker.internal:8080/inert.png',
+    'http://nas.home.arpa/inert.png',
+    'http://[::ffff:0:127.0.0.1]/inert.png',
+    'http://[64:ff9b:1::127.0.0.1]/inert.png',
+  ];
+  const origFetch = globalThis.fetch;
+  const fetchCalls = [];
+  globalThis.fetch = async (url, init) => {
+    fetchCalls.push({ url: String(url), credentials: init?.credentials });
+    return new Response('should not be fetched', { status: 200 });
+  };
+  try {
+    const publicPage = { id: 42, url: 'https://public.example/gallery' };
+    for (const url of bypassUrls) {
+      const result = await loadImageUrl(url, publicPage, 'image');
+      assert.equal(result.status, 'error', `expected error for ${url}`);
+    }
+    assert.equal(fetchCalls.length, 0, `expected zero fetch calls, got ${fetchCalls.length}`);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('loader: redirect guard blocks redirects to internal DNS and single-label hosts', async () => {
+  for (const internalTarget of ['http://metadata.google.internal/inert.png', 'http://intranet/inert.png']) {
+    await withNetwork({ enforces: false, redirects: { [LINK]: internalTarget } }, async () => {
+      const result = await loadImageUrl(LINK, PUBLIC_PAGE, 'video');
+      assert.equal(result.status, 'error');
+      assert.match(result.reason, /private network/);
+    });
+  }
+});
+
 test('collect: videoFile and validateVideoParts reject disallowed schemes and private hosts from public pages', () => {
   const pub = 'https://untrusted.example/gallery';
   const { validateVideoParts } = collectCtx.TidCollectTest;
@@ -2359,7 +2456,7 @@ test('loader: after a fetch rejection (e.g. behind a local proxy), withCookies i
           }, (err) => { this.error = err; this.onerror?.(); });
         }
       }
-      const isolated = new Function('fetch', 'FileReader', `return (${opts.func.toString()})`)(pageFetch, MockFileReader);
+      const isolated = new Function('fetch', 'FileReader', 'location', `return (${opts.func.toString()})`)(pageFetch, MockFileReader, { origin: new URL(page.url).origin });
       return [{ result: await isolated(...(opts.args || [])) }];
     }
     return origExecuteScript(opts);
@@ -2416,7 +2513,7 @@ test('loader: ordinary network failure skips withCookies, tries in-tab fallback,
         inTabAttempts++;
         throw new TypeError('Failed to fetch');
       };
-      const isolated = new Function('fetch', `return (${opts.func.toString()})`)(pageFetch);
+      const isolated = new Function('fetch', 'location', `return (${opts.func.toString()})`)(pageFetch, { origin: new URL(page.url).origin });
       return [{ result: await isolated(...(opts.args || [])) }];
     }
     return origExecuteScript(opts);
@@ -2468,7 +2565,7 @@ test('loader: in-tab fallback does not follow a redirect to a private address on
   const origExecuteScript = harness.chrome.scripting.executeScript;
   harness.chrome.scripting.executeScript = async (opts) => {
     if (opts.func.name === 'tabSideFetch') {
-      const isolated = new Function('fetch', `return (${opts.func.toString()})`)(simulateRedirect);
+      const isolated = new Function('fetch', 'location', `return (${opts.func.toString()})`)(simulateRedirect, { origin: new URL(page.url).origin });
       return [{ result: await isolated(...(opts.args || [])) }];
     }
     return origExecuteScript(opts);
@@ -2666,7 +2763,7 @@ test('preview: a redirect is refused without being followed, and byte ranges are
 // ------------------------------------------------------------ tabFetch (multiplexed port + fast codec)
 import { tabFetch, toBase64, fromBase64 } from '../extension/lib/tabfetch.js';
 
-function createTabFetchHarness({ tabs, pageFetch }) {
+function createTabFetchHarness({ tabs, pageFetch, pageLocations = new Map() }) {
   const tabMap = new Map(tabs.map((t) => [t.id, { ...t }]));
   const tabStates = new Map();
   const calls = { tabsGet: [], tabsQuery: [], executeScript: [], tabsConnect: [], pageMessages: [], panelMessages: [] };
@@ -2748,12 +2845,24 @@ function createTabFetchHarness({ tabs, pageFetch }) {
             },
           },
         };
+        const pageLocation = {
+          get origin() {
+            const raw = pageLocations.get(tabId) ?? tabMap.get(tabId)?.url ?? '';
+            try { return new URL(raw).origin; } catch { return 'null'; }
+          },
+          get href() {
+            return pageLocations.get(tabId) ?? tabMap.get(tabId)?.url ?? '';
+          },
+        };
         // Execute serialized function in isolation to verify self-containment.
-        const isolated = new Function('chrome', 'fetch', 'globalThis', `return (${func.toString()})`)(
-          pageChrome, pageFetch, state.pageGlobal,
+        const isolated = new Function('chrome', 'fetch', 'globalThis', 'location', `return (${func.toString()})`)(
+          pageChrome, pageFetch, state.pageGlobal, pageLocation,
         );
-        isolated(...args);
-        return [{ result: undefined }];
+        try {
+          return [{ result: isolated(...args) }];
+        } catch (err) {
+          return [{ error: { message: err?.message || String(err) } }];
+        }
       },
     },
   };
@@ -2763,6 +2872,7 @@ function createTabFetchHarness({ tabs, pageFetch }) {
     calls,
     tabMap,
     tabStates,
+    pageLocations,
     disconnectTab(tabId) {
       const state = tabStates.get(tabId);
       if (!state) return;
@@ -3062,5 +3172,163 @@ test('tabFetch: tab disconnect rejects in-flight requests, evicts bridge, and re
   } finally {
     harness.disconnectAll();
     globalThis.chrome = prevChrome;
+  }
+});
+
+test('loader: loadImageUrl / fetchInTab enforces pre-injection and in-tab origin guards', async () => {
+  const prevChrome = globalThis.chrome;
+  const origFetch = globalThis.fetch;
+  const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]);
+  const pngDataUrl = `data:image/png;base64,${Buffer.from(png).toString('base64')}`;
+
+  try {
+    // Direct extension fetches fail with 403 so loadImageUrl falls back to fetchInTab.
+    // data: URL fetches still decode the in-tab dataUrl into a Blob.
+    globalThis.fetch = async (url) => {
+      if (String(url).startsWith('data:')) return origFetch(url);
+      return new Response('forbidden', { status: 403, statusText: 'Forbidden' });
+    };
+
+    let executeCalls = 0;
+    let inTabFetchCalls = 0;
+    let mockTab = { id: 7, url: 'https://target.example/account', discarded: false, frozen: false };
+    let injectedLocation = new URL('https://target.example/account');
+
+    globalThis.chrome = {
+      tabs: { get: async () => ({ ...mockTab }) },
+      scripting: {
+        executeScript: async ({ func, args }) => {
+          executeCalls++;
+          const sandbox = {
+            location: injectedLocation,
+            FileReader: class {
+              readAsDataURL() {
+                this.result = pngDataUrl;
+                queueMicrotask(() => this.onload?.());
+              }
+            },
+            fetch: async () => {
+              inTabFetchCalls++;
+              return new Response(png, { status: 200, headers: { 'content-type': 'image/png' } });
+            },
+          };
+          const fn = vm.runInNewContext(`(${func.toString()})`, sandbox);
+          return [{ result: await fn(...args) }];
+        },
+      },
+    };
+
+    const page = { id: 7, url: 'https://source.example/gallery' };
+
+    // 1. Tab navigated to another origin -> refused before executeScript.
+    const rNav = await loadImageUrl('https://target.example/inert.png', page, 'image');
+    assert.equal(rNav.status, 'error');
+    assert.equal(executeCalls, 0);
+    assert.equal(inTabFetchCalls, 0);
+
+    // 2. Tab has cross-origin pendingUrl -> refused before executeScript.
+    mockTab = { id: 7, url: 'https://source.example/gallery', pendingUrl: 'https://target.example/account', discarded: false, frozen: false };
+    const rPending = await loadImageUrl('https://target.example/inert.png', page, 'image');
+    assert.equal(rPending.status, 'error');
+    assert.equal(executeCalls, 0);
+    assert.equal(inTabFetchCalls, 0);
+
+    // 3. Discarded or frozen tab -> refused before executeScript.
+    mockTab = { id: 7, url: 'https://source.example/gallery', discarded: true, frozen: false };
+    assert.equal((await loadImageUrl('https://target.example/inert.png', page, 'image')).status, 'error');
+    mockTab = { id: 7, url: 'https://source.example/gallery', discarded: false, frozen: true };
+    assert.equal((await loadImageUrl('https://target.example/inert.png', page, 'image')).status, 'error');
+    assert.equal(executeCalls, 0);
+
+    // 4. Invalid or opaque page.url -> refused before executeScript.
+    mockTab = { id: 7, url: 'https://source.example/gallery', discarded: false, frozen: false };
+    for (const badUrl of ['file:///tmp/gallery.html', 'data:text/html,hi', 'about:blank', 'not-a-url', '']) {
+      const rBad = await loadImageUrl('https://target.example/inert.png', { id: 7, url: badUrl }, 'image');
+      assert.equal(rBad.status, 'error');
+    }
+    assert.equal(executeCalls, 0);
+    assert.equal(inTabFetchCalls, 0);
+
+    // 5. TOCTOU: tab.url matches during pre-check, but live document is on target.example.
+    injectedLocation = new URL('https://target.example/account');
+    const rToctou = await loadImageUrl('https://target.example/inert.png', page, 'image');
+    assert.equal(rToctou.status, 'error');
+    assert.match(rToctou.reason, /Origin mismatch/);
+    assert.equal(executeCalls, 1);
+    assert.equal(inTabFetchCalls, 0);
+
+    // 6. Same-origin path navigation and same-origin pendingUrl continue to work.
+    mockTab = { id: 7, url: 'https://source.example/other-gallery', pendingUrl: 'https://source.example/next', discarded: false, frozen: false };
+    injectedLocation = new URL('https://source.example/other-gallery');
+    const rOk = await loadImageUrl('https://cdn.example/ok.png', page, 'image');
+    assert.equal(rOk.status, 'ready');
+    assert.equal(rOk.kind, 'image');
+    assert.equal(rOk.source, 'tab');
+    assert.equal(inTabFetchCalls, 1);
+  } finally {
+    globalThis.fetch = origFetch;
+    if (prevChrome === undefined) delete globalThis.chrome;
+    else globalThis.chrome = prevChrome;
+  }
+});
+
+test('tabFetch: enforces pendingUrl, opaque origin, and TOCTOU location.origin guards', async () => {
+  const prevChrome = globalThis.chrome;
+  let targetFetches = 0;
+  const harness = createTabFetchHarness({
+    tabs: [
+      { id: 1050, url: 'https://source.example/watch', pendingUrl: 'https://target.example/account', discarded: false, frozen: false },
+    ],
+    pageFetch: async (url) => {
+      targetFetches++;
+      return new Response(`fetched:${url}`, { status: 200, headers: { 'content-type': 'video/mp4' } });
+    },
+  });
+  globalThis.chrome = harness.chrome;
+  try {
+    const f = tabFetch({ id: 1050, url: 'https://source.example/watch' });
+
+    // 1. Cross-origin pendingUrl with no other usable tab rejects with zero injections and zero fetches.
+    await assert.rejects(f('https://target.example/inert.mp4'), /Open or switch to a page on source\.example/);
+    assert.equal(harness.calls.executeScript.length, 0);
+    assert.equal(targetFetches, 0);
+
+    // 2. Cross-origin pendingUrl on preferred tab falls back to another usable tab on the same origin.
+    harness.tabMap.set(1051, { id: 1051, url: 'https://source.example/watch/2', discarded: false, frozen: false });
+    const rFallback = await f('https://cdn.example/video.mp4');
+    assert.equal(await rFallback.text(), 'fetched:https://cdn.example/video.mp4');
+    assert.deepEqual(harness.calls.tabsConnect.map((c) => c.tabId), [1051]);
+    assert.equal(targetFetches, 1);
+
+    // 3. Same-origin pendingUrl on preferred tab is allowed.
+    harness.tabMap.get(1050).pendingUrl = 'https://source.example/watch/next';
+    const rSamePending = await f('https://cdn.example/video2.mp4');
+    assert.equal(await rSamePending.text(), 'fetched:https://cdn.example/video2.mp4');
+    assert.deepEqual(harness.calls.tabsConnect.map((c) => c.tabId), [1051, 1050]);
+    assert.equal(targetFetches, 2);
+
+    // 4. Invalid or opaque page.url is rejected immediately.
+    const execBeforeBad = harness.calls.executeScript.length;
+    for (const badUrl of ['file:///tmp/watch.html', 'data:text/html,hi', 'about:blank', 'not-a-url', '']) {
+      await assert.rejects(tabFetch({ id: 1050, url: badUrl })('https://target.example/inert.mp4'), /invalid or opaque origin/);
+    }
+    assert.equal(harness.calls.executeScript.length, execBeforeBad);
+    assert.equal(targetFetches, 2);
+
+    // 5. TOCTOU before serveInPage runs: tab 1052 passes isUsableTab, but live document is on target.example.
+    harness.tabMap.set(1052, { id: 1052, url: 'https://source.example/watch', discarded: false, frozen: false });
+    harness.pageLocations.set(1052, 'https://target.example/account');
+    const fToctou = tabFetch({ id: 1052, url: 'https://source.example/watch' });
+    await assert.rejects(fToctou('https://target.example/inert.mp4'), /Origin mismatch/);
+    assert.equal(targetFetches, 2);
+
+    // 6. TOCTOU after bridge is established (before runRequest calls fetch): live document moves to target.example.
+    harness.pageLocations.set(1050, 'https://target.example/account');
+    await assert.rejects(f('https://target.example/inert.mp4'), /Origin mismatch/);
+    assert.equal(targetFetches, 2);
+  } finally {
+    harness.disconnectAll();
+    if (prevChrome === undefined) delete globalThis.chrome;
+    else globalThis.chrome = prevChrome;
   }
 });
