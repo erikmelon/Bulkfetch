@@ -359,10 +359,18 @@ test('changelog: the newest version is the manifest\'s, with a date and text', (
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 
+const collectUrlCoreSrc = readFileSync(new URL('../extension/lib/collect-url-core.js', import.meta.url), 'utf8');
+const collectSrc = readFileSync(new URL('../extension/content/collect.js', import.meta.url), 'utf8');
+function runCollectInContext(ctx) {
+  vm.createContext(ctx);
+  vm.runInContext(collectUrlCoreSrc, ctx);
+  vm.runInContext(collectSrc, ctx);
+}
+
 // The collector is a classic script for injection; outside an extension it
 // only exposes its pure helpers.
 const collectCtx = { URL, setTimeout, clearTimeout };
-vm.runInNewContext(readFileSync(new URL('../extension/content/collect.js', import.meta.url), 'utf8'), collectCtx);
+runCollectInContext(collectCtx);
 const {
   parseSrcset,
   parseDescriptor,
@@ -2075,7 +2083,7 @@ function createCollectHarness() {
   ctx.window = ctx;
   ctx.globalThis = ctx;
 
-  vm.runInNewContext(readFileSync(new URL('../extension/content/collect.js', import.meta.url), 'utf8'), ctx);
+  runCollectInContext(ctx);
 
   const flushRafs = () => {
     const fns = [...rafs.values()];
@@ -2466,6 +2474,25 @@ test('collect URL policy: blocks single-label hosts, internal DNS suffixes, and 
     assert.equal(isAllowedCollectUrl(target, page), true, `expected allowed from local page ${page}: ${target}`);
     assert.equal(collectCtx.TidCollectTest.isAllowedCollectUrl(target, page), true, `collect.js local parity: ${target}`);
   }
+});
+
+test('collect URL validator: collect-url-core.js is idempotent and collect.js fails closed without it', () => {
+  const idempotentCtx = { URL };
+  vm.createContext(idempotentCtx);
+  vm.runInContext(collectUrlCoreSrc, idempotentCtx);
+  const firstRef = idempotentCtx.__tidCollectUrl;
+  assert.ok(firstRef && typeof firstRef.isAllowedCollectUrl === 'function');
+  assert.equal(typeof firstRef.isPrivateOrLocalHost, 'function');
+  vm.runInContext(collectUrlCoreSrc, idempotentCtx);
+  assert.equal(idempotentCtx.__tidCollectUrl, firstRef, 're-evaluating collect-url-core.js must be idempotent');
+
+  const noCoreCtx = { URL, setTimeout, clearTimeout };
+  vm.runInNewContext(collectSrc, noCoreCtx);
+  assert.equal(
+    noCoreCtx.TidCollectTest.isAllowedCollectUrl('https://cdn.example/photo.jpg', 'https://public.example/gallery'),
+    false,
+    'collect.js must fail closed when collect-url-core.js is not loaded',
+  );
 });
 
 test('loader: loadImageUrl blocks single-label, internal DNS, and RFC 2765/8215 IPv6 URLs with zero fetch calls', async () => {
@@ -4246,7 +4273,7 @@ test('collect protocol: scan-page, highlight-item, and toggle-item support image
   ctx.window = ctx;
   ctx.globalThis = ctx;
 
-  vm.runInNewContext(readFileSync(new URL('../extension/content/collect.js', import.meta.url), 'utf8'), ctx);
+  runCollectInContext(ctx);
   const send = (msg) => { for (const fn of msgListeners) fn(msg); };
 
   // 1. scan-page returns visible items in document order without eagerly probing srcset URLs.
@@ -4444,7 +4471,7 @@ test('collect protocol: scan-page filters tiny and checkVisibility-hidden items,
   ctx.window = ctx;
   ctx.globalThis = ctx;
 
-  vm.runInNewContext(readFileSync(new URL('../extension/content/collect.js', import.meta.url), 'utf8'), ctx);
+  runCollectInContext(ctx);
   const send = (msg) => { for (const fn of msgListeners) fn(msg); };
 
   send({ type: 'scan-page', requestId: 1 });
