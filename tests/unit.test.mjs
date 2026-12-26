@@ -2151,6 +2151,103 @@ test('collect URL policy: blocks loopback, link-local, and private-network hosts
   assert.equal(isAllowedCollectUrl('http://cdn.tt.localhost:8080/v.mp4', 'http://www.tt.localhost:8080/'), true);
 });
 
+test('collect URL policy: blocks single-label hosts, internal DNS suffixes, and RFC 2765/8215/6666/6to4 IPv6 from public pages', () => {
+  const pub = 'https://public.example/gallery';
+  const blocked = [
+    // 7 verified bypass URLs
+    'http://intranet/inert.png',
+    'http://router/inert.png',
+    'http://metadata.google.internal/inert.png',
+    'http://host.docker.internal:8080/inert.png',
+    'http://nas.home.arpa/inert.png',
+    'http://[::ffff:0:127.0.0.1]/inert.png',
+    'http://[64:ff9b:1::127.0.0.1]/inert.png',
+    // Additional single-label, trailing-dot, and internal DNS suffix cases
+    'http://intranet./inert.png',
+    'http://internal/inert.png',
+    'http://home.arpa/inert.png',
+    'http://home.arpa./inert.png',
+    'http://localdomain/inert.png',
+    'http://box.localdomain/inert.png',
+    // Additional IPv6 ranges: RFC 2765, RFC 8215, RFC 6666, 6to4 private
+    'http://[::ffff:0:10.0.0.1]/inert.png',
+    'http://[::ffff:0:169.254.169.254]/inert.png',
+    'http://[64:ff9b:1::8.8.8.8]/inert.png',
+    'http://[100::1]/inert.png',
+    'http://[2002:7f00:1::1]/inert.png',
+    'http://[2002:c0a8:101::1]/inert.png',
+    'http://[2002:a9fe:a9fe::1]/inert.png',
+  ];
+  for (const url of blocked) {
+    assert.equal(isAllowedCollectUrl(url, pub), false, `expected blocked from public page: ${url}`);
+    assert.equal(isAllowedCollectUrl(url, undefined), false, `expected fail-closed without pageUrl: ${url}`);
+    assert.equal(isAllowedCollectUrl(url, 'not-a-url'), false, `expected fail-closed on malformed pageUrl: ${url}`);
+    assert.equal(isAllowedCollectUrl(url, 'file:///tmp/page.html'), false, `expected fail-closed on non-HTTP(S) pageUrl: ${url}`);
+    assert.equal(collectCtx.TidCollectTest.isAllowedCollectUrl(url, pub), false, `collect.js parity: ${url}`);
+    assert.equal(collectCtx.TidCollectTest.isAllowedCollectUrl(url, undefined), false, `collect.js fail-closed parity: ${url}`);
+  }
+
+  // Public FQDNs, public IPv4, and public IPv6 (including public embedded IPv4) remain allowed.
+  for (const ok of [
+    'https://scontent.cdninstagram.com/v/photo.jpg',
+    'http://[::ffff:0:8.8.8.8]/photo.jpg',
+    'http://[2002:0808:0808::1]/photo.jpg',
+    'http://[100:0:0:1::1]/photo.jpg',
+    'https://myinternal.example/photo.jpg',
+  ]) {
+    assert.equal(isAllowedCollectUrl(ok, pub), true, `expected allowed: ${ok}`);
+    assert.equal(collectCtx.TidCollectTest.isAllowedCollectUrl(ok, pub), true, `collect.js parity: ${ok}`);
+  }
+
+  // Internal/local pages may still collect internal/local media.
+  for (const [target, page] of [
+    ['http://intranet/inert.png', 'http://intranet/gallery'],
+    ['http://nas.home.arpa/inert.png', 'http://localhost:8080/page'],
+    ['http://[::ffff:0:127.0.0.1]/inert.png', 'http://intranet/gallery'],
+  ]) {
+    assert.equal(isAllowedCollectUrl(target, page), true, `expected allowed from local page ${page}: ${target}`);
+    assert.equal(collectCtx.TidCollectTest.isAllowedCollectUrl(target, page), true, `collect.js local parity: ${target}`);
+  }
+});
+
+test('loader: loadImageUrl blocks single-label, internal DNS, and RFC 2765/8215 IPv6 URLs with zero fetch calls', async () => {
+  const bypassUrls = [
+    'http://intranet/inert.png',
+    'http://router/inert.png',
+    'http://metadata.google.internal/inert.png',
+    'http://host.docker.internal:8080/inert.png',
+    'http://nas.home.arpa/inert.png',
+    'http://[::ffff:0:127.0.0.1]/inert.png',
+    'http://[64:ff9b:1::127.0.0.1]/inert.png',
+  ];
+  const origFetch = globalThis.fetch;
+  const fetchCalls = [];
+  globalThis.fetch = async (url, init) => {
+    fetchCalls.push({ url: String(url), credentials: init?.credentials });
+    return new Response('should not be fetched', { status: 200 });
+  };
+  try {
+    const publicPage = { id: 42, url: 'https://public.example/gallery' };
+    for (const url of bypassUrls) {
+      const result = await loadImageUrl(url, publicPage, 'image');
+      assert.equal(result.status, 'error', `expected error for ${url}`);
+    }
+    assert.equal(fetchCalls.length, 0, `expected zero fetch calls, got ${fetchCalls.length}`);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('loader: redirect guard blocks redirects to internal DNS and single-label hosts', async () => {
+  for (const internalTarget of ['http://metadata.google.internal/inert.png', 'http://intranet/inert.png']) {
+    await withNetwork({ enforces: false, redirects: { [LINK]: internalTarget } }, async () => {
+      const result = await loadImageUrl(LINK, PUBLIC_PAGE, 'video');
+      assert.equal(result.status, 'error');
+      assert.match(result.reason, /private network/);
+    });
+  }
+});
+
 test('collect: videoFile and validateVideoParts reject disallowed schemes and private hosts from public pages', () => {
   const pub = 'https://untrusted.example/gallery';
   const { validateVideoParts } = collectCtx.TidCollectTest;
