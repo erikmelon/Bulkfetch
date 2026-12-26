@@ -61,6 +61,10 @@ Because this repository is public:
 
 Do not open a public issue or pull request with steps for exploiting an unfixed vulnerability. Follow [`SECURITY.md`](SECURITY.md) to report security issues privately. Once a flaw is fixed, describe the fix rather than exploit steps.
 
+## Accessibility
+
+Follow **For contributors** in [`ACCESSIBILITY.md`](ACCESSIBILITY.md) when you change what the user sees or does.
+
 ## Terminology
 
 Use the terms defined in [`GLOSSARY.md`](GLOSSARY.md) for user-facing text and documentation:
