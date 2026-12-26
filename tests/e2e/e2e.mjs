@@ -2,47 +2,22 @@
 // Setup: npm install && python3 make_fixtures.py   Run: node e2e.mjs
 // The target folder is an origin-private folder seeded into the panel's
 // IndexedDB, because the macOS folder dialog cannot be automated.
-import puppeteer from 'puppeteer-core';
 import http from 'node:http';
 import fs from 'node:fs/promises';
 import crypto from 'node:crypto';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { DEFAULT_EXTENSION_DIR, E2E_DIR, createRunner, launchExtension, nextFrame, openPanel, readOpfsHashes, requireChrome, seedOpfsFolder, sleep } from './harness.mjs';
 
-const HERE = path.dirname(fileURLToPath(import.meta.url));
-const EXT = process.argv[2] || path.resolve(HERE, '../../extension');
-const PROFILE = path.join(HERE, 'profile');
-const SHOTS = path.join(HERE, 'shots');
-// Which Chrome to test: CHROME_PATH if set, else the first installed channel.
-const CHROME_CANDIDATES = [
-  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-  '/Applications/Google Chrome Beta.app/Contents/MacOS/Google Chrome Beta',
-  '/Applications/Google Chrome Dev.app/Contents/MacOS/Google Chrome Dev',
-  '/Applications/Google Chrome Canary.app/Contents/MacOS/Google Chrome Canary',
-];
-const CHROME = process.env.CHROME_PATH || await firstExisting(CHROME_CANDIDATES);
-if (!CHROME) {
-  console.error('No Chrome found. Set CHROME_PATH to the Chrome executable, e.g.\n' +
-    '  CHROME_PATH="/Applications/Google Chrome Beta.app/Contents/MacOS/Google Chrome Beta" node e2e.mjs');
-  process.exit(2);
-}
-async function firstExisting(paths) {
-  for (const p of paths) {
-    try { await fs.access(p); return p; } catch { /* not installed */ }
-  }
-  return null;
-}
+const EXT = process.argv[2] || DEFAULT_EXTENSION_DIR;
+const PROFILE = path.join(E2E_DIR, 'profile');
+const SHOTS = path.join(E2E_DIR, 'shots');
+const CHROME = await requireChrome('CHROME_PATH="/Applications/Google Chrome Beta.app/Contents/MacOS/Google Chrome Beta" node e2e.mjs');
 const sha = (buf) => crypto.createHash('sha256').update(buf).digest('hex');
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-
-let failures = 0;
-function check(name, ok, detail = '') {
-  console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? '  — ' + detail : ''}`);
-  if (!ok) failures++;
-}
+const runner = createRunner();
+const { check } = runner;
 
 // ------------------------------------------------------------ test server
-const FIX = path.join(HERE, 'fixtures');
+const FIX = path.join(E2E_DIR, 'fixtures');
 const files = {};
 for (const f of await fs.readdir(FIX)) files[f] = await fs.readFile(path.join(FIX, f));
 const hashes = Object.fromEntries(Object.entries(files).map(([k, v]) => [k, sha(v)]));
@@ -71,24 +46,13 @@ const BASE = `http://127.0.0.1:${server.address().port}`;
 const ig = (i) => `${BASE}/v/t51.2885-15/${i}_n.jpg?stp=dst-jpg_e35_p1080x1080&_nc_ht=scontent&_nc_cat=1&oh=00_AYB${i}x&oe=6AD90C99`;
 
 // ------------------------------------------------------------ browser
-async function launch() {
-  const browser = await puppeteer.launch({
-    executablePath: CHROME,
-    headless: true,
-    pipe: true,
-    enableExtensions: [EXT],
-    userDataDir: PROFILE,
-    args: ['--no-first-run', '--no-default-browser-check'],
-    defaultViewport: null,
-  });
-  const swTarget = await browser.waitForTarget((t) => t.type() === 'service_worker' && t.url().endsWith('/background.js'), { timeout: 15000 });
-  const sw = await swTarget.worker();
-  const extId = new URL(swTarget.url()).host;
-  return { browser, sw, extId };
-}
-
-/** The panel updates names and counts once per frame, so wait for one before reading them. */
-const nextFrame = (page) => page.evaluate(() => new Promise((r) => requestAnimationFrame(() => setTimeout(r))));
+const launch = (cleanProfile) => launchExtension({
+  chrome: CHROME,
+  extensionDir: EXT,
+  profileDir: PROFILE,
+  cleanProfile,
+  logVersion: cleanProfile,
+});
 
 async function waitTabsLoaded(sw, windowId) {
   for (let i = 0; i < 100; i++) {
@@ -97,15 +61,6 @@ async function waitTabsLoaded(sw, windowId) {
     await sleep(100);
   }
   throw new Error('tabs did not finish loading');
-}
-
-async function openPanel(browser, sw, extId, windowId) {
-  const url = `chrome-extension://${extId}/sidepanel/sidepanel.html?windowId=${windowId}`;
-  await sw.evaluate((u) => chrome.windows.create({ url: u, width: 420, height: 1000 }), url);
-  const target = await browser.waitForTarget((t) => t.url() === url);
-  const page = await target.page();
-  await page.setViewport({ width: 400, height: 1100 });
-  return page;
 }
 
 async function tiles(panel) {
@@ -128,19 +83,7 @@ async function waitSettled(panel, count) {
   return tiles(panel);
 }
 
-async function readFolder(panel, name = 'Houses') {
-  return panel.evaluate(async (folderName) => {
-    const root = await navigator.storage.getDirectory();
-    const dir = await root.getDirectoryHandle(folderName);
-    const out = {};
-    for await (const [n, h] of dir.entries()) {
-      const buf = await (await h.getFile()).arrayBuffer();
-      const d = await crypto.subtle.digest('SHA-256', buf);
-      out[n] = [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, '0')).join('');
-    }
-    return out;
-  }, name);
-}
+const readFolder = (panel, name = 'Houses') => readOpfsHashes(panel, name);
 
 async function download(panel, conflictChoice) {
   await panel.click('#download');
@@ -162,10 +105,8 @@ async function highlight(sw, windowId, indices) {
 }
 
 // ------------------------------------------------------------ run
-await fs.rm(PROFILE, { recursive: true, force: true });
 await fs.mkdir(SHOTS, { recursive: true });
-let { browser, sw, extId } = await launch();
-console.log(`Testing ${await browser.version()} (${CHROME})`);
+let { browser, sw, extId } = await launch(true);
 try {
   // Cookie for the "private" image, which only loads with the page's cookies.
   const login = await browser.newPage();
@@ -182,25 +123,9 @@ try {
   await waitTabsLoaded(sw, windowId);
   await highlight(sw, windowId, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
 
-  let panel = await openPanel(browser, sw, extId, windowId);
-  panel.on('console', (m) => m.type() === 'error' && console.log('  [panel console]', m.text()));
+  let panel = await openPanel(browser, sw, extId, windowId, { logConsole: true });
   // Seed the remembered folder with an origin-private folder.
-  await panel.evaluate(async () => {
-    const root = await navigator.storage.getDirectory();
-    const dir = await root.getDirectoryHandle('Houses', { create: true });
-    await new Promise((resolve, reject) => {
-      const r = indexedDB.open('tab-image-downloader', 1);
-      r.onupgradeneeded = () => r.result.createObjectStore('handles');
-      r.onsuccess = () => {
-        const tx = r.result.transaction('handles', 'readwrite');
-        tx.objectStore('handles').put(dir, 'lastFolder');
-        tx.oncomplete = () => { r.result.close(); resolve(); };
-        tx.onerror = () => reject(tx.error);
-      };
-      r.onerror = () => reject(r.error);
-    });
-  });
-  await panel.reload();
+  await seedOpfsFolder(panel, 'Houses');
   await panel.waitForSelector('#grid .tile');
 
   // --- Test 1, 3, 4: ten images, one page, one expired link
@@ -335,7 +260,7 @@ try {
 }
 
 // --- Test 6: folder remembered after restart
-({ browser, sw, extId } = await launch());
+({ browser, sw, extId } = await launch(false));
 try {
   const windowId = await sw.evaluate(async () => (await chrome.windows.getAll())[0].id);
   const panel = await openPanel(browser, sw, extId, windowId);
@@ -350,5 +275,4 @@ try {
   server.close();
 }
 
-console.log(failures ? `\n${failures} check(s) failed` : '\nAll checks passed');
-process.exit(failures ? 1 : 0);
+runner.finish();

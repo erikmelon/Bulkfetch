@@ -8,66 +8,20 @@
 // the id of the element around the player. Players are Media Source (blob:).
 // The page is www.tt.localhost and the CDN cdn.tt.localhost: one site, two origins.
 // Setup: npm install   Run: node collect-tabfetch-offline.mjs   (Windows: set CHROME_PATH)
-import puppeteer from 'puppeteer-core';
 import http from 'node:http';
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
-import { fileURLToPath } from 'node:url';
+import { E2E_DIR, altClick as pageAltClick, createRunner, launchExtension, mp4Tracks, openPanel, readCollectorOverlay, recordMediaTracks, requireChrome, seedOpfsFolder, sleep } from './harness.mjs';
 
-const HERE = path.dirname(fileURLToPath(import.meta.url));
-const EXT = path.resolve(HERE, '../../extension');
 // Outside the repo: a synced folder (Dropbox) can lock a profile and fail the next run's cleanup.
 const PROFILE = path.join(os.tmpdir(), 'tab-image-downloader-profile-collect-tabfetch');
-const SHOTS = path.join(HERE, 'shots');
-const CHROME = process.env.CHROME_PATH || await firstExisting([
-  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-  'C:/Program Files/Google/Chrome/Application/chrome.exe',
-]);
-async function firstExisting(paths) {
-  for (const p of paths) {
-    try { await fs.access(p); return p; } catch { /* not installed */ }
-  }
-  return null;
-}
-if (!CHROME) {
-  console.error('No Chrome found. Set CHROME_PATH to the Chrome executable.');
-  process.exit(2);
-}
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-let failures = 0;
-function check(name, ok, detail = '') {
-  console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? '  — ' + detail : ''}`);
-  if (!ok) failures++;
-}
+const SHOTS = path.join(E2E_DIR, 'shots');
+const CHROME = await requireChrome();
+const runner = createRunner();
+const { check } = runner;
 const sha = (b) => crypto.createHash('sha256').update(b).digest('hex').slice(0, 16);
-
-/** Track handlers ('vide', 'soun') and the video track's width × height, read from an MP4's boxes. */
-function mp4Tracks(buf) {
-  const out = { handlers: [], size: '' };
-  const walk = (start, end) => {
-    for (let at = start; at + 8 <= end;) {
-      let size = buf.readUInt32BE(at);
-      const type = buf.toString('latin1', at + 4, at + 8);
-      let head = 8;
-      if (size === 1) { size = Number(buf.readBigUInt64BE(at + 8)); head = 16; }
-      if (size === 0) size = end - at;
-      if (size < head) break;
-      if (['moov', 'trak', 'mdia'].includes(type)) walk(at + head, at + size);
-      if (type === 'hdlr') out.handlers.push(buf.toString('latin1', at + head + 8, at + head + 12));
-      if (type === 'tkhd') {
-        const v = buf[at + head];
-        const w = buf.readUInt32BE(at + head + (v === 1 ? 88 : 76)) >>> 16;
-        const h = buf.readUInt32BE(at + head + (v === 1 ? 92 : 80)) >>> 16;
-        if (w && h) out.size = `${w}x${h}`;
-      }
-      at += size;
-    }
-  };
-  walk(0, buf.length);
-  return out;
-}
 
 // ------------------------------------------------------------ server
 const media = {}; // name -> bytes
@@ -169,84 +123,29 @@ await new Promise((r) => server.listen(0, '127.0.0.1', r));
 PORT = server.address().port;
 
 // ------------------------------------------------------------ browser
-await fs.rm(PROFILE, { recursive: true, force: true });
 await fs.mkdir(SHOTS, { recursive: true });
-const browser = await puppeteer.launch({
-  executablePath: CHROME, headless: true, pipe: true, enableExtensions: [EXT], userDataDir: PROFILE, defaultViewport: null,
-  args: ['--no-first-run', '--no-default-browser-check', '--autoplay-policy=no-user-gesture-required'],
-});
-console.log(`Testing ${await browser.version()} (${CHROME})`);
+const { browser, sw, extId, close } = await launchExtension({ chrome: CHROME, profileDir: PROFILE, extraArgs: ['--autoplay-policy=no-user-gesture-required'] });
 
 try {
-  const rec = await browser.newPage();
-  await rec.goto(`${site()}/recorder`);
-  await rec.evaluate(async () => {
-    const record = async (stream, type) => {
-      const r = new MediaRecorder(stream, { mimeType: type });
-      const parts = [];
-      r.ondataavailable = (e) => parts.push(e.data);
-      r.start();
-      await new Promise((x) => setTimeout(x, 2500));
-      r.stop();
-      await new Promise((x) => { r.onstop = x; });
-      return new Blob(parts);
-    };
-    const canvas = (w, h, hue) => {
-      const g = Object.assign(document.createElement('canvas'), { width: w, height: h }).getContext('2d');
-      let t = 0;
-      setInterval(() => { g.fillStyle = `hsl(${hue + t++ * 2},70%,50%)`; g.fillRect(0, 0, w, h); }, 40);
-      return g.canvas.captureStream(25);
-    };
-    const ac = new AudioContext();
-    const osc = ac.createOscillator();
-    const dst = ac.createMediaStreamDestination();
-    osc.connect(dst);
-    osc.start();
-    const both = (v) => new MediaStream([...v.getTracks(), ...dst.stream.getTracks()]);
-    const [v180, v360, a, sound180, sound270] = await Promise.all([
-      record(canvas(320, 180, 0), 'video/mp4;codecs=avc1.42E01E'),
-      record(canvas(640, 360, 240), 'video/mp4;codecs=avc1.42E01E'),
-      record(dst.stream, 'audio/mp4;codecs=mp4a.40.2'),
-      record(both(canvas(320, 180, 60)), 'video/mp4;codecs=avc1.42E01E,mp4a.40.2'),
-      record(both(canvas(480, 270, 120)), 'video/mp4;codecs=avc1.42E01E,mp4a.40.2'),
-    ]);
-    for (const [n, b] of Object.entries({ v180, v360, a, sound180, sound270 })) await fetch(`/upload/${n}`, { method: 'POST', body: b });
-  });
-  await rec.close();
+  await recordMediaTracks(browser, `${site()}/recorder`, [
+    { name: 'v180', kind: 'video', width: 320, height: 180, hue: 0, mimeType: 'video/mp4;codecs=avc1.42E01E' },
+    { name: 'v360', kind: 'video', width: 640, height: 360, hue: 240, mimeType: 'video/mp4;codecs=avc1.42E01E' },
+    { name: 'a', kind: 'audio', mimeType: 'audio/mp4;codecs=mp4a.40.2' },
+    { name: 'sound180', kind: 'av', width: 320, height: 180, hue: 60, mimeType: 'video/mp4;codecs=avc1.42E01E,mp4a.40.2' },
+    { name: 'sound270', kind: 'av', width: 480, height: 270, hue: 120, mimeType: 'video/mp4;codecs=avc1.42E01E,mp4a.40.2' },
+  ], { hueStep: 2 });
   // A larger file, so it arrives in many pieces: a "free" box of random bytes at the end.
   const pad = crypto.randomBytes(6 * 1024 * 1024);
   pad.writeUInt32BE(pad.length, 0);
   pad.write('free', 4, 'latin1');
   media.big = Buffer.concat([media.sound270, pad]);
 
-  const swTarget = await browser.waitForTarget((t) => t.type() === 'service_worker' && t.url().endsWith('/background.js'));
-  const sw = await swTarget.worker();
-  const extId = new URL(swTarget.url()).host;
   const windowId = await sw.evaluate(async (u) => (await chrome.windows.create({ url: u, width: 900, height: 950 })).id, `${site()}/other`);
   const tab = await (await browser.waitForTarget((t) => t.url() === `${site()}/other`)).page();
   await tab.setViewport({ width: 800, height: 900 });
 
-  const panelUrl = `chrome-extension://${extId}/sidepanel/sidepanel.html?windowId=${windowId}`;
-  await sw.evaluate((u) => chrome.windows.create({ url: u, width: 420, height: 1000 }), panelUrl);
-  const panel = await (await browser.waitForTarget((t) => t.url() === panelUrl)).page();
-  await panel.setViewport({ width: 400, height: 900 });
-  panel.on('pageerror', (e) => console.log('  [panel error]', e.message));
-  await panel.evaluate(async () => {
-    await chrome.storage.local.set({ settings: { prefix: 'Clip', separator: '_', start: 1, digits: 2 } });
-    const dir = await (await navigator.storage.getDirectory()).getDirectoryHandle('Clips', { create: true });
-    await new Promise((resolve, reject) => {
-      const r = indexedDB.open('tab-image-downloader', 1);
-      r.onupgradeneeded = () => r.result.createObjectStore('handles');
-      r.onsuccess = () => {
-        const tx = r.result.transaction('handles', 'readwrite');
-        tx.objectStore('handles').put(dir, 'lastFolder');
-        tx.oncomplete = () => { r.result.close(); resolve(); };
-        tx.onerror = () => reject(tx.error);
-      };
-      r.onerror = () => reject(r.error);
-    });
-  });
-  await panel.reload();
+  const panel = await openPanel(browser, sw, extId, windowId, { viewport: { width: 400, height: 900 }, logPageError: true });
+  await seedOpfsFolder(panel, 'Clips', { prefix: 'Clip', separator: '_', start: 1, digits: 2 });
   await panel.waitForSelector('#download');
 
   const collectorOn = (p) => p.waitForFunction(() => [...document.documentElement.children].some((e) => e.style?.zIndex === '2147483647'), { timeout: 10000 });
@@ -273,28 +172,8 @@ try {
     await sleep(200);
     return tiles();
   }
-  async function altClick(p, id) {
-    const { x, y } = await p.$eval(`[id$="${id}"]:not([hidden]) .layer`, (e) => {
-      e.scrollIntoView({ block: 'center' });
-      const r = e.getBoundingClientRect();
-      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
-    });
-    await p.keyboard.down('Alt');
-    await p.mouse.click(x, y);
-    await p.keyboard.up('Alt');
-  }
-  async function notes(p) {
-    const cdp = await p.createCDPSession();
-    const { root } = await cdp.send('DOM.getDocument', { depth: -1, pierce: true });
-    const out = [];
-    (function walk(n) {
-      const cls = n.attributes?.[n.attributes.indexOf('class') + 1];
-      if (n.nodeName === 'DIV' && cls === 'note') out.push(n.children?.find((c) => c.nodeType === 3)?.nodeValue ?? '');
-      for (const c of [...(n.children || []), ...(n.shadowRoots || [])]) walk(c);
-    })(root);
-    await cdp.detach();
-    return out;
-  }
+  const altClick = (p, id) => pageAltClick(p, `[id$="${id}"]:not([hidden]) .layer`);
+  const notes = async (p) => (await readCollectorOverlay(p)).notes;
   const readFiles = () => panel.evaluate(async () => {
     const dir = await (await navigator.storage.getDirectory()).getDirectoryHandle('Clips');
     const out = {};
@@ -370,18 +249,7 @@ try {
   await openFeed(tab);
   await altClick(tab, JOINED);
   await settled(1);
-  const badges = async () => {
-    const cdp = await tab.createCDPSession();
-    const { root } = await cdp.send('DOM.getDocument', { depth: -1, pierce: true });
-    const out = [];
-    (function walk(x) {
-      const a = x.attributes || [];
-      if (x.nodeName === 'DIV' && /^b( |$)/.test(a[a.indexOf('class') + 1] || '') && a.includes('class') && !a.includes('hidden')) out.push(x.children?.[0]?.nodeValue);
-      for (const c of [...(x.children || []), ...(x.shadowRoots || [])]) walk(c);
-    })(root);
-    await cdp.detach();
-    return out;
-  };
+  const badges = async () => (await readCollectorOverlay(tab)).badges;
   await sleep(700);
   const before = await badges();
   await tab.evaluate((from, to) => {
@@ -458,9 +326,8 @@ try {
   text = await summary(20000).catch(() => '(no summary)');
   check('with its tab frozen, another tab of the site is used at once', /Saved 1 video/.test(text), text);
 } finally {
-  await browser.close();
+  await close();
   server.closeAllConnections();
   server.close();
 }
-console.log(failures ? `\n${failures} check(s) failed` : '\nAll checks passed');
-process.exit(failures ? 1 : 0);
+runner.finish();

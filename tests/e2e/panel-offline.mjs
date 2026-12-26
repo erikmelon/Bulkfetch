@@ -4,44 +4,19 @@
 // [guard] checks behaviour the panel had before its redesign in 1.7.0, [new]
 // what came with the redesign.
 // Setup: npm install   Run: node panel-offline.mjs   (Windows: set CHROME_PATH)
-import puppeteer from 'puppeteer-core';
 import http from 'node:http';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import zlib from 'node:zlib';
-import { fileURLToPath } from 'node:url';
+import { E2E_DIR, createRunner, launchExtension, nextFrame as waitNextFrame, openPanel, requireChrome, sleep } from './harness.mjs';
 
-const HERE = path.dirname(fileURLToPath(import.meta.url));
-const EXT = path.resolve(HERE, '../../extension');
 // Outside the repo: a synced folder (Dropbox) can lock a profile and fail the next run's cleanup.
 const PROFILE = path.join(os.tmpdir(), 'tab-image-downloader-profile-panel');
-const SHOTS = path.join(HERE, 'shots');
-const CHROME = process.env.CHROME_PATH || await firstExisting([
-  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-  'C:/Program Files/Google/Chrome/Application/chrome.exe',
-]);
-async function firstExisting(paths) {
-  for (const p of paths) {
-    try { await fs.access(p); return p; } catch { /* not installed */ }
-  }
-  return null;
-}
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-let failures = 0;
-function check(name, ok, detail = '') {
-  console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? '  — ' + detail : ''}`);
-  if (!ok) failures++;
-}
-/** One check whose steps may themselves fail, e.g. a click on a control that isn't there. */
-async function checkSteps(name, steps) {
-  try {
-    const { ok, detail } = await steps();
-    check(name, ok, detail);
-  } catch (err) {
-    check(name, false, String(err?.message || err).split('\n')[0]);
-  }
-}
+const SHOTS = path.join(E2E_DIR, 'shots');
+const CHROME = await requireChrome();
+const runner = createRunner();
+const { check, checkSteps } = runner;
 
 // ------------------------------------------------------------ server
 function png(width, height, [r, g, b]) {
@@ -98,18 +73,10 @@ await new Promise((r) => server.listen(0, '127.0.0.1', r));
 const BASE = `http://127.0.0.1:${server.address().port}`;
 
 // ------------------------------------------------------------ browser
-await fs.rm(PROFILE, { recursive: true, force: true });
 await fs.mkdir(SHOTS, { recursive: true });
-const browser = await puppeteer.launch({
-  executablePath: CHROME, headless: true, pipe: true, enableExtensions: [EXT], userDataDir: PROFILE, defaultViewport: null,
-  args: ['--no-first-run', '--no-default-browser-check'],
-});
-console.log(`Testing ${await browser.version()} (${CHROME})`);
+const { browser, sw, extId, close } = await launchExtension({ chrome: CHROME, profileDir: PROFILE });
 
 try {
-  const swTarget = await browser.waitForTarget((t) => t.type() === 'service_worker' && t.url().endsWith('/background.js'));
-  const sw = await swTarget.worker();
-  const extId = new URL(swTarget.url()).host;
   const urls = [...images.map((_, i) => `${BASE}/img${i + 1}.png`), `${BASE}/large.mp4`];
   const windowId = await sw.evaluate(async (list) => {
     const w = await chrome.windows.create({ url: list[0], width: 1000, height: 800 });
@@ -120,9 +87,7 @@ try {
   const TWELVE = images.map((_, i) => i);
   await highlight(TWELVE);
 
-  const panelUrl = `chrome-extension://${extId}/sidepanel/sidepanel.html?windowId=${windowId}`;
-  await sw.evaluate((u) => chrome.windows.create({ url: u, width: 420, height: 800 }), panelUrl);
-  const panel = await (await browser.waitForTarget((t) => t.url() === panelUrl)).page();
+  const panel = await openPanel(browser, sw, extId, windowId, { height: 800, viewport: null });
   await panel.waitForFunction(() => globalThis.chrome?.storage, { polling: 50 }); // the page may still be loading
   await panel.evaluate(() => chrome.storage.local.set({ settings: { prefix: 'House', separator: '_', start: 1, digits: 2 } }));
   await panel.reload();
@@ -134,8 +99,7 @@ try {
     await panel.setViewport({ width, height });
     await sleep(150);
   };
-  /** The panel updates names and counts once per frame, so wait for one before reading them. */
-  const nextFrame = () => panel.evaluate(() => new Promise((r) => requestAnimationFrame(() => setTimeout(r))));
+  const nextFrame = () => waitNextFrame(panel);
   const settled = (count) => panel.waitForFunction((n) => {
     const tiles = [...document.querySelectorAll('#grid .tile')];
     return tiles.length === n && tiles.every((t) => !t.classList.contains('loading'));
@@ -599,9 +563,8 @@ try {
   stuck = await scrollsWith(['PageDown', 'PageUp', 'End', 'Home', 'ArrowDown', 'ArrowUp']);
   check('[new] 320×256 at 100% text: scroll keys move the unpinned document', stuck.length === 0, `stuck: ${stuck.join(', ') || 'none'}`);
 } finally {
-  await browser.close();
+  await close();
   server.closeAllConnections();
   server.close();
 }
-console.log(failures ? `\n${failures} check(s) failed` : '\nAll checks passed');
-process.exit(failures ? 1 : 0);
+runner.finish();

@@ -2,40 +2,24 @@
 // own test clips (MP4 and WebM, with MediaRecorder); a local server serves
 // them with Range support next to an image and a normal page.
 // Setup: npm install   Run: node video-tabs-offline.mjs   (Windows: set CHROME_PATH)
-import puppeteer from 'puppeteer-core';
 import http from 'node:http';
 import fs from 'node:fs/promises';
 import crypto from 'node:crypto';
 import path from 'node:path';
 import os from 'node:os';
-import { fileURLToPath } from 'node:url';
+import { E2E_DIR, createRunner, launchExtension, nextFrame as waitNextFrame, openPanel, readOpfsHashes, recordClips, requireChrome, seedOpfsFolder, serveByteRange, sleep } from './harness.mjs';
 
-const HERE = path.dirname(fileURLToPath(import.meta.url));
-const EXT = path.resolve(HERE, '../../extension');
 // Outside the repo: a synced folder (Dropbox) can lock a profile and fail the next run's cleanup.
 const PROFILE = path.join(os.tmpdir(), 'tab-image-downloader-profile-video');
-const SHOTS = path.join(HERE, 'shots');
-const CHROME = process.env.CHROME_PATH || await firstExisting([
-  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-  'C:/Program Files/Google/Chrome/Application/chrome.exe',
-]);
-async function firstExisting(paths) {
-  for (const p of paths) {
-    try { await fs.access(p); return p; } catch { /* not installed */ }
-  }
-  return null;
-}
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const SHOTS = path.join(E2E_DIR, 'shots');
+const CHROME = await requireChrome();
 const sha = (buf) => crypto.createHash('sha256').update(buf).digest('hex');
-let failures = 0;
-function check(name, ok, detail = '') {
-  console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? '  — ' + detail : ''}`);
-  if (!ok) failures++;
-}
+const runner = createRunner();
+const { check } = runner;
 
 // ------------------------------------------------------------ server
 const media = {}; // path -> { type, body }
-const image = await fs.readFile(path.join(HERE, 'fixtures', 'house1.jpg'));
+const image = await fs.readFile(path.join(E2E_DIR, 'fixtures', 'house1.jpg'));
 /** Bytes sent to fetch() requests (the extension), per path. Players use Range requests with dest "video". */
 const fetchedBytes = {};
 /** fetch() requests the client closed before the whole body was sent, per path. */
@@ -45,13 +29,7 @@ let flakyFetches = 0;
 
 function serveMedia(req, res, file, { slow = false } = {}) {
   const { body, type } = file;
-  const range = /^bytes=(\d+)-(\d*)$/.exec(req.headers.range || '');
-  if (range) {
-    const start = Number(range[1]);
-    const end = range[2] ? Math.min(Number(range[2]), body.length - 1) : body.length - 1;
-    res.writeHead(206, { 'content-type': type, 'content-length': end - start + 1, 'content-range': `bytes ${start}-${end}/${body.length}`, 'accept-ranges': 'bytes' });
-    return res.end(body.subarray(start, end + 1));
-  }
+  if (serveByteRange(req, res, body, type)) return;
   res.writeHead(200, { 'content-type': type, 'content-length': body.length, 'accept-ranges': 'bytes' });
   const key = new URL(req.url, 'http://x').pathname;
   const countIt = req.headers['sec-fetch-dest'] === 'empty';
@@ -91,47 +69,17 @@ await new Promise((r) => server.listen(0, '127.0.0.1', r));
 const BASE = `http://127.0.0.1:${server.address().port}`;
 
 // ------------------------------------------------------------ browser
-await fs.rm(PROFILE, { recursive: true, force: true });
 await fs.mkdir(SHOTS, { recursive: true });
-const browser = await puppeteer.launch({
-  executablePath: CHROME, headless: true, pipe: true, enableExtensions: [EXT], userDataDir: PROFILE, defaultViewport: null,
-  args: ['--no-first-run', '--no-default-browser-check', '--autoplay-policy=no-user-gesture-required'],
-});
-console.log(`Testing ${await browser.version()} (${CHROME})`);
+const { browser, sw, extId, close } = await launchExtension({ chrome: CHROME, profileDir: PROFILE, extraArgs: ['--autoplay-policy=no-user-gesture-required'] });
 
 try {
   // Record two real clips in Chrome: 2.5 s of changing colours, 320 × 240.
-  const rec = await browser.newPage();
-  await rec.goto(`${BASE}/recorder`);
-  const clips = await rec.evaluate(async () => {
-    async function record(types) {
-      const c = document.createElement('canvas');
-      c.width = 320; c.height = 240;
-      const g = c.getContext('2d');
-      let t = 0;
-      const timer = setInterval(() => { g.fillStyle = `hsl(${t++ * 10},70%,50%)`; g.fillRect(0, 0, 320, 240); }, 40);
-      const mimeType = types.find((x) => MediaRecorder.isTypeSupported(x));
-      const r = new MediaRecorder(c.captureStream(25), { mimeType });
-      const parts = [];
-      r.ondataavailable = (e) => parts.push(e.data);
-      r.start();
-      await new Promise((res) => setTimeout(res, 2500));
-      r.stop();
-      await new Promise((res) => { r.onstop = res; });
-      clearInterval(timer);
-      const bytes = new Uint8Array(await new Blob(parts).arrayBuffer());
-      let bin = '';
-      for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-      return { mimeType, b64: btoa(bin) };
-    }
-    return {
-      mp4: await record(['video/mp4;codecs=avc1', 'video/mp4']),
-      webm: await record(['video/webm;codecs=vp9', 'video/webm']),
-    };
+  const clips = await recordClips(browser, `${BASE}/recorder`, {
+    mp4: ['video/mp4;codecs=avc1', 'video/mp4'],
+    webm: ['video/webm;codecs=vp9', 'video/webm'],
   });
-  await rec.close();
-  const mp4 = Buffer.from(clips.mp4.b64, 'base64');
-  const webm = Buffer.from(clips.webm.b64, 'base64');
+  const mp4 = clips.mp4.buffer;
+  const webm = clips.webm.buffer;
   // A long one: the clip plus a 20 MB 'free' box, which players skip.
   const PAD = 20 * 1024 * 1024;
   const freeBox = Buffer.alloc(PAD);
@@ -151,9 +99,6 @@ try {
   await login.goto(`${BASE}/login`);
   await login.close();
 
-  const swTarget = await browser.waitForTarget((t) => t.type() === 'service_worker' && t.url().endsWith('/background.js'));
-  const sw = await swTarget.worker();
-  const extId = new URL(swTarget.url()).host;
   const urls = ['/img.jpg', '/v/clip.mp4?sig=1', '/v/clip.webm', '/v/long.mp4', '/v/private.mp4', '/page.html', '/v/flaky.mp4'].map((p) => BASE + p);
   const windowId = await sw.evaluate(async (list) => {
     const w = await chrome.windows.create({ url: list[0], width: 1000, height: 800 });
@@ -168,27 +113,8 @@ try {
   const highlight = (idx) => sw.evaluate((w, i) => chrome.tabs.highlight({ windowId: w, tabs: i }), windowId, idx);
   await highlight([0, 1, 2, 3, 4, 5]);
 
-  const panelUrl = `chrome-extension://${extId}/sidepanel/sidepanel.html?windowId=${windowId}`;
-  await sw.evaluate((u) => chrome.windows.create({ url: u, width: 420, height: 1000 }), panelUrl);
-  const panel = await (await browser.waitForTarget((t) => t.url() === panelUrl)).page();
-  await panel.setViewport({ width: 400, height: 1100 });
-  panel.on('console', (m) => m.type() === 'error' && console.log('  [panel console]', m.text()));
-  await panel.evaluate(async () => {
-    await chrome.storage.local.set({ settings: { prefix: 'House', separator: '_', start: 1, digits: 2 } });
-    const dir = await (await navigator.storage.getDirectory()).getDirectoryHandle('Videos', { create: true });
-    await new Promise((resolve, reject) => {
-      const r = indexedDB.open('tab-image-downloader', 1);
-      r.onupgradeneeded = () => r.result.createObjectStore('handles');
-      r.onsuccess = () => {
-        const tx = r.result.transaction('handles', 'readwrite');
-        tx.objectStore('handles').put(dir, 'lastFolder');
-        tx.oncomplete = () => { r.result.close(); resolve(); };
-        tx.onerror = () => reject(tx.error);
-      };
-      r.onerror = () => reject(r.error);
-    });
-  });
-  await panel.reload();
+  const panel = await openPanel(browser, sw, extId, windowId, { logConsole: true });
+  await seedOpfsFolder(panel, 'Videos', { prefix: 'House', separator: '_', start: 1, digits: 2 });
 
   const tiles = () => panel.$$eval('#grid .tile', (els) => els.map((e) => {
     const v = e.querySelector('video');
@@ -200,8 +126,7 @@ try {
       frame: v.getAttribute('src') ? { readyState: v.readyState, width: v.videoWidth } : null,
     };
   }));
-  /** The panel updates names and counts once per frame, so wait for one before reading them. */
-  const nextFrame = () => panel.evaluate(() => new Promise((r) => requestAnimationFrame(() => setTimeout(r))));
+  const nextFrame = () => waitNextFrame(panel);
   async function settled(count) {
     let t = [];
     for (let i = 0; i < 150; i++) {
@@ -213,15 +138,7 @@ try {
     await nextFrame();
     return tiles();
   }
-  const readFolder = () => panel.evaluate(async () => {
-    const dir = await (await navigator.storage.getDirectory()).getDirectoryHandle('Videos');
-    const out = {};
-    for await (const [n, h] of dir.entries()) {
-      const buf = await (await h.getFile()).arrayBuffer();
-      out[n] = [...new Uint8Array(await crypto.subtle.digest('SHA-256', buf))].map((b) => b.toString(16).padStart(2, '0')).join('');
-    }
-    return out;
-  });
+  const readFolder = () => readOpfsHashes(panel, 'Videos');
   async function download() {
     const seen = new Set();
     let watching = true;
@@ -293,9 +210,8 @@ try {
   await settled(4);
   await panel.screenshot({ path: path.join(SHOTS, 'video-tabs-2-dark.png'), fullPage: true });
 } finally {
-  await browser.close();
+  await close();
   server.closeAllConnections();
   server.close();
 }
-console.log(failures ? `\n${failures} check(s) failed` : '\nAll checks passed');
-process.exit(failures ? 1 : 0);
+runner.finish();

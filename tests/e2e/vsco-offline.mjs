@@ -2,38 +2,20 @@
 // im.vsco.co is served over HTTPS (throwaway certificate) and Chrome is
 // pointed at it with --host-resolver-rules, so nothing reaches VSCO.
 // Setup: npm install && python3 make_fixtures.py   Run: node vsco-offline.mjs
-import puppeteer from 'puppeteer-core';
 import https from 'node:https';
 import fs from 'node:fs/promises';
 import crypto from 'node:crypto';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { E2E_DIR, createRunner, launchExtension, nextFrame, openPanel, readOpfsHashes, requireChrome, seedOpfsFolder, sleep } from './harness.mjs';
 
-const HERE = path.dirname(fileURLToPath(import.meta.url));
-const EXT = path.resolve(HERE, '../../extension');
-const PROFILE = path.join(HERE, 'profile-vsco-offline');
-const SHOTS = path.join(HERE, 'shots');
-const FIX = path.join(HERE, 'fixtures');
-const CHROME = process.env.CHROME_PATH || await firstExisting([
-  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-  '/Applications/Google Chrome Beta.app/Contents/MacOS/Google Chrome Beta',
-  '/Applications/Google Chrome Dev.app/Contents/MacOS/Google Chrome Dev',
-  '/Applications/Google Chrome Canary.app/Contents/MacOS/Google Chrome Canary',
-]);
-async function firstExisting(paths) {
-  for (const p of paths) {
-    try { await fs.access(p); return p; } catch { /* not installed */ }
-  }
-  return null;
-}
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const PROFILE = path.join(E2E_DIR, 'profile-vsco-offline');
+const SHOTS = path.join(E2E_DIR, 'shots');
+const FIX = path.join(E2E_DIR, 'fixtures');
+const CHROME = await requireChrome();
 const sha = (buf) => crypto.createHash('sha256').update(buf).digest('hex');
-let failures = 0;
-function check(name, ok, detail = '') {
-  console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? '  — ' + detail : ''}`);
-  if (!ok) failures++;
-}
+const runner = createRunner();
+const { check } = runner;
 
 // ------------------------------------------------------------ fake VSCO
 const house = {};
@@ -187,7 +169,7 @@ function handle(req, res) {
 }
 
 // Throwaway self-signed certificate for vsco.co and im.vsco.co.
-const certDir = await fs.mkdtemp(path.join(HERE, 'profile-cert-'));
+const certDir = await fs.mkdtemp(path.join(E2E_DIR, 'profile-cert-'));
 execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1', '-subj', '/CN=vsco.co',
   '-addext', 'subjectAltName=DNS:vsco.co,DNS:im.vsco.co',
   '-keyout', path.join(certDir, 'key.pem'), '-out', path.join(certDir, 'cert.pem')], { stdio: 'ignore' });
@@ -199,19 +181,17 @@ await new Promise((r) => server.listen(0, '127.0.0.1', r));
 const PORT = server.address().port;
 
 // ------------------------------------------------------------ browser
-await fs.rm(PROFILE, { recursive: true, force: true });
 await fs.mkdir(SHOTS, { recursive: true });
-const browser = await puppeteer.launch({
-  executablePath: CHROME, headless: true, pipe: true, enableExtensions: [EXT], userDataDir: PROFILE, defaultViewport: null,
-  args: ['--no-first-run', '--no-default-browser-check', '--ignore-certificate-errors',
-    `--host-resolver-rules=MAP vsco.co 127.0.0.1:${PORT}, MAP im.vsco.co 127.0.0.1:${PORT}, EXCLUDE localhost`],
+const { browser, sw, extId, close } = await launchExtension({
+  chrome: CHROME,
+  profileDir: PROFILE,
+  extraArgs: [
+    '--ignore-certificate-errors',
+    `--host-resolver-rules=MAP vsco.co 127.0.0.1:${PORT}, MAP im.vsco.co 127.0.0.1:${PORT}, EXCLUDE localhost`,
+  ],
 });
-console.log(`Testing ${await browser.version()} (${CHROME})`);
 
 try {
-  const swTarget = await browser.waitForTarget((t) => t.type() === 'service_worker' && t.url().endsWith('/background.js'));
-  const sw = await swTarget.worker();
-  const extId = new URL(swTarget.url()).host;
   const windowId = await sw.evaluate(async () => {
     const w = await chrome.windows.create({ url: 'https://vsco.co/fakeuser/gallery', width: 1200, height: 900 });
     await chrome.tabs.create({ windowId: w.id, url: 'https://vsco.co/other', active: false });
@@ -220,27 +200,8 @@ try {
   const vscoPage = await (await browser.waitForTarget((t) => t.url().includes('vsco.co/fakeuser'))).page();
   await vscoPage.waitForSelector('#g a');
 
-  const panelUrl = `chrome-extension://${extId}/sidepanel/sidepanel.html?windowId=${windowId}`;
-  await sw.evaluate((u) => chrome.windows.create({ url: u, width: 420, height: 1000 }), panelUrl);
-  const panel = await (await browser.waitForTarget((t) => t.url() === panelUrl)).page();
-  await panel.setViewport({ width: 400, height: 1100 });
-  panel.on('console', (m) => m.type() === 'error' && console.log('  [panel console]', m.text()));
-  await panel.evaluate(async () => {
-    await chrome.storage.local.set({ settings: { prefix: 'House', separator: '_', start: 1, digits: 2 } });
-    const dir = await (await navigator.storage.getDirectory()).getDirectoryHandle('VSCO', { create: true });
-    await new Promise((resolve, reject) => {
-      const r = indexedDB.open('tab-image-downloader', 1);
-      r.onupgradeneeded = () => r.result.createObjectStore('handles');
-      r.onsuccess = () => {
-        const tx = r.result.transaction('handles', 'readwrite');
-        tx.objectStore('handles').put(dir, 'lastFolder');
-        tx.oncomplete = () => { r.result.close(); resolve(); };
-        tx.onerror = () => reject(tx.error);
-      };
-      r.onerror = () => reject(r.error);
-    });
-  });
-  await panel.reload();
+  const panel = await openPanel(browser, sw, extId, windowId, { logConsole: true });
+  await seedOpfsFolder(panel, 'VSCO', { prefix: 'House', separator: '_', start: 1, digits: 2 });
   await panel.waitForSelector('#vsco:not([hidden])', { timeout: 10000 });
 
   const tiles = () => panel.$$eval('#grid .tile', (els) => els.map((e) => ({
@@ -262,15 +223,7 @@ try {
     await panel.click('#summary-dialog button[value=close]');
     return summary;
   }
-  const readFolder = () => panel.evaluate(async () => {
-    const dir = await (await navigator.storage.getDirectory()).getDirectoryHandle('VSCO');
-    const out = {};
-    for await (const [n, h] of dir.entries()) {
-      const buf = await (await h.getFile()).arrayBuffer();
-      out[n] = [...new Uint8Array(await crypto.subtle.digest('SHA-256', buf))].map((b) => b.toString(16).padStart(2, '0')).join('');
-    }
-    return out;
-  });
+  const readFolder = () => readOpfsHashes(panel, 'VSCO');
   const ids = (t) => t.map((x) => x.key.replace('vsco:', '')).join(',');
 
   // ---------------------------------------------------------------- gallery with 3 pages
@@ -314,8 +267,7 @@ try {
   // Prefix typed in VSCO mode is used, but not saved as the user's prefix.
   await panel.click('#prefix', { count: 3 });
   await panel.type('#prefix', 'Trip');
-  // The panel updates names once per frame.
-  await panel.evaluate(() => new Promise((r) => requestAnimationFrame(() => setTimeout(r))));
+  await nextFrame(panel);
   check('prefix can be changed the normal way', (await tiles())[1].fname === 'Trip_01.jpg');
   await sleep(200);
   check('VSCO prefix not stored as the saved prefix', (await panel.evaluate(async () => (await chrome.storage.local.get('settings')).settings.prefix)) === 'House');
@@ -410,9 +362,8 @@ try {
   await panel.emulateMediaFeatures([{ name: 'prefers-color-scheme', value: 'dark' }]);
   await panel.screenshot({ path: path.join(SHOTS, 'vsco-offline-2-dark.png'), fullPage: true });
 } finally {
-  await browser.close();
+  await close();
   server.close();
   await fs.rm(certDir, { recursive: true, force: true });
 }
-console.log(failures ? `\n${failures} check(s) failed` : '\nAll checks passed');
-process.exit(failures ? 1 : 0);
+runner.finish();
