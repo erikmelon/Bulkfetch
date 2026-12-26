@@ -10,6 +10,7 @@ import * as folder from '../lib/folder.js';
 import * as vsco from '../lib/vsco.js';
 import * as vscoTab from '../lib/vsco-tab.js';
 import { peekBytes, idleAbort, bodySize, sizeProgress } from '../lib/stream.js';
+import { createAnnouncer } from '../lib/announce.js';
 
 const MAX_PARALLEL_LOADS = 4;
 // VSCO mode: pauses so the site isn't hammered, and limits for the page-scroll fallback.
@@ -77,6 +78,9 @@ const els = {
 };
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const announcer = createAnnouncer({ className: 'visually-hidden' });
+let lastNameWarning = '';
+let lastVscoNote = '';
 
 /**
  * @typedef {object} Entry
@@ -666,6 +670,10 @@ function updateDerived() {
   const warningHidden = warnings.length === 0;
   if (els.nameWarning.textContent !== warningText) els.nameWarning.textContent = warningText;
   if (els.nameWarning.hidden !== warningHidden) els.nameWarning.hidden = warningHidden;
+  if (warningText !== lastNameWarning) {
+    lastNameWarning = warningText;
+    if (warningText) announcer.announce(warningText, 'polite');
+  }
 
   // Download button
   const total = items.length + pendingIncluded;
@@ -741,10 +749,25 @@ function setupReordering() {
       e.preventDefault();
       const focused = e.target;
       const back = e.key === 'ArrowLeft' || e.key === 'ArrowUp';
-      if (back && tile.previousElementSibling) els.grid.insertBefore(tile, tile.previousElementSibling);
-      else if (!back && tile.nextElementSibling) els.grid.insertBefore(tile.nextElementSibling, tile);
+      let moved = false;
+      if (back && tile.previousElementSibling) {
+        els.grid.insertBefore(tile, tile.previousElementSibling);
+        moved = true;
+      } else if (!back && tile.nextElementSibling) {
+        els.grid.insertBefore(tile.nextElementSibling, tile);
+        moved = true;
+      }
       focused.focus?.();
       commitDomOrder();
+      if (moved) {
+        const position = [...els.grid.children].indexOf(tile) + 1;
+        const total = els.grid.children.length;
+        const fname = tile.querySelector('.fname')?.textContent?.trim();
+        const message = fname
+          ? `Moved to position ${position} of ${total}, ${fname}.`
+          : `Moved to position ${position} of ${total}.`;
+        announcer.announce(message, 'polite');
+      }
     }
   });
 
@@ -752,6 +775,7 @@ function setupReordering() {
     state.customOrder = false;
     state.order = [...state.tabStripOrder];
     renderGrid();
+    announcer.announce('Order reset.', 'polite');
   });
 
   els.toggleAll.addEventListener('click', () => {
@@ -1291,7 +1315,10 @@ function renderVsco() {
   const offer = state.vscoOffer;
   const v = state.vsco;
   els.vsco.hidden = state.mode === 'picks' || (!offer && !v);
-  if (els.vsco.hidden) return;
+  if (els.vsco.hidden) {
+    lastVscoNote = '';
+    return;
+  }
   const user = v?.username || offer.username;
   els.vscoTitle.textContent = `VSCO gallery · @${user}`;
   els.vscoHint.hidden = !!v;
@@ -1314,8 +1341,13 @@ function renderVsco() {
   els.vscoStatus.textContent = status;
   els.vscoStatus.hidden = !status;
   els.vscoStatus.classList.toggle('error', !!v?.error);
-  els.vscoNote.textContent = v?.note || '';
-  els.vscoNote.hidden = !v?.note;
+  const noteText = v?.note || '';
+  els.vscoNote.textContent = noteText;
+  els.vscoNote.hidden = !noteText;
+  if (noteText !== lastVscoNote) {
+    lastVscoNote = noteText;
+    if (noteText) announcer.announce(noteText, 'polite');
+  }
 }
 
 async function collectVsco() {

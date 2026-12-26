@@ -520,6 +520,75 @@
   document.documentElement.append(host);
   const badges = new Map();
 
+  // Persistent light-DOM live regions outside the closed shadow root so screen
+  // readers across platforms announce collect notices reliably (ARIA22/ARIA19).
+  function createCollectAnnouncer() {
+    const wrapper = document.createElement('div');
+    wrapper.style.cssText = 'position:fixed;top:0;left:0;width:1px;height:1px;margin:0;padding:0;border:0;overflow:hidden;clip-path:inset(50%);white-space:nowrap;pointer-events:none;';
+    wrapper.setAttribute('data-tid-announcer', '');
+    const polite = document.createElement('div');
+    polite.setAttribute('role', 'status');
+    polite.setAttribute('aria-live', 'polite');
+    polite.setAttribute('aria-atomic', 'true');
+    const assertive = document.createElement('div');
+    assertive.setAttribute('role', 'alert');
+    assertive.setAttribute('aria-live', 'assertive');
+    assertive.setAttribute('aria-atomic', 'true');
+    wrapper.append(polite, assertive);
+    document.documentElement.append(wrapper);
+
+    const regions = { polite, assertive };
+    const pending = { polite: null, assertive: null };
+    const lastMessage = { polite: '', assertive: '' };
+    let destroyed = false;
+
+    const cancelPending = (channel) => {
+      const handle = pending[channel];
+      if (!handle) return;
+      pending[channel] = null;
+      if (handle.raf) cancelAnimationFrame(handle.id);
+      else clearTimeout(handle.id);
+    };
+
+    return {
+      announce(message, priority = 'polite', opts = {}) {
+        if (destroyed) return false;
+        const channel = priority === 'assertive' ? 'assertive' : 'polite';
+        const text = typeof message === 'string' ? message.trim() : '';
+        if (!text) {
+          cancelPending(channel);
+          regions[channel].textContent = '';
+          lastMessage[channel] = '';
+          return false;
+        }
+        if (opts?.dedupe && text === lastMessage[channel]) return false;
+        cancelPending(channel);
+        const region = regions[channel];
+        region.textContent = '';
+        lastMessage[channel] = text;
+        const commit = () => {
+          pending[channel] = null;
+          if (!destroyed) region.textContent = text;
+        };
+        pending[channel] = typeof requestAnimationFrame === 'function' && !document.hidden
+          ? { raf: true, id: requestAnimationFrame(commit) }
+          : { raf: false, id: setTimeout(commit, 16) };
+        return true;
+      },
+      contains(el) {
+        return wrapper === el || wrapper.contains(el);
+      },
+      destroy() {
+        if (destroyed) return;
+        destroyed = true;
+        cancelPending('polite');
+        cancelPending('assertive');
+        wrapper.remove();
+      },
+    };
+  }
+  const announcer = createCollectAnnouncer();
+
   /**
    * video element -> its player's box (null when none has an id), so that
    * scrolling doesn't search the page again for every frame. Emptied by each
@@ -652,7 +721,7 @@
   }
 
   let lastPoint = { x: 20, y: 20 };
-  function note(text, point = lastPoint) {
+  function note(text, point = lastPoint, priority = 'assertive') {
     const n = document.createElement('div');
     n.className = 'note';
     n.textContent = text;
@@ -660,6 +729,7 @@
     n.style.top = `${Math.min(point.y + 12, innerHeight - 60)}px`;
     root.append(n);
     setTimeout(() => n.remove(), 3500);
+    announcer.announce(text, priority);
   }
 
   // ------------------------------------------------------------ finding the image
@@ -668,7 +738,7 @@
     const base = document.baseURI;
     const pageUrl = location.href;
     for (const el of document.elementsFromPoint(x, y)) {
-      if (el === host) continue;
+      if (el === host || announcer.contains(el)) continue;
       const found = new Map();
       const add = (url, { shown = false, descriptor = '', original = false, width = 0, height = 0 } = {}) => {
         if (!url || /^(data|blob):/i.test(url)) return;
@@ -1019,6 +1089,7 @@
       frame = 0;
     }
     host.remove();
+    announcer.destroy();
     // Collect mode is over: the video data hook restores the page's fetch and XHR.
     dispatchEvent(new CustomEvent('tid-video-stop'));
     globalThis.__tidCollectActive = false;

@@ -2102,6 +2102,7 @@ function createCollectHarness() {
     MockElement, MockImageElement, MockVideoElement,
     setElementsAtPoint: (fn) => { elementsAtPoint = fn; },
     sendLabels: (labels) => { for (const fn of msgListeners) fn({ type: 'labels', labels }); },
+    sendMessage: (msg) => { for (const fn of msgListeners) fn(msg); },
     disconnect: () => { for (const fn of discListeners) fn(); },
     emitWin: (t, e) => emitL(winListeners, t, e),
     emitDoc: (t, e) => emitL(docListeners, t, e),
@@ -4043,3 +4044,189 @@ test('guardrails: runGuardrails scans synthetic directory, skips vendor/binaries
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+import { createAnnouncer } from '../extension/lib/announce.js';
+
+function createMockAnnouncerDom() {
+  class FakeEl {
+    constructor(tag) {
+      this.tagName = tag.toUpperCase();
+      this.attrs = {};
+      this.children = [];
+      this.parentElement = null;
+      this.className = '';
+      this.style = { cssText: '' };
+      this.hidden = false;
+      this.writes = [];
+      this._textContent = '';
+    }
+    get textContent() { return this._textContent; }
+    set textContent(v) {
+      this._textContent = String(v);
+      this.writes.push(this._textContent);
+    }
+    setAttribute(k, v) { this.attrs[k] = String(v); }
+    getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; }
+    append(...nodes) {
+      for (const n of nodes) {
+        if (n.parentElement) {
+          n.parentElement.children = n.parentElement.children.filter((c) => c !== n);
+        }
+        n.parentElement = this;
+        this.children.push(n);
+      }
+    }
+    remove() {
+      if (this.parentElement) {
+        this.parentElement.children = this.parentElement.children.filter((c) => c !== this);
+        this.parentElement = null;
+      }
+    }
+  }
+  const body = new FakeEl('body');
+  const document = {
+    hidden: false,
+    body,
+    documentElement: body,
+    createElement: (tag) => new FakeEl(tag),
+  };
+  return { document, body };
+}
+
+test('announce: mounts persistent polite (role=status) and assertive (role=alert) live regions', () => {
+  const { document, body } = createMockAnnouncerDom();
+  const announcer = createAnnouncer({ document, className: 'visually-hidden' });
+
+  assert.equal(body.children.length, 1);
+  const wrapper = body.children[0];
+  assert.equal(wrapper.className, 'visually-hidden');
+  assert.equal(wrapper.hidden, false);
+  assert.match(wrapper.style.cssText, /pointer-events:none/);
+  assert.doesNotMatch(wrapper.style.cssText, /display:\s*none/i);
+
+  const { polite, assertive } = announcer.regions;
+  assert.equal(polite.getAttribute('role'), 'status');
+  assert.equal(polite.getAttribute('aria-live'), 'polite');
+  assert.equal(polite.getAttribute('aria-atomic'), 'true');
+  assert.equal(assertive.getAttribute('role'), 'alert');
+  assert.equal(assertive.getAttribute('aria-live'), 'assertive');
+  assert.equal(assertive.getAttribute('aria-atomic'), 'true');
+
+  announcer.destroy();
+  assert.equal(body.children.length, 0);
+});
+
+test('announce: priority routing, re-announcement timing, coalescing, deduplication, and destroy', () => {
+  const { document, body } = createMockAnnouncerDom();
+  let nextId = 1;
+  const scheduled = new Map();
+  const cancelled = [];
+  const announcer = createAnnouncer({
+    document,
+    schedule: (fn) => {
+      const id = nextId++;
+      scheduled.set(id, fn);
+      return id;
+    },
+    cancelSchedule: (id) => {
+      cancelled.push(id);
+      scheduled.delete(id);
+    },
+  });
+  const flush = () => {
+    const fns = [...scheduled.values()];
+    scheduled.clear();
+    for (const fn of fns) fn();
+  };
+
+  // Default priority routes to polite, clears synchronously, writes on next frame.
+  assert.equal(announcer.announce('Moved to position 2 of 4, House_02.jpg.'), true);
+  assert.equal(announcer.regions.polite.textContent, '');
+  assert.equal(announcer.regions.assertive.textContent, '');
+  flush();
+  assert.equal(announcer.regions.polite.textContent, 'Moved to position 2 of 4, House_02.jpg.');
+
+  // Assertive priority routes to alert region independently.
+  assert.equal(announcer.announce('No image here.', 'assertive'), true);
+  assert.equal(announcer.regions.assertive.textContent, '');
+  flush();
+  assert.equal(announcer.regions.assertive.textContent, 'No image here.');
+  assert.equal(announcer.regions.polite.textContent, 'Moved to position 2 of 4, House_02.jpg.');
+
+  // Identical consecutive message clears then re-writes so screen readers re-announce.
+  announcer.regions.assertive.writes.length = 0;
+  assert.equal(announcer.announce('No image here.', 'assertive'), true);
+  assert.deepEqual(announcer.regions.assertive.writes, ['']);
+  flush();
+  assert.deepEqual(announcer.regions.assertive.writes, ['', 'No image here.']);
+
+  // Rapid consecutive calls cancel the previous pending write and emit only the latest text.
+  const prevCancelled = cancelled.length;
+  announcer.announce('First warning', 'polite');
+  announcer.announce('Second warning', 'polite');
+  assert.equal(cancelled.length, prevCancelled + 1);
+  flush();
+  assert.equal(announcer.regions.polite.textContent, 'Second warning');
+
+  // Deduplication suppresses identical consecutive messages when enabled, and resets after clear().
+  assert.equal(announcer.announce('Second warning', 'polite', { dedupe: true }), false);
+  assert.equal(scheduled.size, 0);
+  assert.equal(announcer.announce('Third warning', 'polite', { dedupe: true }), true);
+  flush();
+  assert.equal(announcer.regions.polite.textContent, 'Third warning');
+  assert.equal(announcer.announce('', 'polite'), false);
+  assert.equal(announcer.regions.polite.textContent, '');
+  assert.equal(announcer.announce('Third warning', 'polite', { dedupe: true }), true);
+  flush();
+  assert.equal(announcer.regions.polite.textContent, 'Third warning');
+
+  // destroy() cancels pending writes, removes DOM nodes, and ignores subsequent calls.
+  announcer.announce('Pending after destroy', 'polite');
+  announcer.destroy();
+  assert.equal(body.children.length, 0);
+  flush();
+  assert.equal(announcer.regions.polite.textContent, '');
+  assert.equal(announcer.announce('Ignored', 'polite'), false);
+});
+
+test('collect DOM: mounts light-DOM live regions, re-announces consecutive notices, and cleans up on disconnect', async () => {
+  const h = createCollectHarness();
+  const announcerHost = h.doc.documentElement.children.find((el) => el.getAttribute('data-tid-announcer') !== null);
+  assert.ok(announcerHost, 'announcer host is mounted on documentElement outside closed shadow root');
+  assert.match(announcerHost.style.cssText, /pointer-events:none/);
+
+  const polite = announcerHost.children.find((el) => el.getAttribute('role') === 'status');
+  const assertive = announcerHost.children.find((el) => el.getAttribute('role') === 'alert');
+  assert.ok(polite && assertive);
+  assert.equal(polite.getAttribute('aria-live'), 'polite');
+  assert.equal(polite.getAttribute('aria-atomic'), 'true');
+  assert.equal(assertive.getAttribute('aria-live'), 'assertive');
+  assert.equal(assertive.getAttribute('aria-atomic'), 'true');
+
+  // Two consecutive Alt+clicks on empty space both announce "No image here." via assertive live region.
+  h.setElementsAtPoint(() => []);
+  const clickEvent = () => ({
+    isTrusted: true, altKey: true, button: 0, clientX: 40, clientY: 40,
+    preventDefault() {}, stopImmediatePropagation() {},
+  });
+  h.emitWin('click', clickEvent());
+  assert.equal(assertive.textContent, '');
+  h.flushRafs();
+  assert.equal(assertive.textContent, 'No image here.');
+
+  h.emitWin('click', clickEvent());
+  assert.equal(assertive.textContent, '');
+  h.flushRafs();
+  assert.equal(assertive.textContent, 'No image here.');
+
+  // Panel refusal and busy note messages also announce through the assertive live region.
+  h.sendMessage({ type: 'refused', url: 'https://cdn.test/a.jpg', text: 'Wait until the download has finished.' });
+  assert.equal(assertive.textContent, '');
+  h.flushRafs();
+  assert.equal(assertive.textContent, 'Wait until the download has finished.');
+
+  // Disconnect removes both overlay host and live-region host cleanly.
+  h.disconnect();
+  assert.equal(h.doc.documentElement.children.length, 0);
+});
+
