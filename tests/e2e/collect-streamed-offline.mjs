@@ -16,7 +16,7 @@ import os from 'node:os';
 import { E2E_DIR, altClick as pageAltClick, createRunner, launchExtension, mp4Tracks, openPanel, readCollectorOverlay, readVideoTiles, recordMediaTracks, requireChrome, seedOpfsFolder, serveByteRange, sleep, waitVideoTilesSettled } from './harness.mjs';
 
 // Outside the repo: a synced folder (Dropbox) can lock a profile and fail the next run's cleanup.
-const PROFILE = path.join(os.tmpdir(), 'tab-image-downloader-profile-collect-streamed');
+const PROFILE = path.join(os.tmpdir(), 'bulkfetch-profile-collect-streamed');
 const SHOTS = path.join(E2E_DIR, 'shots');
 const CHROME = await requireChrome();
 const runner = createRunner();
