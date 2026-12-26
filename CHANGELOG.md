@@ -11,7 +11,7 @@
   - Reorganized `README.md` to state the Chrome 116 requirement in **Install**, put **Use** before **Collect mode** and **VSCO gallery mode**, and add a **Permissions and privacy** section.
   - Updated the website's **Privacy** section and footer to mention VSCO gallery requests to `vsco.co` and link to `PRIVACY.md`.
 - No new permissions.
-- **Tests:** `collect-private-offline.mjs` now has 13 checks, and there are 118 unit tests.
+- **Tests:** `collect-private-offline.mjs` now has 13 checks, and there are 121 unit tests.
 
 ## 1.9.1 — 2026-12-25
 

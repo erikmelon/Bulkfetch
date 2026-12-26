@@ -1,0 +1,80 @@
+# Contributing to Bulkfetch
+
+Thank you for your interest in contributing to Bulkfetch. This repository is public, and the rules below apply to both human and AI-assisted contributions.
+
+## Before you start
+
+- **Bug fixes and simplifications** are welcome as pull requests.
+- **New features** should be proposed in an issue first so the maintainer can review the design before work begins. Explain who the change helps, what it costs in code and permissions, and what could break.
+- **Out of scope:** scraping whole sites, opening tabs automatically, converting file formats, accessing private or login-restricted content the user cannot already see, and bypassing paywalls or copy protection.
+- **Settled design choices:**
+  - Plain HTML, CSS, and JavaScript with no build step or framework.
+  - Side panel UI (not a popup).
+  - Minimum Chrome version is **116** (do not use newer APIs without a fallback).
+  - File types come from the file's first bytes, never from the URL or `Content-Type` header alone.
+  - Signed links are never modified.
+  - `extension/vendor/mediabunny` stays unmodified.
+
+## Pull request scope
+
+- **One topic per pull request**, kept small and focused.
+- Avoid opening multiple pull requests that edit the same files at the same time.
+- **No new Chrome extension permissions** in `extension/manifest.json` without explicit maintainer approval.
+
+## Testing
+
+Run the unit tests and automated guardrails from the repository root before committing:
+
+```bash
+npm test
+node tools/check-guardrails.mjs
+```
+
+- `npm test` runs `node --test tests/unit.test.mjs` and is required to pass before merging.
+- **Bug fixes must include a regression test** that fails without the fix and passes with it.
+- When browser behavior changes, run the matching offline end-to-end test in `tests/e2e/` (see `README.md` for setup) and state in your pull request which tests you ran.
+
+## Changelog
+
+- For any change users will notice that does not bump the extension version, add an entry under `## Unreleased` at the top of `CHANGELOG.md`. Do not change `version` in `extension/manifest.json` unless you are making a release.
+- When `version` in `extension/manifest.json` is bumped, add a matching heading at the top of `CHANGELOG.md` in the same commit using the format `## X.Y.Z — YYYY-MM-DD`. A unit test verifies this.
+- **Describe collect mode without naming specific sites** in `CHANGELOG.md`, documentation, and templates.
+
+## Privacy and user promises
+
+Bulkfetch makes strict promises to users. Treat any change that breaks one as a defect:
+
+- No accounts, analytics, tracking, or servers of our own. Requests go only to the sites the user is saving from.
+- No remote code. All extension code and bundled libraries live in the repository.
+- Collect mode runs only while the side panel is open, reads page data only to locate the clicked video, keeps it in memory, and sends it nowhere.
+- A public web page must never be able to use the extension to reach the user's computer or private network.
+- An Alt+click never triggers the page, so collecting an item cannot follow a link or trigger a site action.
+
+Because this repository is public:
+
+- Use **made-up accounts, IDs, and links** in tests, fixtures, issues, and documentation.
+- Never commit personal OS paths, credentials, API tokens, or real user data.
+
+## Security disclosure
+
+Do not open a public issue or pull request with steps for exploiting an unfixed vulnerability. Follow [`SECURITY.md`](SECURITY.md) to report security issues privately. Once a flaw is fixed, describe the fix rather than exploit steps.
+
+## Terminology
+
+Use the terms defined in [`GLOSSARY.md`](GLOSSARY.md) for user-facing text and documentation:
+
+- **Item** (not entry, media, or asset)
+- **Source** (not mode in user-facing text): **Selected tabs**, **Collection**, or **VSCO gallery**
+- **Ticked** (not selected or included)
+- **Save order** and **Badge**
+
+## License and dependencies
+
+Bulkfetch is licensed under [`GPL-3.0-only`](LICENSE).
+
+- Keep tooling and checks zero-dependency using built-in Node.js modules whenever possible.
+- Only suggest a new third-party dependency with a **GPL-3.0-compatible license** and a clear justification.
+
+## Code of conduct
+
+All contributors are expected to follow the [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md).
