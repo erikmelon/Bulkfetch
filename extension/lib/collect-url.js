@@ -109,7 +109,7 @@ function isPrivateIPv6(addr) {
 }
 
 /** True when `hostname` refers to a loopback, link-local, private-network, or local host. */
-export function isPrivateOrLocalHost(hostname) {
+function isPrivateOrLocalHost(hostname) {
   if (typeof hostname !== 'string' || !hostname) return true;
   const raw = hostname.trim().toLowerCase();
   if (!raw) return true;
