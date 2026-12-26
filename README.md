@@ -6,13 +6,35 @@ Website: https://erikmelon.github.io/Bulkfetch/
 
 ## Install
 
+Needs Chrome 116 or later on a computer.
+
 1. [Download the ZIP](https://github.com/erikmelon/Bulkfetch/archive/refs/heads/main.zip) and unzip it somewhere you'll keep it (or clone the repo). Chrome runs the extension from that folder.
 2. Open `chrome://extensions` in Chrome.
 3. Turn on **Developer mode** (top right).
 4. Click **Load unpacked** and choose the `extension` folder in this project.
 5. Optional: pin the extension from the puzzle-piece menu so its icon stays in the toolbar.
 
-No build step is needed, and there is nothing else to install: the one library it uses, [Mediabunny](extension/vendor/mediabunny/README.md), is included. The extension does no analytics. It only contacts the sites you save from: those of the tabs you select, the servers that hold the images and videos you collect, and, in VSCO mode, vsco.co and VSCO's image servers.
+No build step is needed, and there is nothing else to install: the one library it uses, [Mediabunny](extension/vendor/mediabunny/README.md), is included.
+
+## Use
+
+1. **Select tabs.** Ctrl-click (⌘-click on a Mac) the image tabs in the tab strip.
+2. **Open the panel.** Click the extension icon. The side panel shows one tile per selected tab, in tab-strip order, with a thumbnail, the pixel size and the file type. If you change the selection while the panel is open, the grid updates.
+3. **Untick and reorder.** Untick tiles to skip them. Drag tiles to change the order, or focus a tile and press Alt (⌥) + arrow keys. The number under each image is the one it will get. **Reset order** goes back to tab-strip order.
+4. **Set the names.** Enter a prefix. The button with the sliders opens **Settings**: the separator, the start number (0 or 1), the number of digits (1–3), and **Local proxy fallback** for browsing behind a local proxy. The line beside **Download** shows the first and last file name.
+5. **Choose a folder and download.** Click the folder button to pick any folder, then press **Download** (with no folder chosen, **Download** asks for one first). The folder is remembered. After a Chrome restart, Chrome may ask you to allow access to it again.
+
+If only one tab is selected, the panel offers **Use all tabs in this window**. The **?** button shows the shortcuts.
+
+Tiles:
+
+- **Video:** the tab shows a video file (MP4, MOV, WebM, MKV and other containers). The tile shows a frame from it, with its size, length and file size. It is numbered with the images and keeps its own extension (`House_02.mp4` between `House_01.jpg` and `House_03.jpg`). The video is only downloaded when you press **Download**, straight into the folder.
+- **Grey, with a crossed circle:** the tab isn't an image or a video (for example a normal web page). It is skipped.
+- **Red:** the image couldn't be loaded (for example an expired link). It is skipped, the reason is shown, and it is listed in the summary. **Retry** tries again.
+
+If file names already exist in the folder, you're asked to **continue numbering** after the highest existing number (`House_11.jpg` …), **skip** those images, or **overwrite** them.
+
+When it finishes, a summary shows how many images were saved, how many failed, and why each one failed.
 
 ## Collect mode
 
@@ -47,25 +69,19 @@ How it works: the gallery page holds the first photos in a `__PRELOADED_STATE__`
 
 If VSCO's page changes and the photo list can't be found, or the endpoint stops answering, the extension says so and falls back to scrolling the VSCO tab and reading the photo links on the page. An unknown account, a hidden gallery, an empty gallery and a refused request (for example HTTP 403) each get their own message.
 
-## Use
+## Permissions and privacy
 
-1. **Select tabs.** Ctrl-click (⌘-click on a Mac) the image tabs in the tab strip.
-2. **Open the panel.** Click the extension icon. The side panel shows one tile per selected tab, in tab-strip order, with a thumbnail, the pixel size and the file type. If you change the selection while the panel is open, the grid updates.
-3. **Untick and reorder.** Untick tiles to skip them. Drag tiles to change the order, or focus a tile and press Alt (⌥) + arrow keys. The number under each image is the one it will get. **Reset order** goes back to tab-strip order.
-4. **Set the names.** Enter a prefix. The button with the sliders opens **Settings**: the separator, the start number (0 or 1), the number of digits (1–3), and **Local proxy fallback** for browsing behind a local proxy. The line beside **Download** shows the first and last file name.
-5. **Choose a folder and download.** Click the folder button to pick any folder, then press **Download** (with no folder chosen, **Download** asks for one first). The folder is remembered. After a Chrome restart, Chrome may ask you to allow access to it again.
+Bulkfetch runs locally with no accounts, no analytics, and no remote servers. It only contacts the sites you save from: the sites of your selected tabs, the servers that hold the images and videos in your collection, and, in VSCO gallery mode, `vsco.co` and VSCO's image servers.
 
-If only one tab is selected, the panel offers **Use all tabs in this window**. The **?** button shows the shortcuts.
+Why Bulkfetch asks for each permission:
 
-Tiles:
+- **`<all_urls>`** — fetch images and videos from any website you save from or collect on.
+- **`tabs`** — read your selected tabs in the panel's window, keep the grid updated when tabs change, and connect to a tab for in-page downloads or VSCO gallery collection.
+- **`sidePanel`** — open the UI in Chrome's side panel when you click the toolbar icon.
+- **`scripting`** — run the collect-mode scripts while the side panel is open, fetch items from inside a tab when cookies or cache are needed, and read a VSCO gallery tab.
+- **`storage`** — save your naming and proxy fallback settings locally in `chrome.storage.local`.
 
-- **Video:** the tab shows a video file (MP4, MOV, WebM, MKV and other containers). The tile shows a frame from it, with its size, length and file size. It is numbered with the images and keeps its own extension (`House_02.mp4` between `House_01.jpg` and `House_03.jpg`). The video is only downloaded when you press **Download**, straight into the folder.
-- **Grey, with a crossed circle:** the tab isn't an image or a video (for example a normal web page). It is skipped.
-- **Red:** the image couldn't be loaded (for example an expired link). It is skipped, the reason is shown, and it is listed in the summary. **Retry** tries again.
-
-If file names already exist in the folder, you're asked to **continue numbering** after the highest existing number (`House_11.jpg` …), **skip** those images, or **overwrite** them.
-
-When it finishes, a summary shows how many images were saved, how many failed, and why each one failed.
+For full details on local storage, collect-mode scripts, and network traffic, see [PRIVACY.md](PRIVACY.md).
 
 ## How it works
 
@@ -102,6 +118,7 @@ extension/               ← load this folder in chrome://extensions
 tests/unit.test.mjs      node --test tests/unit.test.mjs
 tests/e2e/               end-to-end tests in real Chrome (see below)
 docs/                    the website, served by GitHub Pages
+PRIVACY.md               privacy policy, permissions, local storage and network traffic
 tools/icons/             the icon drawings: one for 48 and 128 px, one each for 32 and 16 px
 tools/make_icons.mjs     renders them to extension/icons (needs Chrome)
 tools/collect-probe.js   console script: lists every size a page offers for an Alt+clicked image
