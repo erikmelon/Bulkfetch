@@ -30,13 +30,16 @@ const PRIVATE = `http://127.0.0.1:${await listen(privateServer)}`;
 
 /** Requests the extension made to the public server, per path. */
 const asked = {};
+const cookiesSeen = [];
 const publicServer = http.createServer((req, res) => {
-  const send = (type, body) => { res.writeHead(200, { 'content-type': type }); res.end(body); };
+  const send = (type, body, extra = {}) => { res.writeHead(200, { 'content-type': type, ...extra }); res.end(body); };
   const redirect = (to) => { res.writeHead(302, { location: to }); res.end(); };
   if (req.url === '/page') return send('text/html', '<!doctype html><title>Public page</title><body style="margin:0"></body>');
-  // The page's own <img> always gets the picture; only the extension is redirected.
-  if ((req.headers.accept || '').startsWith('image/')) return send('image/jpeg', image);
+  // The page's own <img> always gets the picture; only the extension/in-tab fetch is redirected.
+  // no-store keeps the <img> stub out of Chrome's HTTP cache so in-tab fallback still hits the server.
+  if ((req.headers.accept || '').startsWith('image/')) return send('image/jpeg', image, { 'cache-control': 'no-store' });
   asked[req.url] = (asked[req.url] || 0) + 1;
+  if (req.headers.cookie) cookiesSeen.push(`${req.headers.host}${req.url}`);
   if (req.url === '/moved') return redirect(`${CDN}/picture`);
   if (req.url === '/to-private') return redirect(`${PRIVATE}/first`);
   if (req.url === '/chain') return redirect(`${CDN}/to-private`);
@@ -76,7 +79,10 @@ async function withPanel(extraArgs, run) {
     extraArgs,
   });
   try {
-    await browser.setCookie({ name: 'login', value: '1', domain: '127.0.0.1', path: '/', sameSite: 'Strict' });
+    await browser.setCookie(
+      { name: 'login', value: '1', domain: '127.0.0.1', path: '/', sameSite: 'Strict' },
+      { name: 'cdn_auth', value: '1', domain: 'cdn.example', path: '/' },
+    );
     const windowId = await sw.evaluate(async (u) => (await chrome.windows.create({ url: u, width: 900, height: 800 })).id, `${SITE}/page`);
     const site = await (await browser.waitForTarget((t) => t.url() === `${SITE}/page`)).page();
     const panel = await openPanel(browser, sw, extId, windowId, { height: 900, viewport: null });
@@ -103,7 +109,7 @@ async function withPanel(extraArgs, run) {
       await sleep(400); // a preview, or a request that should not come
       return tile.jsonValue();
     }
-    await run(collect);
+    await run(collect, panel);
   } finally {
     await close();
   }
@@ -129,13 +135,35 @@ try {
   });
 
   for (const k of Object.keys(asked)) delete asked[k];
-  await withPanel([`--proxy-server=${PROXY}`, '--proxy-bypass-list=<-loopback>'], async (collect) => {
-    let tile = await collect(`${SITE}/picture`);
-    check('behind a local proxy a picture is still collected', tile.status === 'ready' && asked['/picture'] >= 1, got(tile));
+  cookiesSeen.length = 0;
+  await withPanel([`--proxy-server=${PROXY}`, '--proxy-bypass-list=<-loopback>'], async (collect, panel) => {
+    // With Local proxy fallback off (default):
+    let tile = await collect(`${CDN}/picture`);
+    check('behind a local proxy with fallback off, a cross-origin picture fails and names the setting', tile.status === 'error' && /Local proxy fallback/.test(tile.info), got(tile));
+    tile = await collect(`${SITE}/picture`);
+    check('… while a same-origin picture still loads through the page', tile.status === 'ready', got(tile));
     tile = await collect(`${SITE}/moved`);
-    check('… and a link that redirects gets an error that says what to do', tile.status === 'error' && /open it in a tab of its own/.test(tile.info), got(tile));
+    check('… and a link that redirects is blocked', tile.status === 'error' && /open it in a tab of its own/.test(tile.info), got(tile));
     tile = await collect(`${SITE}/to-private`);
     check('… and a redirect to a private address is never requested', tile.status === 'error' && !reached.length, got(tile));
+
+    // Turn on Local proxy fallback in Settings:
+    await panel.bringToFront();
+    await panel.click('#numbering-button');
+    await panel.waitForSelector('#numbering:popover-open');
+    await panel.click('label:has(#allow-local-proxy-fallback)');
+    const enabled = await panel.$eval('#allow-local-proxy-fallback', (el) => el.checked);
+    await panel.click('#numbering-button');
+    await panel.click('#picks-clear');
+    for (const k of Object.keys(asked)) delete asked[k];
+    cookiesSeen.length = 0;
+
+    tile = await collect(`${CDN}/picture`);
+    check('behind a local proxy with fallback on, a cross-origin picture is collected without cookies', enabled && tile.status === 'ready' && asked['/picture'] >= 1 && !cookiesSeen.some((c) => c.startsWith('cdn.example')), `${got(tile)}; cookies: ${cookiesSeen.join(', ') || 'none'}`);
+    tile = await collect(`${CDN}/moved`);
+    check('… and a link that redirects still gets an error that says what to do', tile.status === 'error' && /open it in a tab of its own/.test(tile.info), got(tile));
+    tile = await collect(`${SITE}/to-private`);
+    check('… and a redirect to a private address is still never requested', tile.status === 'error' && !reached.length, got(tile));
   });
 } finally {
   for (const s of [privateServer, publicServer, proxy]) {

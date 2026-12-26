@@ -84,28 +84,36 @@ export async function loadTabImage(tab) {
  *    through the page too, piece by piece (tabfetch.js).
  * @param {{id: number, url: string}} page the tab it was collected in, and that page's address
  * @param {'image'|'video'} kind what the page showed at the URL
+ * @param {{allowLocalProxyFallback?: boolean}} [options]
  * @returns {Promise<LoadResult>}
  */
-export async function loadImageUrl(url, page, kind) {
+export async function loadImageUrl(url, page, kind, { allowLocalProxyFallback = false } = {}) {
   if (!isAllowedCollectUrl(url, page.url)) {
     return { status: 'error', reason: 'Blocked URL: only allowed HTTP(S) media addresses can be collected.' };
   }
-  const direct = await fetchDirect(url, notPrivate(withoutCookies, page));
+  const guardOpts = { allowLocalProxyFallback: allowLocalProxyFallback === true };
+  const direct = await fetchDirect(url, notPrivate(withoutCookies, page, guardOpts));
   if (direct.status === 'ready' || direct.blocked) return playable(direct, false);
-  const second = await fetchDirect(url, notPrivate(withCookies, page));
+  const second = direct.publicRejected
+    ? direct
+    : await fetchDirect(url, notPrivate(withCookies, page, guardOpts));
   if (second.status === 'ready' || second.blocked) return playable(second, true);
   // The page would follow the redirect that was refused here.
   if (second.redirected) return { status: 'error', reason: second.reason };
+  const noRedirect = Boolean(direct.publicRejected || second.publicRejected);
   if (kind === 'video') {
-    const throughPage = await fetchDirect(url, tabFetch(page));
+    const throughPage = await fetchDirect(url, tabFetch(page, noRedirect ? { redirect: 'manual' } : undefined));
     if (throughPage.status === 'ready') return { ...throughPage, source: 'tab' };
+    if (throughPage.redirected) return { status: 'error', reason: REDIRECT_BLOCKED_REASON };
     // The page played it, so anything else is an error worth a Retry, not "not an image".
     if (second.status === 'not-image') return { status: 'error', reason: notVideoFile(second.mime) };
     // Refused by the server both ways: the link may have expired. Otherwise the page's own trouble is what to act on.
     if (throughPage.httpStatus) return { status: 'error', reason: describeFailure(url, second, null) };
+    if (noRedirect) return { status: 'error', reason: second.reason };
     return { status: 'error', reason: `${second.reason}. Downloading it through the page failed too: ${throughPage.reason}` };
   }
-  const inTab = await fetchInTab(page.id, url);
+  const inTab = await fetchInTab(page.id, url, originOf(page?.url), { noRedirect });
+  if (inTab?.redirected) return { status: 'error', reason: REDIRECT_BLOCKED_REASON };
   if (inTab?.dataUrl) {
     const blob = await (await fetch(inTab.dataUrl)).blob();
     const head = new Uint8Array(await blob.slice(0, 1024).arrayBuffer());
@@ -114,7 +122,7 @@ export async function loadImageUrl(url, page, kind) {
     return notImage(type.mime);
   }
   if (direct.status === 'not-image') return notImage(direct.mime);
-  return { status: 'error', reason: describeFailure(url, direct, inTab) };
+  return { status: 'error', reason: describeFailure(url, noRedirect ? second : direct, inTab) };
 }
 
 /**
@@ -122,18 +130,19 @@ export async function loadImageUrl(url, page, kind) {
  * when the player plays sound separately, the audio file. Both are checked
  * like a video (first bytes, then cancelled); saving joins them into one MP4.
  * @param {{id: number, url: string}} page the tab it was collected in, and that page's address
+ * @param {{allowLocalProxyFallback?: boolean}} [options]
  * @returns {Promise<LoadResult & {audioUrl?: string, fetchAudio?: Fetch}>}
  */
-export async function loadVideoParts(video, audio, page) {
+export async function loadVideoParts(video, audio, page, options = {}) {
   if (!isAllowedCollectUrl(video, page.url)) {
     return { status: 'error', reason: 'Blocked URL: only allowed HTTP(S) media addresses can be collected.' };
   }
   if (audio != null && audio !== '' && !isAllowedCollectUrl(audio, page.url)) {
     return { status: 'error', reason: 'The audio file: Blocked URL: only allowed HTTP(S) media addresses can be collected.' };
   }
-  const picture = await loadImageUrl(video, page, 'video');
+  const picture = await loadImageUrl(video, page, 'video', options);
   if (picture.status !== 'ready' || !audio) return picture;
-  const sound = await loadImageUrl(audio, page, 'video');
+  const sound = await loadImageUrl(audio, page, 'video', options);
   if (sound.status !== 'ready') return { status: 'error', reason: `The audio file: ${sound.reason}` };
   return {
     ...picture, mime: 'video/mp4', ext: 'mp4', size: picture.size + sound.size,
@@ -164,18 +173,26 @@ function notImage(mime) {
 
 class BlockedError extends Error {}
 class RedirectError extends Error {}
+class PublicFetchError extends Error {}
+
+const REDIRECT_BLOCKED_REASON = 'The link leads to another address, and Chrome couldn’t confirm that it is a public one. If you trust the link, open it in a tab of its own and save it from there';
+const PUBLIC_FETCH_FAILED_REASON = 'Network error, or behind a local proxy: enable Local proxy fallback in Settings';
 
 /**
- * `fetchFile`, but a redirect from a public address to a private one fails.
+ * `fetchFile`, but a redirect or DNS resolution from a public page to a private
+ * address fails.
  * fetch() doesn't tell where a redirect leads before following it, so:
  * 1. Chrome is asked to connect to public addresses only, on every redirect.
- * 2. If that fails, the link is fetched once more without following redirects.
- *    Behind a proxy on this computer or a private network, every connection
- *    counts as private, and this is how files load there.
+ * 2. If that fails, fail closed by default (throwing `PublicFetchError` so the
+ *    caller skips `withCookies` and only retries through the page with
+ *    `redirect: 'manual'`). When the user has explicitly enabled
+ *    `allowLocalProxyFallback` (for browsing behind a local or private-network
+ *    proxy where every connection counts as private), retry once without cookies
+ *    and without following redirects (`credentials: 'omit'`, `redirect: 'manual'`).
  * Chrome versions that don't enforce the first step follow the redirect. Then
  * the address it led to is checked, and its answer is never read or saved.
  */
-function notPrivate(fetchFile, page) {
+function notPrivate(fetchFile, page, { allowLocalProxyFallback = false } = {}) {
   if (isLocalPage(page.url)) return fetchFile;
   return async (url, init) => {
     let res;
@@ -183,9 +200,13 @@ function notPrivate(fetchFile, page) {
       res = await fetchFile(url, { ...init, targetAddressSpace: 'public' });
     } catch (err) {
       if (init?.signal?.aborted) throw err;
-      res = await fetchFile(url, { ...init, redirect: 'manual' });
+      if (allowLocalProxyFallback !== true) {
+        throw new PublicFetchError(PUBLIC_FETCH_FAILED_REASON);
+      }
+      const { targetAddressSpace: _ignored, ...fallbackInit } = init || {};
+      res = await withoutCookies(url, { ...fallbackInit, credentials: 'omit', redirect: 'manual' });
       if (res.type === 'opaqueredirect') {
-        throw new RedirectError('The link leads to another address, and Chrome couldn’t confirm that it is a public one. If you trust the link, open it in a tab of its own and save it from there');
+        throw new RedirectError(REDIRECT_BLOCKED_REASON);
       }
     }
     if (res.url && !isAllowedCollectUrl(res.url, page.url)) {
@@ -202,7 +223,14 @@ async function fetchDirect(url, fetchFile = withoutCookies) {
     res = await fetchFile(url, { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
   } catch (err) {
     const reason = err?.name === 'TimeoutError' ? 'timed out' : (err?.message || String(err));
-    return { status: 'error', httpStatus: 0, reason, blocked: err instanceof BlockedError, redirected: err instanceof RedirectError };
+    return {
+      status: 'error',
+      httpStatus: 0,
+      reason,
+      blocked: err instanceof BlockedError,
+      redirected: err instanceof RedirectError || Boolean(err?.redirected),
+      publicRejected: err instanceof PublicFetchError,
+    };
   }
   if (!res.ok) {
     return { status: 'error', httpStatus: res.status, reason: `HTTP ${res.status}${res.statusText ? ' ' + res.statusText : ''}` };
@@ -263,11 +291,29 @@ async function tabSideProbe() {
   return out;
 }
 
+function originOf(url) {
+  try {
+    const origin = new URL(url).origin;
+    return origin && origin !== 'null' ? origin : '';
+  } catch {
+    return '';
+  }
+}
+
 /** Runs inside the page an image was collected from. Must be self-contained. */
-async function tabSideFetch(url) {
+async function tabSideFetch(url, expectedOrigin, noRedirect = false) {
+  if (!expectedOrigin || expectedOrigin === 'null' || location.origin !== expectedOrigin) {
+    return { error: 'Origin mismatch: the tab navigated away from the originating site' };
+  }
   const out = {};
   try {
-    const res = await fetch(url, { credentials: 'include', cache: 'force-cache' });
+    const init = { credentials: 'include', cache: 'force-cache' };
+    if (noRedirect) init.redirect = 'manual';
+    const res = await fetch(url, init);
+    if (res.type === 'opaqueredirect') {
+      out.redirected = true;
+      return out;
+    }
     out.httpStatus = res.status;
     out.mime = res.headers.get('content-type') || '';
     if (res.ok) {
@@ -285,11 +331,15 @@ async function tabSideFetch(url) {
   return out;
 }
 
-async function fetchInTab(tabId, url) {
-  if (typeof tabId !== 'number') return null;
+async function fetchInTab(tabId, url, expectedOrigin, { noRedirect = false } = {}) {
+  if (typeof tabId !== 'number' || !expectedOrigin) return null;
   try {
+    const tab = await chrome.tabs.get(tabId);
+    if (!tab || tab.discarded || tab.frozen) return null;
+    if (originOf(tab.url) !== expectedOrigin) return null;
+    if (tab.pendingUrl && originOf(tab.pendingUrl) !== expectedOrigin) return null;
     const [injection] = await withTimeout(
-      chrome.scripting.executeScript({ target: { tabId }, func: tabSideFetch, args: [url] }),
+      chrome.scripting.executeScript({ target: { tabId }, func: tabSideFetch, args: [url, expectedOrigin, noRedirect] }),
       PROBE_TIMEOUT_MS,
     );
     return injection?.result ?? null;
