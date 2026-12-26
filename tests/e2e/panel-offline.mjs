@@ -50,14 +50,17 @@ large.write('free', 28, 'latin1');
 
 let flakyMode = 'ok';
 const flakyPending = [];
+const sendFlakyError = (res) => {
+  res.writeHead(500, { 'content-type': 'text/html' });
+  res.end('<!doctype html><title>flaky.png</title>');
+};
 const releaseFlaky = (mode) => {
   flakyMode = mode;
   while (flakyPending.length) {
     const res = flakyPending.shift();
     if (res.destroyed) continue;
     if (mode === 'error') {
-      res.writeHead(500);
-      res.end();
+      sendFlakyError(res);
     } else {
       res.writeHead(200, { 'content-type': 'image/png' });
       res.end(images[0]);
@@ -77,10 +80,7 @@ const server = http.createServer((req, res) => {
       flakyPending.push(res);
       return;
     }
-    if (flakyMode === 'error') {
-      res.writeHead(500);
-      return res.end();
-    }
+    if (flakyMode === 'error') return sendFlakyError(res);
     res.writeHead(200, { 'content-type': 'image/png' });
     return res.end(images[0]);
   }
@@ -691,11 +691,19 @@ try {
 
   // ---------------------------------------------------------------- focus preservation on state change & indeterminate progressbar
   await size(360, 700);
-  flakyMode = 'hold';
+  // The tab gets its error page before the panel asks for the image. A tab that finishes loading
+  // after its tile has failed makes the panel try again by itself, which hides Retry.
+  flakyMode = 'error';
   const flakyTabIndex = await sw.evaluate(async (w, url) => {
-    const tab = await chrome.tabs.create({ windowId: w, url, active: false });
-    return tab.index;
+    const { id, index } = await chrome.tabs.create({ windowId: w, url, active: false });
+    const until = Date.now() + 10000;
+    while ((await chrome.tabs.get(id)).status !== 'complete') {
+      if (Date.now() > until) throw new Error('The flaky.png tab did not finish loading.');
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    return index;
   }, windowId, `${BASE}/flaky.png`);
+  flakyMode = 'hold';
   await highlight([0, flakyTabIndex]);
   await panel.waitForFunction(() => document.querySelectorAll('#grid .tile').length === 2
     && document.querySelector('#grid .tile:nth-child(2)').classList.contains('loading'), { timeout: 10000 });
