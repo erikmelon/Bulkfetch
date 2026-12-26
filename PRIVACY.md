@@ -13,13 +13,13 @@ Chrome shows permission warnings when you install Bulkfetch. Here is every permi
   - In collect mode, to handle Alt+clicks, draw numbered badges on the page, and read streamed video qualities while the side panel is open.
   - When a direct fetch fails, to fetch an item from inside its tab so the page's cookies and Chrome's cache apply, or to download a video file through an open tab of its site.
   - In VSCO gallery mode, to read the gallery's photo list from the open VSCO tab (and scroll the tab if the fallback is needed).
-- **Storage (`storage`):** Bulkfetch saves your naming settings locally in Chrome so you do not have to re-enter them each time you open the panel.
+- **Storage (`storage`):** Bulkfetch saves your naming and proxy fallback settings locally in Chrome so you do not have to re-enter them each time you open the panel.
 
 ## Data stored on your computer
 
 Bulkfetch stores only the small amount of local state needed for its features, and never sends it anywhere:
 
-- **Naming settings (`chrome.storage.local`):** Your prefix (for example `House`), separator, start number, and digit count are stored locally in `chrome.storage.local`.
+- **Panel settings (`chrome.storage.local`):** Your prefix (for example `House`), separator, start number, digit count, and the optional **Local proxy fallback** setting are stored locally in `chrome.storage.local`.
 - **Chosen folder (`IndexedDB`):** Your chosen destination folder handle is saved locally in IndexedDB (in the `tab-image-downloader` database, kept under the extension's original name so upgrades do not forget your folder). While a file is being written, Bulkfetch also keeps a temporary note of that file's name and folder handle so an empty unfinished file can be cleaned up if the panel closes mid-save.
 - **In memory only:** Loaded previews, collected items, and streamed video data are kept only in memory while the side panel is open and are cleared when it closes.
 
