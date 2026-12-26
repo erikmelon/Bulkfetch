@@ -7,7 +7,7 @@
 // whole seconds, file paths without an extension) and names the post only in
 // the id of the element around the player. Players are Media Source (blob:).
 // The page is www.tt.localhost and the CDN cdn.tt.localhost: one site, two origins.
-// Setup: npm install   Run: node collect-tabfetch-offline.mjs   (Windows: set CHROME_PATH)
+// Setup: npm install   Run: node collect-tabfetch-offline.mjs
 import puppeteer from 'puppeteer-core';
 import http from 'node:http';
 import crypto from 'node:crypto';

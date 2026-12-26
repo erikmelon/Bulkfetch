@@ -3,7 +3,7 @@
 // Made-up *.example names resolve to servers on this computer, and Chrome is
 // told to treat one of them as public. The other stands in for a router or a
 // local app: a check fails if it gets a request it should not get.
-// Setup: npm install   Run: node collect-private-offline.mjs   (Windows: set CHROME_PATH)
+// Setup: npm install && python3 make_fixtures.py   Run: node collect-private-offline.mjs
 import puppeteer from 'puppeteer-core';
 import http from 'node:http';
 import fs from 'node:fs/promises';

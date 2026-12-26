@@ -2,7 +2,7 @@
 // plays a file and it is collected like an image. Chrome records its own test
 // clips (MediaRecorder); a local server serves the page on localhost and the
 // files on 127.0.0.1, so they are cross-site as on social sites.
-// Setup: npm install   Run: node collect-video-offline.mjs   (Windows: set CHROME_PATH)
+// Setup: npm install && python3 make_fixtures.py   Run: node collect-video-offline.mjs
 import puppeteer from 'puppeteer-core';
 import http from 'node:http';
 import fs from 'node:fs/promises';
