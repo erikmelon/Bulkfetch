@@ -132,7 +132,7 @@ package.json             marks the repo as ES modules for Node tests
 
 ## Tests
 
-- **Unit tests** (naming, conflict handling, image and video type detection, VSCO parsing, collect-mode helpers, reading streamed videos' page data and picking the clicked one, streamed saves): `node --test tests/unit.test.mjs`. GitHub Actions runs them, and every offline browser test below, on each pull request and on pushes to `main`. The browser tests run there in the Chrome that comes with GitHub's Linux runner.
+- **Unit tests** (naming, conflict handling, image and video type detection, VSCO parsing, collect-mode helpers, reading streamed videos' page data and picking the clicked one, streamed saves): `node --test tests/unit.test.mjs`. GitHub Actions runs them, and every offline browser test below, on each pull request and on pushes to `main`. The browser tests run there in the Chrome that comes with GitHub's Linux runner, or its macOS runner for the two that record AAC sound, which Chrome on Linux can't do.
 - **End-to-end:** needs Node 22.12 or later. In `tests/e2e`, run `npm install`, then `python3 make_fixtures.py`, then `node e2e.mjs`.
   - The test starts a local image server. It launches Chrome headless, with a throwaway profile and the extension loaded.
   - **Which Chrome:** the first one installed among Google Chrome, Chrome Beta, Chrome Dev and Chrome Canary in `/Applications`. To test a different one, set `CHROME_PATH`, for example:

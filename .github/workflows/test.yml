@@ -29,6 +29,7 @@ jobs:
       - run: node tools/check-guardrails.mjs
 
   # Lists the offline suites from the files, so a new one runs without a change here.
+  # Suites that record AAC sound (mp4a) run on macOS: Chrome on Linux can't encode it.
   browser-suites:
     name: List browser suites
     runs-on: ubuntu-latest
@@ -41,17 +42,22 @@ jobs:
           persist-credentials: false
       - id: list
         working-directory: tests/e2e
-        run: echo "suites=$(ls e2e.mjs *-offline.mjs | jq -Rnc '[inputs]')" >> "$GITHUB_OUTPUT"
+        run: |
+          items=$(for suite in e2e.mjs *-offline.mjs; do
+            if grep -q mp4a "$suite"; then os=macos-latest; else os=ubuntu-latest; fi
+            printf '{"suite":"%s","os":"%s"},' "$suite" "$os"
+          done)
+          echo "suites=[${items%,}]" >> "$GITHUB_OUTPUT"
 
   browser:
     name: Browser (${{ matrix.suite }})
     needs: browser-suites
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        suite: ${{ fromJSON(needs.browser-suites.outputs.suites) }}
+        include: ${{ fromJSON(needs.browser-suites.outputs.suites) }}
     defaults:
       run:
         working-directory: tests/e2e
