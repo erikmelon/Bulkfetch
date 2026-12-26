@@ -3,7 +3,7 @@
 // server makes its own images, and one large file it sends slowly.
 // [guard] checks behaviour the panel had before its redesign in 1.7.0, [new]
 // what came with the redesign.
-// Setup: npm install   Run: node panel-offline.mjs   (Windows: set CHROME_PATH)
+// Setup: npm install   Run: node panel-offline.mjs
 import puppeteer from 'puppeteer-core';
 import http from 'node:http';
 import fs from 'node:fs/promises';

@@ -1,7 +1,7 @@
 // Offline end-to-end test of tabs that show a video file. Chrome records its
 // own test clips (MP4 and WebM, with MediaRecorder); a local server serves
 // them with Range support next to an image and a normal page.
-// Setup: npm install   Run: node video-tabs-offline.mjs   (Windows: set CHROME_PATH)
+// Setup: npm install && python3 make_fixtures.py   Run: node video-tabs-offline.mjs
 import puppeteer from 'puppeteer-core';
 import http from 'node:http';
 import fs from 'node:fs/promises';
