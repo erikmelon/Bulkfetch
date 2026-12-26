@@ -85,8 +85,9 @@ extension/               ← load this folder in chrome://extensions
   background.js          opens the side panel when the icon is clicked, and answers the tiles' requests for video previews
   sidepanel/             the UI (HTML, CSS, JS)
   lib/naming.js          file names, conflicts, "continue numbering"
-  lib/imagetype.js       detects the real image type from the bytes
-  lib/loader.js          fetches a tab's image (directly, then from inside the tab)
+  lib/imagetype.js       detects the real image and video type from the file's bytes
+  lib/loader.js          fetches images and videos for tab mode and collect mode
+  lib/collect-url.js     collect mode: validates URLs and blocks local or private-network hosts from public pages
   lib/preview.js         plays a collected video in its tile without following redirects
   lib/tabfetch.js        downloads a file through a page of its site, for files only given to that site's own pages
   lib/mux.js             joins a streamed video's picture and sound files into one MP4
@@ -104,6 +105,12 @@ docs/                    the website, served by GitHub Pages
 tools/icons/             the icon drawings: one for 48 and 128 px, one each for 32 and 16 px
 tools/make_icons.mjs     renders them to extension/icons (needs Chrome)
 tools/collect-probe.js   console script: lists every size a page offers for an Alt+clicked image
+tools/video-probe.js     console script: inspects video elements, fetched media files, and page-data quality lists
+CHANGELOG.md             release history
+GLOSSARY.md              terms used for what the side panel shows and saves
+LICENSE                  GNU General Public License v3.0
+package.json             marks the repo as ES modules for Node tests
+.github/workflows/test.yml  CI workflow: runs unit tests on pull requests and pushes to main
 ```
 
 ## Tests
@@ -161,7 +168,7 @@ tools/collect-probe.js   console script: lists every size a page offers for an A
 - **Behind a proxy** on your own computer or private network, Chrome counts every connection as private, so collect mode fails closed by default (only files the page itself can read without redirecting still load). Turn on **Local proxy fallback** in **Settings** to let collect mode fetch files without cookies; links that redirect still fail because Chrome can't confirm where they lead — open such a file in a tab of its own and save it from there.
 - **VSCO videos** are not downloaded yet, only counted. **Private VSCO content** is not supported: VSCO mode reads what the gallery shows to anyone.
 - **VSCO rate limits.** Very large galleries take a while (14 photos per page, 400 ms apart). If VSCO starts refusing requests, the rest is collected by scrolling the page.
-- Picking images out of normal web pages, opening tabs automatically, and converting formats are out of scope.
+- Scraping whole sites, opening tabs automatically, and converting formats are out of scope.
 
 ## License
 
