@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.11.0 — 2026-12-26
+
+- **New: Pick from page.** Collect images and videos with the keyboard, without Alt+click. **Pick from page** in the panel lists the images and videos on the active page. Moving through the list highlights each one on the page, and Space or Enter adds or removes it. The list follows you to other tabs and pages, and **Refresh list** scans again. Thumbnails load without cookies and without following redirects.
+- **Screen readers:**
+  - The panel now announces file name warnings, a tile's new place when you move it with Alt + arrow keys, **Reset order**, and when a VSCO gallery has to be read by scrolling. Messages from collect mode on the page are announced too. The page itself can't read them.
+  - In the grid, the tick box and **Retry** button are now reached directly, and each one names its item. Focus stays on the same tile when it finishes loading, fails or is tried again.
+  - The download progress bar now gives its progress to screen readers.
+- **Faster collecting:** Alt+click checks the largest size a page offers first, instead of loading every size. If that size fails, stalls or is smaller than claimed, the others are checked, within the same 15 seconds as before.
+- **Safer loading from selected tabs:**
+  - A public link in a tab can no longer redirect the extension to an address on your own computer or private network. This also covers video previews.
+  - Behind a proxy on your own computer or private network, images and videos in tabs load through the tab itself. Videos loaded this way have no preview in the panel.
+- **Clearer wording:** if you Alt+click while a VSCO gallery is open in the panel, the message now says "VSCO gallery" instead of "VSCO mode".
+- No new permissions.
+- **Tests:** the new `collect-keyboard-offline.mjs` has 21 checks. `panel-offline.mjs` now has 60, `collect-offline.mjs` 41 and `collect-private-offline.mjs` 14, and there are 142 unit tests.
+
 ## 1.10.0 — 2026-12-26
 
 - **New setting for people behind a local proxy: Local proxy fallback.** Behind a proxy on your own computer or private network, collect mode now only loads files the page itself can read, unless you turn this on. It's off by default, because it skips Chrome's check that a file comes from a public address. With it on, files load without cookies, and links that redirect still fail.
