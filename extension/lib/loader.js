@@ -48,7 +48,7 @@ export async function loadTabImage(tab) {
   if (direct.status === 'ready') return isHttp ? playable(direct, false) : direct;
   if (direct.blocked || direct.redirected) return { status: 'error', reason: direct.reason };
 
-  const probe = await probeInTab(tab.id, { noRedirect: Boolean(direct.publicRejected) });
+  const probe = await runInTab(tab.id, { noRedirect: Boolean(direct.publicRejected) });
   if (probe) {
     if (probe.redirected) return { status: 'error', reason: TAB_REDIRECT_BLOCKED_REASON };
     if (isVideoMime(probe.contentType)) {
@@ -66,10 +66,8 @@ export async function loadTabImage(tab) {
     }
     if (isImageMime(probe.contentType)) {
       if (probe.dataUrl) {
-        const blob = await (await fetch(probe.dataUrl)).blob();
-        const head = new Uint8Array(await blob.slice(0, 1024).arrayBuffer());
-        const type = resolveType(head, probe.mime || probe.contentType);
-        if (type.isImage) return ready(blob, type.mime, 'tab');
+        const decoded = await decodeTabDataUrl(probe.dataUrl, probe.mime || probe.contentType);
+        if (decoded.status === 'ready') return decoded;
       }
       return { status: 'error', reason: describeFailure(url, direct, probe) };
     }
@@ -123,15 +121,9 @@ export async function loadImageUrl(url, page, kind, { allowLocalProxyFallback = 
     if (noRedirect) return { status: 'error', reason: second.reason };
     return { status: 'error', reason: `${second.reason}. Downloading it through the page failed too: ${throughPage.reason}` };
   }
-  const inTab = await fetchInTab(page.id, url, originOf(page?.url), { noRedirect });
+  const inTab = await runInTab(page.id, { url, expectedOrigin: originOf(page?.url), noRedirect });
   if (inTab?.redirected) return { status: 'error', reason: REDIRECT_BLOCKED_REASON };
-  if (inTab?.dataUrl) {
-    const blob = await (await fetch(inTab.dataUrl)).blob();
-    const head = new Uint8Array(await blob.slice(0, 1024).arrayBuffer());
-    const type = resolveType(head, inTab.mime);
-    if (type.isImage) return ready(blob, type.mime, 'tab');
-    return notImage(type.mime);
-  }
+  if (inTab?.dataUrl) return decodeTabDataUrl(inTab.dataUrl, inTab.mime);
   if (direct.status === 'not-image') return notImage(direct.mime);
   return { status: 'error', reason: describeFailure(url, noRedirect ? second : direct, inTab) };
 }
@@ -277,37 +269,12 @@ async function fetchDirect(url, fetchFile = withoutCookies) {
   return ready(blob, type.mime, 'direct');
 }
 
-/**
- * Runs inside the tab. Must be self-contained: it is serialized and injected.
- * Returns the document's content type and, for an image, its bytes as a data URL.
- */
-async function tabSideProbe(noRedirect = false) {
-  const out = { contentType: document.contentType || '' };
-  if (!/^image\//i.test(out.contentType)) return out;
-  try {
-    // force-cache: reuse the bytes the tab already shows, even if the link has since expired.
-    const init = { credentials: 'include', cache: 'force-cache' };
-    if (noRedirect) init.redirect = 'manual';
-    const res = await fetch(location.href, init);
-    if (res.type === 'opaqueredirect') {
-      out.redirected = true;
-      return out;
-    }
-    out.httpStatus = res.status;
-    out.mime = res.headers.get('content-type') || '';
-    if (res.ok) {
-      const blob = await res.blob();
-      out.dataUrl = await new Promise((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(reader.result);
-        reader.onerror = () => reject(reader.error);
-        reader.readAsDataURL(blob);
-      });
-    }
-  } catch (err) {
-    out.error = String((err && err.message) || err);
-  }
-  return out;
+async function decodeTabDataUrl(dataUrl, fallbackMime) {
+  const blob = await (await fetch(dataUrl)).blob();
+  const head = new Uint8Array(await blob.slice(0, 1024).arrayBuffer());
+  const type = resolveType(head, fallbackMime);
+  if (type.isImage) return ready(blob, type.mime, 'tab');
+  return notImage(type.mime);
 }
 
 function originOf(url) {
@@ -319,16 +286,27 @@ function originOf(url) {
   }
 }
 
-/** Runs inside the page an image was collected from. Must be self-contained. */
-async function tabSideFetch(url, expectedOrigin, noRedirect = false) {
-  if (!expectedOrigin || expectedOrigin === 'null' || location.origin !== expectedOrigin) {
-    return { error: 'Origin mismatch: the tab navigated away from the originating site' };
+/**
+ * Runs inside the tab. Must be self-contained: it is serialized and injected.
+ * When `url` is null/omitted, probes the tab's document and fetches `location.href`
+ * for image documents; otherwise verifies `expectedOrigin` and fetches `url`.
+ */
+async function tabSideFetch(url = null, expectedOrigin = null, noRedirect = false) {
+  let out;
+  if (url == null) {
+    out = { contentType: document.contentType || '' };
+    if (!/^image\//i.test(out.contentType)) return out;
+  } else {
+    if (!expectedOrigin || expectedOrigin === 'null' || location.origin !== expectedOrigin) {
+      return { error: 'Origin mismatch: the tab navigated away from the originating site' };
+    }
+    out = {};
   }
-  const out = {};
   try {
+    // force-cache: reuse the bytes the tab already shows, even if the link has since expired.
     const init = { credentials: 'include', cache: 'force-cache' };
     if (noRedirect) init.redirect = 'manual';
-    const res = await fetch(url, init);
+    const res = await fetch(url ?? location.href, init);
     if (res.type === 'opaqueredirect') {
       out.redirected = true;
       return out;
@@ -350,37 +328,26 @@ async function tabSideFetch(url, expectedOrigin, noRedirect = false) {
   return out;
 }
 
-async function fetchInTab(tabId, url, expectedOrigin, { noRedirect = false } = {}) {
-  if (typeof tabId !== 'number' || !expectedOrigin) return null;
+async function runInTab(tabId, { url = null, expectedOrigin = null, noRedirect = false } = {}) {
+  if (typeof tabId !== 'number') return null;
+  if (url != null && !expectedOrigin) return null;
   try {
-    const tab = await chrome.tabs.get(tabId);
-    if (!tab || tab.discarded || tab.frozen) return null;
-    if (originOf(tab.url) !== expectedOrigin) return null;
-    if (tab.pendingUrl && originOf(tab.pendingUrl) !== expectedOrigin) return null;
+    if (url != null) {
+      const tab = await chrome.tabs.get(tabId);
+      if (!tab || tab.discarded || tab.frozen) return null;
+      if (originOf(tab.url) !== expectedOrigin) return null;
+      if (tab.pendingUrl && originOf(tab.pendingUrl) !== expectedOrigin) return null;
+    }
+    // Chrome can freeze background tabs; an injection into one may not return
+    // until the tab is unfrozen. Give up after a while so the tile can't stay
+    // "loading" forever. The user can press Retry.
     const [injection] = await withTimeout(
       chrome.scripting.executeScript({ target: { tabId }, func: tabSideFetch, args: [url, expectedOrigin, noRedirect] }),
       PROBE_TIMEOUT_MS,
     );
     return injection?.result ?? null;
   } catch {
-    // The tab was closed, navigated to a page extensions may not script, or is frozen.
-    return null;
-  }
-}
-
-async function probeInTab(tabId, { noRedirect = false } = {}) {
-  if (typeof tabId !== 'number') return null;
-  try {
-    // Chrome can freeze background tabs; an injection into one may not return
-    // until the tab is unfrozen. Give up after a while so the tile can't stay
-    // "loading" forever. The user can press Retry.
-    const [injection] = await withTimeout(
-      chrome.scripting.executeScript({ target: { tabId }, func: tabSideProbe, args: [noRedirect] }),
-      PROBE_TIMEOUT_MS,
-    );
-    return injection?.result ?? null;
-  } catch {
-    // Discarded, frozen or not-yet-loaded tab, an error page, or a page extensions may not script.
+    // Discarded, frozen or not-yet-loaded tab, navigated away, an error page, or a page extensions may not script.
     return null;
   }
 }

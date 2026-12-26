@@ -3116,7 +3116,7 @@ test('loader: loadTabImage behind a local proxy loads image and video tabs throu
       ...harness.chrome,
       scripting: {
         executeScript: async (details) => {
-          if (details.func?.name === 'tabSideProbe') {
+          if (details.func?.name === 'tabSideFetch') {
             return [{ result: { contentType: 'video/mp4' } }];
           }
           return origExec(details);
@@ -3899,6 +3899,107 @@ test('loader: loadImageUrl / fetchInTab enforces pre-injection and in-tab origin
     assert.equal(rOk.kind, 'image');
     assert.equal(rOk.source, 'tab');
     assert.equal(inTabFetchCalls, 1);
+  } finally {
+    globalThis.fetch = origFetch;
+    if (prevChrome === undefined) delete globalThis.chrome;
+    else globalThis.chrome = prevChrome;
+  }
+});
+
+test('loader: consolidated in-tab helper covers probe mode, URL fetch mode, non-image data-URL fallbacks, and self-contained serialization', async () => {
+  const prevChrome = globalThis.chrome;
+  const origFetch = globalThis.fetch;
+  const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]);
+  const htmlBytes = new TextEncoder().encode('<!doctype html><html><body>login</body></html>');
+  const toDataUrl = (bytes, mime) => `data:${mime};base64,${Buffer.from(bytes).toString('base64')}`;
+
+  try {
+    globalThis.fetch = async (url) => {
+      if (String(url).startsWith('data:')) return origFetch(url);
+      return new Response('forbidden', { status: 403, statusText: 'Forbidden' });
+    };
+
+    const injectedCalls = [];
+    let docContentType = 'image/png';
+    let tabLocation = new URL('https://source.example/photo.png');
+    let responseBytes = png;
+    let responseMime = 'image/png';
+    let fetchCalls = 0;
+
+    globalThis.chrome = {
+      tabs: {
+        get: async (id) => ({ id, url: tabLocation.href, discarded: false, frozen: false }),
+      },
+      scripting: {
+        executeScript: async ({ target, func, args = [] }) => {
+          injectedCalls.push({ tabId: target.tabId, funcName: func.name, args });
+          // Run serialized function in an isolated VM context with only browser globals.
+          const sandbox = {
+            document: { contentType: docContentType },
+            location: tabLocation,
+            FileReader: class {
+              readAsDataURL(blob) {
+                blob.arrayBuffer().then((buf) => {
+                  this.result = toDataUrl(new Uint8Array(buf), blob.type || responseMime);
+                  this.onload?.();
+                }, (err) => {
+                  this.error = err;
+                  this.onerror?.();
+                });
+              }
+            },
+            fetch: async (u, init = {}) => {
+              fetchCalls++;
+              return new Response(responseBytes, { status: 200, headers: { 'content-type': responseMime } });
+            },
+          };
+          const serialized = vm.runInNewContext(`(${func.toString()})`, sandbox);
+          return [{ result: await serialized(...args) }];
+        },
+      },
+    };
+
+    // 1. Probe mode (image document): loads via location.href and decodes to ready.
+    const probeImg = await loadTabImage({ id: 50, url: 'https://source.example/photo.png' });
+    assert.equal(probeImg.status, 'ready');
+    assert.equal(probeImg.kind, 'image');
+    assert.equal(probeImg.source, 'tab');
+    assert.equal(probeImg.mime, 'image/png');
+    assert.equal(fetchCalls, 1);
+    assert.equal(injectedCalls.at(-1).funcName, 'tabSideFetch');
+    assert.equal(injectedCalls.at(-1).args[0], null);
+
+    // 2. Probe mode (non-image document): returns early without invoking in-tab fetch.
+    docContentType = 'text/html';
+    const probeHtml = await loadTabImage({ id: 50, url: 'https://source.example/page' });
+    assert.equal(probeHtml.status, 'error'); // direct HTTP 403 triggers describeFailure
+    assert.equal(fetchCalls, 1);
+
+    // 3. URL fetch mode: fetches explicit URL with origin check and decodes to ready.
+    tabLocation = new URL('https://source.example/gallery');
+    const urlImg = await loadImageUrl('https://cdn.example/pic.png', { id: 50, url: 'https://source.example/gallery' }, 'image');
+    assert.equal(urlImg.status, 'ready');
+    assert.equal(urlImg.kind, 'image');
+    assert.equal(urlImg.source, 'tab');
+    assert.equal(fetchCalls, 2);
+    assert.equal(injectedCalls.at(-1).args[0], 'https://cdn.example/pic.png');
+    assert.equal(injectedCalls.at(-1).args[1], 'https://source.example');
+
+    // 4. Non-image data-URL fallback differences:
+    // HTML bytes returned inside a data URL fail sniffing.
+    // - loadTabImage must fall through to describeFailure -> status: 'error'
+    // - loadImageUrl must return notImage(type.mime) -> status: 'not-image'
+    docContentType = 'image/png';
+    responseBytes = htmlBytes;
+    responseMime = 'text/html';
+
+    const tabBadData = await loadTabImage({ id: 50, url: 'https://source.example/photo.png' });
+    assert.equal(tabBadData.status, 'error');
+    assert.match(tabBadData.reason, /HTTP 403/);
+
+    const urlBadData = await loadImageUrl('https://cdn.example/not-an-image', { id: 50, url: 'https://source.example/gallery' }, 'image');
+    assert.equal(urlBadData.status, 'not-image');
+    assert.equal(urlBadData.mime, 'text/html');
   } finally {
     globalThis.fetch = origFetch;
     if (prevChrome === undefined) delete globalThis.chrome;
