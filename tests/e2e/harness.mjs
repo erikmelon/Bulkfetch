@@ -181,6 +181,7 @@ export async function seedOpfsFolder(panel, folderName, settings, { clear = fals
       for await (const [entry] of dir.entries()) await dir.removeEntry(entry);
     }
     await new Promise((resolve, reject) => {
+      // Kept under the old extension name for backward compatibility with extension/lib/folder.js so existing users keep their saved folder.
       const r = indexedDB.open('tab-image-downloader', 1);
       r.onupgradeneeded = () => r.result.createObjectStore('handles');
       r.onsuccess = () => {

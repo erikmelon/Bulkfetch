@@ -1535,7 +1535,7 @@ function onCollectMessage(port, msg) {
   if (msg?.type === 'pick') {
     const refuse = (text) => port.postMessage({ type: 'refused', url: msg.url, text });
     if (state.busy) return refuse(BUSY_NOTE);
-    if (state.mode === 'vsco') return refuse('Leave VSCO mode in the panel first (Back to tabs).');
+    if (state.mode === 'vsco') return refuse('Leave the VSCO gallery in the panel first (Back to tabs).');
     const pageUrl = port.sender?.tab?.url || msg.pageUrl;
     if (!isAllowedCollectUrl(msg.url, pageUrl)) {
       return refuse('This address cannot be collected from this page.');

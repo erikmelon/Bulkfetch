@@ -10,7 +10,7 @@ import os from 'node:os';
 import { E2E_DIR, createRunner, launchExtension, nextFrame as waitNextFrame, openPanel, readOpfsHashes, recordClips, requireChrome, seedOpfsFolder, serveByteRange, sleep } from './harness.mjs';
 
 // Outside the repo: a synced folder (Dropbox) can lock a profile and fail the next run's cleanup.
-const PROFILE = path.join(os.tmpdir(), 'tab-image-downloader-profile-video');
+const PROFILE = path.join(os.tmpdir(), 'bulkfetch-profile-video');
 const SHOTS = path.join(E2E_DIR, 'shots');
 const CHROME = await requireChrome();
 const sha = (buf) => crypto.createHash('sha256').update(buf).digest('hex');

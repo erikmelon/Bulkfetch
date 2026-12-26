@@ -1,5 +1,5 @@
 {
-  "name": "tab-image-downloader-e2e",
+  "name": "bulkfetch-e2e",
   "private": true,
   "type": "module",
   "description": "End-to-end test for the extension; not part of the extension itself.",
