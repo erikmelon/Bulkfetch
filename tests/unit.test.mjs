@@ -361,9 +361,17 @@ import vm from 'node:vm';
 
 // The collector is a classic script for injection; outside an extension it
 // only exposes its pure helpers.
-const collectCtx = { URL };
+const collectCtx = { URL, setTimeout, clearTimeout };
 vm.runInNewContext(readFileSync(new URL('../extension/content/collect.js', import.meta.url), 'utf8'), collectCtx);
-const { parseSrcset, originalVariants, chooseLargest, videoFile } = collectCtx.TidCollectTest;
+const {
+  parseSrcset,
+  parseDescriptor,
+  originalVariants,
+  rankCandidates,
+  probeCandidates,
+  chooseLargest,
+  videoFile,
+} = collectCtx.TidCollectTest;
 const plain = (x) => JSON.parse(JSON.stringify(x));
 
 test('collect: srcset is split at URL starts, also without spaces and with commas in URLs', () => {
@@ -392,6 +400,220 @@ test('collect: the largest measured candidate wins; the shown one if none could 
   ]), 'b');
   assert.equal(pick([{ url: 'a', width: 0, height: 0 }, { url: 'b', width: 0, height: 0, shown: true }]), 'b');
   assert.equal(pick([]), undefined);
+});
+
+test('collect: parseDescriptor parses valid width and density descriptors and rejects invalid ones', () => {
+  assert.deepEqual(plain(parseDescriptor('1080w')), { type: 'w', value: 1080 });
+  assert.deepEqual(plain(parseDescriptor(' 2048W ')), { type: 'w', value: 2048 });
+  assert.deepEqual(plain(parseDescriptor('2x')), { type: 'x', value: 2 });
+  assert.deepEqual(plain(parseDescriptor('1.5X')), { type: 'x', value: 1.5 });
+  assert.deepEqual(plain(parseDescriptor('.5x')), { type: 'x', value: 0.5 });
+  for (const bad of ['', null, undefined, '0w', '0x', '-100w', '100px', 'abc', '1.5w']) {
+    assert.equal(parseDescriptor(bad), null, `expected null for ${String(bad)}`);
+  }
+});
+
+test('collect: rankCandidates orders originals, then w desc, then x desc, then undescribed, preserving ties', () => {
+  const ranked = plain(rankCandidates([
+    { url: 'https://cdn.test/plain.jpg', descriptor: '' },
+    { url: 'https://cdn.test/d1.jpg', descriptor: '1x' },
+    { url: 'https://cdn.test/w720.jpg', descriptor: '720w' },
+    { url: 'https://cdn.test/w2048.avif', descriptor: '2048w' },
+    { url: 'https://cdn.test/d2.jpg', descriptor: '2x' },
+    { url: 'https://cdn.test/w2048.webp', descriptor: '2048w' },
+    { url: 'https://cdn.test/orig.jpg', descriptor: '', original: true },
+  ]));
+  assert.deepEqual(ranked.map((c) => c.url), [
+    'https://cdn.test/orig.jpg',
+    'https://cdn.test/w2048.avif',
+    'https://cdn.test/w2048.webp',
+    'https://cdn.test/w720.jpg',
+    'https://cdn.test/d2.jpg',
+    'https://cdn.test/d1.jpg',
+    'https://cdn.test/plain.jpg',
+  ]);
+});
+
+test('collect: already-measured currentSrc short-circuits with zero probes when it is alone or meets top w', async () => {
+  let calls = 0;
+  const measure = async () => { calls++; };
+
+  const single = [{ url: 'https://cdn.test/only.jpg', shown: true, width: 1200, height: 900 }];
+  const bestSingle = await probeCandidates(single, measure);
+  assert.equal(bestSingle.url, 'https://cdn.test/only.jpg');
+  assert.equal(calls, 0);
+
+  const responsive = [
+    { url: 'https://cdn.test/480.jpg', descriptor: '480w', width: 0, height: 0 },
+    { url: 'https://cdn.test/1080.jpg', descriptor: '1080w', width: 0, height: 0 },
+    { url: 'https://cdn.test/2048.jpg', descriptor: '2048w', shown: true, width: 2048, height: 1536 },
+  ];
+  const bestResp = await probeCandidates(responsive, measure);
+  assert.equal(bestResp.url, 'https://cdn.test/2048.jpg');
+  assert.equal(calls, 0);
+});
+
+test('collect: 6-width srcset invokes measurement once instead of six times', async () => {
+  const probed = [];
+  const sizes = new Map([
+    ['https://cdn.test/320.jpg', [320, 240]],
+    ['https://cdn.test/480.jpg', [480, 360]],
+    ['https://cdn.test/720.jpg', [720, 540]],
+    ['https://cdn.test/1080.jpg', [1080, 810]],
+    ['https://cdn.test/1440.jpg', [1440, 1080]],
+    ['https://cdn.test/2048.jpg', [2048, 1536]],
+  ]);
+  const candidates = [320, 480, 720, 1080, 1440, 2048].map((w) => ({
+    url: `https://cdn.test/${w}.jpg`,
+    descriptor: `${w}w`,
+    shown: w === 480,
+    width: w === 480 ? 480 : 0,
+    height: w === 480 ? 360 : 0,
+  }));
+  const best = await probeCandidates(candidates, async (c) => {
+    probed.push(c.url);
+    const [w, h] = sizes.get(c.url);
+    c.width = w;
+    c.height = h;
+  });
+  assert.equal(best.url, 'https://cdn.test/2048.jpg');
+  assert.deepEqual(probed, ['https://cdn.test/2048.jpg']);
+});
+
+test('collect: VSCO originalVariants probes first and falls back to srcset on failure', async () => {
+  const probedOk = [];
+  const makeCandidates = () => [
+    { url: 'https://im.vsco.co/1/abc/photo.jpg?w=480', descriptor: '480w', shown: true, width: 480, height: 600 },
+    { url: 'https://im.vsco.co/1/abc/photo.jpg?w=1080', descriptor: '1080w', width: 0, height: 0 },
+    { url: 'https://im.vsco.co/1/abc/photo.jpg', descriptor: '', original: true, width: 0, height: 0 },
+  ];
+
+  const okBest = await probeCandidates(makeCandidates(), async (c) => {
+    probedOk.push(c.url);
+    if (c.original) { c.width = 2400; c.height = 3000; }
+  });
+  assert.equal(okBest.url, 'https://im.vsco.co/1/abc/photo.jpg');
+  assert.deepEqual(probedOk, ['https://im.vsco.co/1/abc/photo.jpg']);
+
+  const probedFallback = [];
+  const fbBest = await probeCandidates(makeCandidates(), async (c) => {
+    probedFallback.push(c.url);
+    if (!c.original) { c.width = 1080; c.height = 1350; }
+  });
+  assert.equal(fbBest.url, 'https://im.vsco.co/1/abc/photo.jpg?w=1080');
+  assert.deepEqual(probedFallback, [
+    'https://im.vsco.co/1/abc/photo.jpg',
+    'https://im.vsco.co/1/abc/photo.jpg?w=1080',
+  ]);
+});
+
+test('collect: tied top w descriptors fall back across formats, and undescribed sets measure all candidates', async () => {
+  const probedPic = [];
+  const picBest = await probeCandidates([
+    { url: 'https://cdn.test/p.avif', descriptor: '2048w', width: 0, height: 0 },
+    { url: 'https://cdn.test/p.webp', descriptor: '2048w', width: 0, height: 0 },
+    { url: 'https://cdn.test/p.jpg', descriptor: '2048w', width: 0, height: 0 },
+    { url: 'https://cdn.test/p-480.jpg', descriptor: '480w', shown: true, width: 480, height: 360 },
+  ], async (c) => {
+    probedPic.push(c.url);
+    if (c.url.endsWith('.webp')) { c.width = 2048; c.height = 1536; }
+  });
+  assert.equal(picBest.url, 'https://cdn.test/p.webp');
+  assert.deepEqual(probedPic, ['https://cdn.test/p.avif', 'https://cdn.test/p.webp']);
+
+  const probedBg = [];
+  const bgBest = await probeCandidates([
+    { url: 'https://cdn.test/bg1.jpg', descriptor: '', shown: true, width: 0, height: 0 },
+    { url: 'https://cdn.test/bg2.jpg', descriptor: '', width: 0, height: 0 },
+  ], async (c) => {
+    probedBg.push(c.url);
+    if (c.url.endsWith('bg1.jpg')) { c.width = 600; c.height = 400; }
+    else { c.width = 1600; c.height = 1200; }
+  });
+  assert.equal(bgBest.url, 'https://cdn.test/bg2.jpg');
+  assert.equal(probedBg.length, 2);
+});
+
+test('collect: wrong w and x descriptors keep checking remaining candidates so the real largest wins', async () => {
+  // Top 2048w candidate lies and is actually 400x300; 720w is actually 1600x1200.
+  const probedW = [];
+  const bestW = await probeCandidates([
+    { url: 'https://cdn.test/a.jpg', descriptor: '480w', shown: true, width: 480, height: 360 },
+    { url: 'https://cdn.test/b.jpg', descriptor: '720w', width: 0, height: 0 },
+    { url: 'https://cdn.test/c.jpg', descriptor: '2048w', width: 0, height: 0 },
+  ], async (c) => {
+    probedW.push(c.url);
+    if (c.url.endsWith('c.jpg')) { c.width = 400; c.height = 300; }
+    if (c.url.endsWith('b.jpg')) { c.width = 1600; c.height = 1200; }
+  });
+  assert.equal(bestW.url, 'https://cdn.test/b.jpg');
+  assert.deepEqual(probedW, ['https://cdn.test/c.jpg', 'https://cdn.test/b.jpg']);
+
+  // Already-measured currentSrc claims 2048w but is actually 320x240: must not short-circuit.
+  const probedShown = [];
+  const bestShown = await probeCandidates([
+    { url: 'https://cdn.test/fake-big.jpg', descriptor: '2048w', shown: true, width: 320, height: 240 },
+    { url: 'https://cdn.test/real-big.jpg', descriptor: '1080w', width: 0, height: 0 },
+  ], async (c) => {
+    probedShown.push(c.url);
+    c.width = 1400;
+    c.height = 1050;
+  });
+  assert.equal(bestShown.url, 'https://cdn.test/real-big.jpg');
+  assert.deepEqual(probedShown, ['https://cdn.test/real-big.jpg']);
+
+  // 2x candidate is smaller than 1x currentSrc: must keep checking remaining candidates.
+  const probedX = [];
+  const bestX = await probeCandidates([
+    { url: 'https://cdn.test/1x.jpg', descriptor: '1x', shown: true, width: 800, height: 600 },
+    { url: 'https://cdn.test/2x.jpg', descriptor: '2x', width: 0, height: 0 },
+    { url: 'https://cdn.test/fallback.jpg', descriptor: '', width: 0, height: 0 },
+  ], async (c) => {
+    probedX.push(c.url);
+    if (c.url.endsWith('2x.jpg')) { c.width = 500; c.height = 375; }
+    if (c.url.endsWith('fallback.jpg')) { c.width = 1800; c.height = 1350; }
+  });
+  assert.equal(bestX.url, 'https://cdn.test/fallback.jpg');
+  assert.deepEqual(probedX, ['https://cdn.test/2x.jpg', 'https://cdn.test/fallback.jpg']);
+});
+
+test('collect: stuck top candidate does not hold up the pick and total wait never exceeds timeoutMs', async () => {
+  const probed = [];
+  let abortedStuck = false;
+  const t0 = Date.now();
+  const best = await probeCandidates([
+    { url: 'https://cdn.test/480.jpg', descriptor: '480w', shown: true, width: 480, height: 360 },
+    { url: 'https://cdn.test/1080.jpg', descriptor: '1080w', width: 0, height: 0 },
+    { url: 'https://cdn.test/2048.jpg', descriptor: '2048w', width: 0, height: 0 },
+  ], (c, token) => {
+    probed.push(c.url);
+    if (c.url.endsWith('2048.jpg')) {
+      return new Promise((resolve) => {
+        token.onAbort(() => { abortedStuck = true; resolve(); });
+      });
+    }
+    c.width = 1080;
+    c.height = 810;
+    return Promise.resolve();
+  }, { timeoutMs: 400, stallMs: 40 });
+  const elapsed = Date.now() - t0;
+  assert.equal(best.url, 'https://cdn.test/1080.jpg');
+  assert.deepEqual(probed, ['https://cdn.test/2048.jpg', 'https://cdn.test/1080.jpg']);
+  assert.equal(abortedStuck, true);
+  assert.ok(elapsed < 250, `expected stuck fallback well under timeoutMs, got ${elapsed}ms`);
+
+  // When every candidate hangs, total wait is capped by timeoutMs (not timeoutMs per candidate)
+  // and chooseLargest still returns the shown candidate.
+  const t1 = Date.now();
+  const hungBest = await probeCandidates([
+    { url: 'https://cdn.test/h1.jpg', descriptor: '2048w', width: 0, height: 0 },
+    { url: 'https://cdn.test/h2.jpg', descriptor: '1440w', width: 0, height: 0 },
+    { url: 'https://cdn.test/h3.jpg', descriptor: '1080w', width: 0, height: 0 },
+    { url: 'https://cdn.test/shown.jpg', descriptor: '480w', shown: true, width: 0, height: 0 },
+  ], (_c, token) => new Promise((resolve) => { token.onAbort(resolve); }), { timeoutMs: 90, stallMs: 30 });
+  const hungElapsed = Date.now() - t1;
+  assert.equal(hungBest.url, 'https://cdn.test/shown.jpg');
+  assert.ok(hungElapsed < 220, `expected total wait bounded by timeoutMs, got ${hungElapsed}ms`);
 });
 
 test('collect: a video playing a file gives that file, also when it has other <source> files', () => {
@@ -2663,6 +2885,58 @@ test('collect: only the user\'s own Alt+click collects; events a page makes are 
   await sleepMs(20);
   assert.equal(swallowed, 2);
   assert.deepEqual(h.posted.map((m) => [m.type, m.url]), [['pick', 'https://cdn.test/a.jpg']]);
+});
+
+test('collect DOM: reuses decoded naturalWidth/naturalHeight and probes only the top srcset candidate', async () => {
+  const h = createCollectHarness();
+  const loadedUrls = [];
+  const sizes = new Map([
+    ['https://cdn.test/p-2048.jpg', [2048, 1536]],
+    ['https://cdn.test/p-1440.jpg', [1440, 1080]],
+    ['https://cdn.test/p-1080.jpg', [1080, 810]],
+    ['https://cdn.test/p-720.jpg', [720, 540]],
+    ['https://cdn.test/p-480.jpg', [480, 360]],
+    ['https://cdn.test/p-320.jpg', [320, 240]],
+  ]);
+  h.ctx.Image = class TrackingImage {
+    set src(u) {
+      this._src = u;
+      if (!u) return;
+      loadedUrls.push(u);
+      const dims = sizes.get(u);
+      if (dims) {
+        [this.naturalWidth, this.naturalHeight] = dims;
+        queueMicrotask(() => this.onload?.());
+      } else {
+        queueMicrotask(() => this.onerror?.());
+      }
+    }
+  };
+
+  // Single already-loaded <img>: 0 network probes, DOM dimensions reused.
+  const single = new h.MockImageElement('https://cdn.test/only.jpg', { left: 10, top: 10, width: 180, height: 120 });
+  single.complete = true;
+  single.naturalWidth = 1200;
+  single.naturalHeight = 900;
+  h.setElementsAtPoint(() => [single]);
+  const pick1 = await h.pickElement(single);
+  assert.equal(pick1.url, 'https://cdn.test/only.jpg');
+  assert.equal(pick1.width, 1200);
+  assert.equal(pick1.height, 900);
+  assert.deepEqual(loadedUrls, []);
+
+  // 6-width srcset with currentSrc already decoded at 480w: probes only 2048w.
+  const resp = new h.MockImageElement('https://cdn.test/p-480.jpg', { left: 10, top: 10, width: 180, height: 120 });
+  resp.setAttribute('srcset', [320, 480, 720, 1080, 1440, 2048].map((w) => `https://cdn.test/p-${w}.jpg ${w}w`).join(', '));
+  resp.complete = true;
+  resp.naturalWidth = 480;
+  resp.naturalHeight = 360;
+  h.setElementsAtPoint(() => [resp]);
+  const pick2 = await h.pickElement(resp);
+  assert.equal(pick2.url, 'https://cdn.test/p-2048.jpg');
+  assert.equal(pick2.width, 2048);
+  assert.equal(pick2.height, 1536);
+  assert.deepEqual(loadedUrls, ['https://cdn.test/p-2048.jpg']);
 });
 
 test('preview: a collected video plays through the extension, with cookies only when its link needs them', async () => {

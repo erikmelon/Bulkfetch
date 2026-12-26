@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Faster collecting for responsive images:** Alt+click now reuses the size of an image the page has already loaded and checks the largest advertised size first instead of loading every listed size. If a size fails, stalls, or turns out smaller than claimed, the remaining sizes are checked within the same 15-second limit so you still get the largest image the page offers.
+
 ## 1.10.0 — 2026-12-26
 
 - **New setting for people behind a local proxy: Local proxy fallback.** Behind a proxy on your own computer or private network, collect mode now only loads files the page itself can read, unless you turn this on. It's off by default, because it skips Chrome's check that a file comes from a public address. With it on, files load without cookies, and links that redirect still fail.

@@ -179,6 +179,263 @@
     return best;
   }
 
+  const MEASURE_TIMEOUT_MS = 15_000;
+  const PROBE_STALL_MS = 3_000;
+  const DESCRIPTOR_TOLERANCE = 0.9;
+
+  /**
+   * Parses a srcset width ('1080w') or pixel density ('2x') descriptor.
+   * @returns {{type: 'w'|'x', value: number} | null}
+   */
+  function parseDescriptor(descriptor) {
+    const s = String(descriptor || '').trim();
+    if (!s) return null;
+    const wm = /^(\d+)w$/i.exec(s);
+    if (wm) {
+      const value = Number(wm[1]);
+      return value > 0 ? { type: 'w', value } : null;
+    }
+    const xm = /^(\d+(?:\.\d+)?|\.\d+)x$/i.exec(s);
+    if (xm) {
+      const value = Number(xm[1]);
+      return Number.isFinite(value) && value > 0 ? { type: 'x', value } : null;
+    }
+    return null;
+  }
+
+  /**
+   * Orders candidates best-first: originalVariants entries first, width (w)
+   * descriptors descending, density (x) descriptors descending, and undescribed
+   * URLs last. Ties preserve input order.
+   */
+  function rankCandidates(candidates) {
+    const rankOf = (c) => {
+      if (c.original) return { tier: 0, value: 0 };
+      const d = parseDescriptor(c.descriptor);
+      if (d?.type === 'w') return { tier: 1, value: d.value };
+      if (d?.type === 'x') return { tier: 2, value: d.value };
+      return { tier: 3, value: 0 };
+    };
+    return [...candidates].sort((a, b) => {
+      const ra = rankOf(a);
+      const rb = rankOf(b);
+      if (ra.tier !== rb.tier) return ra.tier - rb.tier;
+      return rb.value - ra.value;
+    });
+  }
+
+  function createCancelToken() {
+    const listeners = [];
+    return {
+      aborted: false,
+      onAbort(fn) {
+        if (this.aborted) fn();
+        else listeners.push(fn);
+      },
+      abort() {
+        if (this.aborted) return;
+        this.aborted = true;
+        for (const fn of listeners.splice(0)) fn();
+      },
+    };
+  }
+
+  /**
+   * Probes ranked unmeasured candidates with a single total timeout budget and
+   * stall fallback, reusing already-measured dimensions and double-checking
+   * wrong descriptors against measured sizes before selecting with chooseLargest.
+   */
+  function probeCandidates(candidates, measureFn, opts = {}) {
+    const list = Array.isArray(candidates) ? candidates : [];
+    if (!list.length) return Promise.resolve(null);
+
+    const timeoutMs = opts.timeoutMs ?? MEASURE_TIMEOUT_MS;
+    const stallMs = opts.stallMs ?? PROBE_STALL_MS;
+    const now = opts.now ?? Date.now;
+    const setTimer = opts.setTimeout ?? (typeof setTimeout === 'function' ? setTimeout : null);
+    const clearTimer = opts.clearTimeout ?? (typeof clearTimeout === 'function' ? clearTimeout : null);
+
+    const ranked = rankCandidates(list);
+    const isMeasured = (c) => c.width > 0 && c.height > 0;
+    const area = (c) => (isMeasured(c) ? c.width * c.height : 0);
+    const hasMeasured = () => ranked.some(isMeasured);
+    const maxMeasuredArea = (exclude) => {
+      let best = 0;
+      for (const c of ranked) {
+        if (c !== exclude && isMeasured(c)) {
+          const a = area(c);
+          if (a > best) best = a;
+        }
+      }
+      return best;
+    };
+
+    const matchesOwnClaim = (c) => {
+      if (!isMeasured(c)) return false;
+      if (area(c) < maxMeasuredArea(c)) return false;
+      const d = parseDescriptor(c.descriptor);
+      if (d?.type === 'w' && c.width < d.value * DESCRIPTOR_TOLERANCE) return false;
+      if (d?.type === 'x') {
+        for (const o of ranked) {
+          if (o === c || !isMeasured(o)) continue;
+          const od = parseDescriptor(o.descriptor);
+          if (od?.type === 'x') {
+            const expectedWidth = o.width * (d.value / od.value);
+            if (c.width < expectedWidth * DESCRIPTOR_TOLERANCE) return false;
+            if (od.value < d.value && area(c) <= area(o)) return false;
+          }
+        }
+      }
+      return true;
+    };
+
+    const canStopWith = (c, remaining) => {
+      if (!matchesOwnClaim(c)) return false;
+      const d = parseDescriptor(c.descriptor);
+      if (!c.original && !d) return remaining.length === 0;
+      for (const r of remaining) {
+        if (r.original && !c.original) return false;
+        const rd = parseDescriptor(r.descriptor);
+        if (rd?.type === 'w' && c.width < rd.value) return false;
+        if (d?.type === 'x' && rd?.type === 'x' && rd.value > d.value) return false;
+      }
+      return true;
+    };
+
+    const unmeasured = ranked.filter((c) => !isMeasured(c));
+    if (!unmeasured.length) return Promise.resolve(chooseLargest(list));
+
+    const alreadyMeasured = ranked.filter(isMeasured);
+    let suspect = false;
+    for (const c of alreadyMeasured) {
+      if (parseDescriptor(c.descriptor) && !matchesOwnClaim(c)) suspect = true;
+    }
+    if (!suspect && alreadyMeasured.some((c) => canStopWith(c, unmeasured))) {
+      return Promise.resolve(chooseLargest(list));
+    }
+
+    const hasRankedSignal = ranked.some((c) => c.original || parseDescriptor(c.descriptor));
+    const deadline = now() + timeoutMs;
+    const remainingMs = () => Math.max(0, deadline - now());
+
+    const waitRace = (promise, ms) => new Promise((resolve) => {
+      if (!setTimer || !clearTimer || !Number.isFinite(ms)) {
+        promise.then(() => resolve(true));
+        return;
+      }
+      if (ms <= 0) return resolve(false);
+      let done = false;
+      const t = setTimer(() => {
+        if (done) return;
+        done = true;
+        resolve(false);
+      }, ms);
+      promise.then(() => {
+        if (done) return;
+        done = true;
+        clearTimer(t);
+        resolve(true);
+      });
+    });
+
+    const token = createCancelToken();
+    const inFlight = new Set();
+    const startProbe = (c) => {
+      let raw;
+      try { raw = measureFn(c, token); } catch { raw = Promise.resolve(); }
+      const p = (raw && typeof raw.then === 'function' ? raw : Promise.resolve(raw))
+        .catch(() => {})
+        .finally(() => { inFlight.delete(p); });
+      inFlight.add(p);
+      return p;
+    };
+
+    const probeAll = async (targets) => {
+      if (!targets.length) return;
+      if (targets.length === 1) {
+        const p = startProbe(targets[0]);
+        const limit = hasMeasured() ? Math.min(stallMs, remainingMs()) : remainingMs();
+        await waitRace(p, limit);
+        return;
+      }
+      const ps = targets.map((c) => startProbe(c));
+      const allDone = Promise.all(ps);
+      if (hasMeasured()) {
+        await waitRace(allDone, Math.min(stallMs, remainingMs()));
+        return;
+      }
+      const firstMeasured = new Promise((resolve) => {
+        let resolved = false;
+        let pendingCount = ps.length;
+        for (let i = 0; i < ps.length; i++) {
+          const c = targets[i];
+          ps[i].then(() => {
+            pendingCount--;
+            if (!resolved && (isMeasured(c) || pendingCount === 0)) {
+              resolved = true;
+              resolve();
+            }
+          });
+        }
+      });
+      const gotOne = await waitRace(firstMeasured, remainingMs());
+      if (!gotOne || inFlight.size === 0) return;
+      await waitRace(allDone, Math.min(stallMs, remainingMs()));
+    };
+
+    return (async () => {
+      try {
+        if (!hasRankedSignal || suspect) {
+          await probeAll(unmeasured);
+          return chooseLargest(list);
+        }
+
+        for (let i = 0; i < unmeasured.length; i++) {
+          const rem = remainingMs();
+          if (rem <= 0) break;
+
+          const c = unmeasured[i];
+          const rest = unmeasured.slice(i + 1);
+          const p = startProbe(c);
+          const waitLimit = (rest.length > 0 || hasMeasured())
+            ? Math.min(stallMs, rem)
+            : rem;
+          const finished = await waitRace(p, waitLimit);
+          if (!finished) continue;
+
+          if (isMeasured(c)) {
+            if (canStopWith(c, rest)) break;
+            if (!matchesOwnClaim(c)) {
+              if (rest.length > 0) await probeAll(rest);
+              break;
+            }
+          }
+        }
+
+        if (!hasMeasured() && inFlight.size > 0 && remainingMs() > 0) {
+          const anyDone = new Promise((resolve) => {
+            let pendingCount = inFlight.size;
+            let resolved = false;
+            for (const p of inFlight) {
+              p.then(() => {
+                pendingCount--;
+                if (!resolved && (hasMeasured() || pendingCount === 0)) {
+                  resolved = true;
+                  resolve();
+                }
+              });
+            }
+          });
+          await waitRace(anyDone, remainingMs());
+        }
+
+        return chooseLargest(list);
+      } finally {
+        token.abort();
+      }
+    })();
+  }
+
   /**
    * The file a <video> plays: a page URL, a stream (blob:, data:, srcObject),
    * or null when it has no source at all.
@@ -198,7 +455,17 @@
     return { url: resolved };
   }
 
-  const api = { parseSrcset, originalVariants, chooseLargest, videoFile, isAllowedCollectUrl, validateVideoParts };
+  const api = {
+    parseSrcset,
+    parseDescriptor,
+    originalVariants,
+    rankCandidates,
+    probeCandidates,
+    chooseLargest,
+    videoFile,
+    isAllowedCollectUrl,
+    validateVideoParts,
+  };
   if (typeof chrome === 'undefined' || !chrome.runtime?.id) {
     globalThis.TidCollectTest = api;
     return;
@@ -206,7 +473,6 @@
   if (globalThis.__tidCollectActive) return;
   globalThis.__tidCollectActive = true;
 
-  const MEASURE_TIMEOUT_MS = 15_000;
   const BLOCKED = ['pointerdown', 'pointerup', 'mousedown', 'mouseup', 'dblclick', 'auxclick'];
 
   let port;
@@ -399,24 +665,51 @@
     for (const el of document.elementsFromPoint(x, y)) {
       if (el === host) continue;
       const found = new Map();
-      const add = (url, shown = false) => {
+      const add = (url, { shown = false, descriptor = '', original = false, width = 0, height = 0 } = {}) => {
         if (!url || /^(data|blob):/i.test(url)) return;
         const u = absUrl(url, base);
         if (!isAllowedCollectUrl(u, pageUrl)) return;
         const c = found.get(u);
-        if (c) c.shown ||= shown;
-        else found.set(u, { url: u, shown, width: 0, height: 0 });
+        if (c) {
+          c.shown ||= shown;
+          c.original ||= original;
+          if (descriptor) {
+            const cur = parseDescriptor(c.descriptor);
+            const next = parseDescriptor(descriptor);
+            if (!cur || (next && (next.type === cur.type ? next.value > cur.value : next.type === 'w'))) {
+              c.descriptor = descriptor;
+            }
+          }
+          if (width > 0 && height > 0 && (c.width <= 0 || c.height <= 0)) {
+            c.width = width;
+            c.height = height;
+          }
+        } else {
+          found.set(u, {
+            url: u,
+            shown,
+            descriptor,
+            original,
+            width: width > 0 && height > 0 ? width : 0,
+            height: width > 0 && height > 0 ? height : 0,
+          });
+        }
       };
       if (el instanceof HTMLImageElement) {
-        for (const c of parseSrcset(el.getAttribute('srcset'), base)) add(c.url);
+        for (const c of parseSrcset(el.getAttribute('srcset'), base)) add(c.url, { descriptor: c.descriptor });
         const pic = el.closest('picture');
         if (pic) {
           for (const s of pic.querySelectorAll('source')) {
-            for (const c of parseSrcset(s.getAttribute('srcset'), base)) add(c.url);
+            for (const c of parseSrcset(s.getAttribute('srcset'), base)) add(c.url, { descriptor: c.descriptor });
           }
         }
         add(el.getAttribute('src'));
-        add(el.currentSrc, true);
+        const domReady = el.complete && el.naturalWidth > 0 && el.naturalHeight > 0;
+        add(el.currentSrc, {
+          shown: true,
+          width: domReady ? el.naturalWidth : 0,
+          height: domReady ? el.naturalHeight : 0,
+        });
       } else if (el instanceof HTMLVideoElement) {
         const file = videoFile({
           currentSrc: el.currentSrc,
@@ -428,13 +721,13 @@
         // The panel's tile reads the video's size itself.
         if (file) return { el, video: true, candidates: [{ url: file.url, shown: true, width: 0, height: 0 }] };
       } else if (el instanceof SVGImageElement) {
-        add(el.href.baseVal, true);
+        add(el.href.baseVal, { shown: true });
       } else {
         const bg = getComputedStyle(el).backgroundImage;
-        if (bg && bg !== 'none') for (const m of bg.matchAll(/url\(["']?(.*?)["']?\)/g)) add(m[1], true);
+        if (bg && bg !== 'none') for (const m of bg.matchAll(/url\(["']?(.*?)["']?\)/g)) add(m[1], { shown: true });
       }
       if (!found.size) continue;
-      for (const c of [...found.values()]) for (const v of originalVariants(c.url)) add(v);
+      for (const c of [...found.values()]) for (const v of originalVariants(c.url)) add(v, { original: true });
       return { el, candidates: [...found.values()] };
     }
     return null;
@@ -539,15 +832,24 @@
   }
 
   /** Loads the URL as an image, as the page itself would, to read its real size. */
-  function measure(c) {
+  function measure(c, token) {
     return new Promise((resolve) => {
+      if (token?.aborted) return resolve();
       const im = new Image();
+      let settled = false;
       const done = () => {
+        if (settled) return;
+        settled = true;
         clearTimeout(t);
         im.onload = im.onerror = null;
         resolve();
       };
       const t = setTimeout(done, MEASURE_TIMEOUT_MS);
+      token?.onAbort(() => {
+        if (settled) return;
+        done();
+        im.src = '';
+      });
       im.onload = () => {
         c.width = im.naturalWidth;
         c.height = im.naturalHeight;
@@ -607,10 +909,11 @@
     if (hit.streamed) {
       const parts = await askVideoData(hit.el);
       if (parts) best = { url: parts.video, audio: parts.audio, width: parts.width, height: parts.height };
-    } else {
+    } else if (hit.video) {
       // A video plays one file; there are no sizes to compare.
-      if (!hit.video) await Promise.all(hit.candidates.map(measure));
       best = chooseLargest(hit.candidates);
+    } else {
+      best = await probeCandidates(hit.candidates, measure, { timeoutMs: MEASURE_TIMEOUT_MS, stallMs: PROBE_STALL_MS });
     }
     measuring.delete(hit.el);
     picked.delete(placeholder);
