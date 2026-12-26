@@ -52,6 +52,7 @@ const els = {
   actions: $('actions'),
   download: $('download'),
   progress: $('progress'),
+  progressBar: $('progress-bar'),
   progressFill: $('progress-fill'),
   progressText: $('progress-text'),
   conflictDialog: $('conflict-dialog'),
@@ -193,6 +194,7 @@ function startLoad(entry, load) {
   clearImage(entry);
   entry.status = 'loading';
   updateTile(entry);
+  scheduleDerived();
   entry.loading = (async () => {
     let result;
     try {
@@ -422,8 +424,18 @@ function renderGrid({ deferDerived = false } = {}) {
   else updateDerived();
 }
 
+function updateCheckboxLabel(entry) {
+  const label = [entry.title || entry.url, entry.fname.textContent, entry.info.textContent]
+    .filter(Boolean)
+    .join('. ');
+  if (entry.checkbox.getAttribute('aria-label') !== label) {
+    entry.checkbox.setAttribute('aria-label', label);
+  }
+}
+
 function updateTile(entry) {
   const { el, img, video, checkbox, info, retry } = entry;
+  const hadFocus = Boolean(el.contains?.(document.activeElement));
   if (!el.classList.contains(entry.status)) {
     el.classList.remove('loading', 'ready', 'not-image', 'error');
     el.classList.add(entry.status);
@@ -475,8 +487,17 @@ function updateTile(entry) {
 
   const label = entry.title && entry.title !== entry.url ? `${entry.title}\n${entry.url}` : entry.url;
   if (el.title !== label) el.title = label;
-  const ariaLabel = `${entry.title || entry.url}. ${infoText}`;
-  if (el.getAttribute('aria-label') !== ariaLabel) el.setAttribute('aria-label', ariaLabel);
+  const itemName = entry.title || entry.url;
+  const retryLabel = [itemName ? `Retry ${itemName}` : 'Retry', infoText].filter(Boolean).join('. ');
+  if (retry.getAttribute('aria-label') !== retryLabel) retry.setAttribute('aria-label', retryLabel);
+  updateCheckboxLabel(entry);
+
+  if (hadFocus) {
+    let target = null;
+    if (entry.status === 'error' && !retry.hidden && !retry.disabled) target = retry;
+    else if ((entry.status === 'ready' || entry.status === 'loading') && !checkbox.disabled) target = checkbox;
+    if (target && document.activeElement !== target) target.focus();
+  }
 }
 
 /** Items that will be saved, in grid order. */
@@ -577,6 +598,7 @@ function updateDerived() {
     }
     if (entry.num.textContent !== numText) entry.num.textContent = numText;
     if (entry.fname.textContent !== fnameText) entry.fname.textContent = fnameText;
+    updateCheckboxLabel(entry);
   }
 
   // Top bar: the counts line names the source, the icon follows it
@@ -695,23 +717,18 @@ function setupReordering() {
     commitDomOrder();
   });
 
-  // Keyboard: Alt (⌥) + arrow keys move the focused tile, Space toggles it.
+  // Keyboard: Alt (⌥) + arrow keys move the focused tile; native controls handle Space/Enter.
   els.grid.addEventListener('keydown', (e) => {
     const tile = e.target.closest?.('.tile');
-    if (!tile || e.target !== tile || state.busy) return;
+    if (!tile || state.busy) return;
     if (e.altKey && ['ArrowLeft', 'ArrowUp', 'ArrowRight', 'ArrowDown'].includes(e.key)) {
       e.preventDefault();
+      const focused = e.target;
       const back = e.key === 'ArrowLeft' || e.key === 'ArrowUp';
       if (back && tile.previousElementSibling) els.grid.insertBefore(tile, tile.previousElementSibling);
       else if (!back && tile.nextElementSibling) els.grid.insertBefore(tile.nextElementSibling, tile);
-      tile.focus();
+      focused.focus?.();
       commitDomOrder();
-    } else if (e.key === ' ' || e.key === 'Enter') {
-      const box = state.entries.get(tile.dataset.key)?.checkbox ?? tile.querySelector('input[type=checkbox]');
-      if (getComputedStyle(box).display !== 'none' && !box.disabled) {
-        e.preventDefault();
-        box.click();
-      }
     }
   });
 
@@ -888,7 +905,15 @@ function setBusy(busy) {
 
 function showProgress(done, total, text) {
   els.progress.hidden = false;
-  els.progressFill.style.width = total ? `${Math.round((done / total) * 100)}%` : '0%';
+  if (total > 0) {
+    const pct = Math.max(0, Math.min(100, Math.round((done / total) * 100)));
+    els.progressFill.style.width = `${pct}%`;
+    els.progressBar.setAttribute('aria-valuenow', String(pct));
+  } else {
+    els.progressFill.style.width = '0%';
+    els.progressBar.removeAttribute('aria-valuenow');
+  }
+  els.progressBar.setAttribute('aria-valuetext', text);
   els.progressText.textContent = text;
 }
 

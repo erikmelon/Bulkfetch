@@ -48,12 +48,41 @@ large.write('isommp42', 16, 'latin1');
 large.writeUInt32BE(LARGE - 24, 24);
 large.write('free', 28, 'latin1');
 
+let flakyMode = 'ok';
+const flakyPending = [];
+const releaseFlaky = (mode) => {
+  flakyMode = mode;
+  while (flakyPending.length) {
+    const res = flakyPending.shift();
+    if (res.destroyed) continue;
+    if (mode === 'error') {
+      res.writeHead(500);
+      res.end();
+    } else {
+      res.writeHead(200, { 'content-type': 'image/png' });
+      res.end(images[0]);
+    }
+  }
+};
+
 const server = http.createServer((req, res) => {
   const { pathname } = new URL(req.url, 'http://x');
   const image = /^\/img(\d+)\.png$/.exec(pathname);
   if (image) {
     res.writeHead(200, { 'content-type': 'image/png' });
     return res.end(images[image[1] - 1]);
+  }
+  if (pathname === '/flaky.png' || pathname === '/slow.png') {
+    if (flakyMode === 'hold') {
+      flakyPending.push(res);
+      return;
+    }
+    if (flakyMode === 'error') {
+      res.writeHead(500);
+      return res.end();
+    }
+    res.writeHead(200, { 'content-type': 'image/png' });
+    return res.end(images[0]);
   }
   if (pathname === '/large.mp4') {
     res.writeHead(200, { 'content-type': 'video/mp4', 'content-length': LARGE });
@@ -294,18 +323,41 @@ try {
   await cdp.send('Emulation.setEmulatedMedia', { features: [] });
 
   // ---------------------------------------------------------------- ticking and moving with the keyboard
-  await panel.focus('#grid .tile:nth-child(2)');
+  const tileA11y = await panel.evaluate(() => {
+    const tiles = [...document.querySelectorAll('#grid .tile')];
+    const outerTabIndex = tiles.some((t) => t.hasAttribute('tabindex'));
+    const box = document.querySelector('#grid .tile:nth-child(2) input[type=checkbox]');
+    return {
+      outerTabIndex,
+      labelBefore: box.getAttribute('aria-label') || '',
+      infoText: document.querySelector('#grid .tile:nth-child(2) .info').textContent,
+    };
+  });
+  check('[new] tiles have no outer tabindex and checkbox aria-label names title, planned file name, and metadata',
+    !tileA11y.outerTabIndex && /img2\.png/.test(tileA11y.labelBefore) && /House_02\.png/.test(tileA11y.labelBefore) && tileA11y.labelBefore.includes(tileA11y.infoText),
+    JSON.stringify(tileA11y));
+
+  await panel.focus('#grid .tile:nth-child(2) input[type=checkbox]');
   await panel.keyboard.press('Space');
   const unticked = (await names())[1];
+  const labelSkipped = await panel.$eval('#grid .tile:nth-child(2) input[type=checkbox]', (e) => e.getAttribute('aria-label') || '');
   await panel.keyboard.press('Space');
+  const labelReticked = await panel.$eval('#grid .tile:nth-child(2) input[type=checkbox]', (e) => e.getAttribute('aria-label') || '');
   check('[guard] Space on a focused tile unticks and ticks it', unticked === 'Skipped' && (await names())[1] === 'House_02.png', `${unticked}, ${(await names())[1]}`);
+  check('[new] checkbox aria-label updates immediately between Skipped and planned file name',
+    /Skipped/.test(labelSkipped) && !/House_02\.png/.test(labelSkipped) && /House_02\.png/.test(labelReticked),
+    `${labelSkipped} -> ${labelReticked}`);
 
   const second = await panel.$eval('#grid .tile:nth-child(2)', (e) => e.dataset.key);
   await panel.keyboard.down('Alt');
   await panel.keyboard.press('ArrowRight');
   await panel.keyboard.up('Alt');
-  const moved = await panel.evaluate(() => ({ third: document.querySelector('#grid .tile:nth-child(3)').dataset.key, focused: document.activeElement.dataset.key }));
-  check('[guard] Alt+arrow moves the tile and keeps its focus', moved.third === second && moved.focused === second);
+  const moved = await panel.evaluate(() => ({
+    third: document.querySelector('#grid .tile:nth-child(3)').dataset.key,
+    focused: document.activeElement.closest('.tile')?.dataset.key,
+    tag: document.activeElement.tagName,
+  }));
+  check('[guard] Alt+arrow moves the tile and keeps its focus', moved.third === second && moved.focused === second && moved.tag === 'INPUT', JSON.stringify(moved));
 
   for (const width of [360, 460]) {
     await size(width);
@@ -433,6 +485,26 @@ try {
   await panel.focus('#download'); // the keyboard, since a click would close the menu by itself
   await panel.keyboard.press('Enter');
   await panel.waitForFunction(() => /Keep this panel open/.test(document.querySelector('#progress-text').textContent), { timeout: 20000 });
+  const barAria = await panel.evaluate(() => {
+    const b = document.querySelector('#progress-bar');
+    const txt = document.querySelector('#progress-text').textContent;
+    return {
+      role: b.getAttribute('role'),
+      label: b.getAttribute('aria-label'),
+      min: b.getAttribute('aria-valuemin'),
+      max: b.getAttribute('aria-valuemax'),
+      now: b.getAttribute('aria-valuenow'),
+      text: b.getAttribute('aria-valuetext'),
+      visibleText: txt,
+    };
+  });
+  const nowNum = Number(barAria.now);
+  check('[new] progress bar exposes semantic ARIA role and determinate values while saving',
+    barAria.role === 'progressbar' && barAria.label === 'Download progress'
+      && barAria.min === '0' && barAria.max === '100'
+      && barAria.now !== null && Number.isInteger(nowNum) && nowNum >= 0 && nowNum <= 100
+      && barAria.text === barAria.visibleText && /Keep this panel open/.test(barAria.text),
+    JSON.stringify(barAria));
   const saving = await bar();
   check('[new] bottom bar is at most 120 px high while a large file is saved', saving.whole && saving.height <= 120, JSON.stringify(saving));
   const unlocked = await panel.$$eval('#prefix, #separator, #start input, #digits input, #choose-folder, #numbering-button, #toggle-all, #download, #grid .check input',
@@ -562,6 +634,93 @@ try {
   await sleep(100);
   stuck = await scrollsWith(['PageDown', 'PageUp', 'End', 'Home', 'ArrowDown', 'ArrowUp']);
   check('[new] 320×256 at 100% text: scroll keys move the unpinned document', stuck.length === 0, `stuck: ${stuck.join(', ') || 'none'}`);
+
+  // ---------------------------------------------------------------- focus preservation on state change & indeterminate progressbar
+  await size(360, 700);
+  flakyMode = 'hold';
+  const flakyTabIndex = await sw.evaluate(async (w, url) => {
+    const tab = await chrome.tabs.create({ windowId: w, url, active: false });
+    return tab.index;
+  }, windowId, `${BASE}/flaky.png`);
+  await highlight([0, flakyTabIndex]);
+  await panel.waitForFunction(() => document.querySelectorAll('#grid .tile').length === 2
+    && document.querySelector('#grid .tile:nth-child(2)').classList.contains('loading'), { timeout: 10000 });
+  const flakyKey = await panel.$eval('#grid .tile:nth-child(2)', (e) => e.dataset.key);
+  await panel.focus('#grid .tile:nth-child(2) input[type=checkbox]');
+  releaseFlaky('error');
+  await panel.waitForFunction((k) => {
+    const t = [...document.querySelectorAll('#grid .tile')].find((e) => e.dataset.key === k);
+    return t && t.classList.contains('error');
+  }, { timeout: 10000 }, flakyKey);
+  await nextFrame();
+  const afterError = await panel.evaluate((k) => {
+    const active = document.activeElement;
+    return {
+      key: active.closest('.tile')?.dataset.key,
+      tag: active.tagName,
+      isRetry: active.classList.contains('retry'),
+      ariaLabel: active.getAttribute('aria-label') || '',
+      expectedKey: k,
+    };
+  }, flakyKey);
+  check('[new] loading -> error moves focus to the tile Retry button with contextual aria-label',
+    afterError.key === flakyKey && afterError.isRetry && /^Retry /.test(afterError.ariaLabel) && /flaky\.png/.test(afterError.ariaLabel),
+    JSON.stringify(afterError));
+
+  await panel.keyboard.down('Alt');
+  await panel.keyboard.press('ArrowLeft');
+  await panel.keyboard.up('Alt');
+  const retryMoved = await panel.evaluate(() => ({
+    first: document.querySelector('#grid .tile:nth-child(1)').dataset.key,
+    focused: document.activeElement.closest('.tile')?.dataset.key,
+    isRetry: document.activeElement.classList.contains('retry'),
+  }));
+  check('[new] Alt+arrow on focused Retry button moves the error tile and keeps focus on Retry',
+    retryMoved.first === flakyKey && retryMoved.focused === flakyKey && retryMoved.isRetry,
+    JSON.stringify(retryMoved));
+
+  flakyMode = 'ok';
+  await panel.keyboard.press('Enter');
+  await panel.waitForFunction((k) => {
+    const t = [...document.querySelectorAll('#grid .tile')].find((e) => e.dataset.key === k);
+    return t && t.classList.contains('ready');
+  }, { timeout: 10000 }, flakyKey);
+  await nextFrame();
+  const afterRetry = await panel.evaluate(() => ({
+    key: document.activeElement.closest('.tile')?.dataset.key,
+    tag: document.activeElement.tagName,
+    type: document.activeElement.type || '',
+  }));
+  check('[new] Retry -> loading -> ready moves focus back to the tile checkbox',
+    afterRetry.key === flakyKey && afterRetry.tag === 'INPUT' && afterRetry.type === 'checkbox',
+    JSON.stringify(afterRetry));
+
+  flakyMode = 'hold';
+  const slowTabIndex = await sw.evaluate(async (w, url) => {
+    const tab = await chrome.tabs.create({ windowId: w, url, active: false });
+    return tab.index;
+  }, windowId, `${BASE}/slow.png`);
+  await highlight([slowTabIndex]);
+  await panel.waitForFunction(() => document.querySelectorAll('#grid .tile').length === 1
+    && document.querySelector('#grid .tile').classList.contains('loading'), { timeout: 10000 });
+  await setPrefix('Indeterminate');
+  await panel.click('#download');
+  await panel.waitForFunction(() => !document.querySelector('#progress').hidden
+    && /Waiting for 1 image/.test(document.querySelector('#progress-text').textContent), { timeout: 10000 });
+  const indeterminate = await panel.evaluate(() => {
+    const b = document.querySelector('#progress-bar');
+    return {
+      role: b.getAttribute('role'),
+      hasNow: b.hasAttribute('aria-valuenow'),
+      text: b.getAttribute('aria-valuetext') || '',
+    };
+  });
+  releaseFlaky('ok');
+  await panel.waitForSelector('#summary-dialog[open]', { timeout: 15000 });
+  await panel.click('#summary-dialog button[value=close]');
+  check('[new] indeterminate waiting progress omits aria-valuenow and exposes aria-valuetext',
+    indeterminate.role === 'progressbar' && !indeterminate.hasNow && /Waiting for 1 image/.test(indeterminate.text),
+    JSON.stringify(indeterminate));
 } finally {
   await close();
   server.closeAllConnections();

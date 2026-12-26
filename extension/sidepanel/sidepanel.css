@@ -208,6 +208,7 @@ button:disabled { cursor: default; }
   transition: opacity 0.1s, border-color 0.1s;
 }
 .tile:hover { border-color: var(--color-outline); }
+.tile:has(:focus-visible) { outline: 2px solid var(--color-primary); outline-offset: 2px; }
 .tile.dragging { opacity: 0.35; }
 
 .thumb {

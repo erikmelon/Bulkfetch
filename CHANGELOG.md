@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Accessibility:** tiles in the grid now use their native tick box and **Retry** button directly instead of a separate focusable wrapper, with each control naming its item, planned file name or status, and details. Focus stays on the same tile when it changes state (for example from loading to failed, or after **Retry**), and the download progress bar now exposes progress bar semantics and values to assistive technology.
+
 ## 1.10.0 — 2026-12-26
 
 - **New setting for people behind a local proxy: Local proxy fallback.** Behind a proxy on your own computer or private network, collect mode now only loads files the page itself can read, unless you turn this on. It's off by default, because it skips Chrome's check that a file comes from a public address. With it on, files load without cookies, and links that redirect still fail.
