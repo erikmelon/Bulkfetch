@@ -5,6 +5,8 @@
 // multiplexed port using credit-based pipelining so a large file never sits in
 // memory whole.
 
+import { isAllowedCollectUrl, isLocalPage } from './collect-url.js';
+
 const BRIDGE_PORT_NAME = 'tid-tab-fetch-bridge';
 const WINDOW_BYTES = 1024 * 1024; // 1 MiB max in-flight credit window per stream
 const CREDIT_THRESHOLD = 256 * 1024; // replenish credit once 256 KiB is consumed
@@ -23,6 +25,7 @@ let nextRequestId = 0;
  * @returns {(url: string, init?: {headers?: HeadersInit, signal?: AbortSignal}) => Promise<Response>}
  */
 export function tabFetch(page) {
+  const noRedirect = !isLocalPage(page.url);
   return async (url, { headers, signal } = {}) => {
     signal?.throwIfAborted();
     const tabId = await abortable(tabOfSite(page), signal);
@@ -112,6 +115,7 @@ export function tabFetch(page) {
         url: String(url),
         headers: [...new Headers(headers)],
         credit: WINDOW_BYTES,
+        noRedirect,
       });
     } catch {
       bridge.evict();
@@ -119,6 +123,11 @@ export function tabFetch(page) {
     }
 
     const head = await headPromise;
+    if (noRedirect && head.url && !isAllowedCollectUrl(head.url, page.url)) {
+      const blocked = new Error('Blocked URL: it leads to an address on a private network');
+      fail(blocked, true);
+      throw blocked;
+    }
     const isNullBody = head.status === 204 || head.status === 205 || head.status === 304;
     if (isNullBody) {
       cleanup();
@@ -559,9 +568,18 @@ function serveInPage(portName) {
       active.set(id, entry);
       let reader = null;
       try {
-        const res = await fetch(url, { credentials: 'include', headers, signal: entry.aborter.signal });
+        const fetchInit = { credentials: 'include', headers, signal: entry.aborter.signal };
+        if (msg.noRedirect) fetchInit.redirect = 'manual';
+        const res = await fetch(url, fetchInit);
         if (entry.closed || portClosed) return;
-        if (!safePost({ type: 'head', id, status: res.status, statusText: res.statusText, headers: [...res.headers] })) return;
+        if (res.type === 'opaqueredirect') {
+          res.body?.cancel().catch(() => {});
+          if (!entry.closed && !entry.aborter.signal.aborted && !portClosed) {
+            safePost({ type: 'error', id, message: 'the link redirected' });
+          }
+          return;
+        }
+        if (!safePost({ type: 'head', id, status: res.status, statusText: res.statusText, headers: [...res.headers], url: res.url || '' })) return;
         reader = res.body?.getReader();
         if (reader) {
           let buf = null;

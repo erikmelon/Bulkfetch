@@ -92,18 +92,23 @@ export async function loadImageUrl(url, page, kind) {
   }
   const direct = await fetchDirect(url, notPrivate(withoutCookies, page));
   if (direct.status === 'ready' || direct.blocked) return playable(direct, false);
-  const second = await fetchDirect(url, notPrivate(withCookies, page));
-  if (second.status === 'ready' || second.blocked) return playable(second, true);
+  const ext = direct.publicOnlyFailed
+    ? direct
+    : await fetchDirect(url, notPrivate(withCookies, page));
+  if (ext.status === 'ready' || ext.blocked) return playable(ext, true);
   if (kind === 'video') {
     const throughPage = await fetchDirect(url, tabFetch(page));
     if (throughPage.status === 'ready') return { ...throughPage, source: 'tab' };
     // The page played it, so anything else is an error worth a Retry, not "not an image".
-    if (second.status === 'not-image') return { status: 'error', reason: notVideoFile(second.mime) };
+    if (ext.status === 'not-image') return { status: 'error', reason: notVideoFile(ext.mime) };
     // Refused by the server both ways: the link may have expired. Otherwise the page's own trouble is what to act on.
-    if (throughPage.httpStatus) return { status: 'error', reason: describeFailure(url, second, null) };
-    return { status: 'error', reason: `${second.reason}. Downloading it through the page failed too: ${throughPage.reason}` };
+    if (throughPage.httpStatus) return { status: 'error', reason: describeFailure(url, ext, null) };
+    return { status: 'error', reason: `${ext.reason}. Downloading it through the page failed too: ${throughPage.reason}` };
   }
-  const inTab = await fetchInTab(page.id, url);
+  const inTab = await fetchInTab(page.id, url, !isLocalPage(page.url));
+  if (inTab?.url && !isAllowedCollectUrl(inTab.url, page.url)) {
+    return { status: 'error', reason: 'Blocked URL: it leads to an address on a private network' };
+  }
   if (inTab?.dataUrl) {
     const blob = await (await fetch(inTab.dataUrl)).blob();
     const head = new Uint8Array(await blob.slice(0, 1024).arrayBuffer());
@@ -111,8 +116,8 @@ export async function loadImageUrl(url, page, kind) {
     if (type.isImage) return ready(blob, type.mime, 'tab');
     return notImage(type.mime);
   }
-  if (direct.status === 'not-image') return notImage(direct.mime);
-  return { status: 'error', reason: describeFailure(url, direct, inTab) };
+  if (ext.status === 'not-image') return notImage(ext.mime);
+  return { status: 'error', reason: describeFailure(url, ext, inTab) };
 }
 
 /**
@@ -161,6 +166,7 @@ function notImage(mime) {
 }
 
 class BlockedError extends Error {}
+class PublicNetworkError extends Error {}
 
 /**
  * `fetchFile`, restricted to public addresses when collecting from a public page.
@@ -179,8 +185,8 @@ function notPrivate(fetchFile, page) {
       res = await fetchFile(url, { ...init, targetAddressSpace: 'public' });
     } catch (err) {
       if (init?.signal?.aborted) throw err;
-      throw new BlockedError(
-        'Blocked URL: Chrome couldn’t confirm this link is on a public network. If you trust the link, open it in a tab of its own and save it from there',
+      throw new PublicNetworkError(
+        'Couldn’t reach this link on a public network (network error, or Chrome couldn’t confirm it is public). If you trust the link, open it in a tab of its own and save it from there',
       );
     }
     if (res.url && !isAllowedCollectUrl(res.url, page.url)) {
@@ -197,7 +203,13 @@ async function fetchDirect(url, fetchFile = withoutCookies) {
     res = await fetchFile(url, { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
   } catch (err) {
     const reason = err?.name === 'TimeoutError' ? 'timed out' : (err?.message || String(err));
-    return { status: 'error', httpStatus: 0, reason, blocked: err instanceof BlockedError };
+    return {
+      status: 'error',
+      httpStatus: 0,
+      reason,
+      blocked: err instanceof BlockedError,
+      publicOnlyFailed: err instanceof PublicNetworkError,
+    };
   }
   if (!res.ok) {
     return { status: 'error', httpStatus: res.status, reason: `HTTP ${res.status}${res.statusText ? ' ' + res.statusText : ''}` };
@@ -259,10 +271,17 @@ async function tabSideProbe() {
 }
 
 /** Runs inside the page an image was collected from. Must be self-contained. */
-async function tabSideFetch(url) {
+async function tabSideFetch(url, noRedirect) {
   const out = {};
   try {
-    const res = await fetch(url, { credentials: 'include', cache: 'force-cache' });
+    const init = { credentials: 'include', cache: 'force-cache' };
+    if (noRedirect) init.redirect = 'manual';
+    const res = await fetch(url, init);
+    if (res.type === 'opaqueredirect') {
+      out.error = 'the link redirected';
+      return out;
+    }
+    out.url = res.url || '';
     out.httpStatus = res.status;
     out.mime = res.headers.get('content-type') || '';
     if (res.ok) {
@@ -280,11 +299,11 @@ async function tabSideFetch(url) {
   return out;
 }
 
-async function fetchInTab(tabId, url) {
+async function fetchInTab(tabId, url, noRedirect = false) {
   if (typeof tabId !== 'number') return null;
   try {
     const [injection] = await withTimeout(
-      chrome.scripting.executeScript({ target: { tabId }, func: tabSideFetch, args: [url] }),
+      chrome.scripting.executeScript({ target: { tabId }, func: tabSideFetch, args: [url, noRedirect] }),
       PROBE_TIMEOUT_MS,
     );
     return injection?.result ?? null;

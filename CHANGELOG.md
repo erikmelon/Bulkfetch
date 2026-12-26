@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- **Safer collecting:**
+  - Extension fetches from a public page now stay on Chrome's public-network check (`targetAddressSpace: 'public'`) and no longer retry unguarded or with cookies after a rejection, so a public-looking hostname whose DNS resolves to a private address can no longer be fetched.
+  - After a rejection, collect mode still tries the in-tab fallback for same-origin and CORS-enabled media (such as behind a local proxy), without following redirects on public pages. If that fails too, the error message fits both an ordinary network failure and a link Chrome couldn't confirm is public.
+- No new permissions.
+- **Tests:** `collect-private-offline.mjs` now has 10 checks, and there are 114 unit tests.
+
 ## 1.9.1 — 2026-12-25
 
 - **Safer collecting:**

@@ -2303,6 +2303,7 @@ test('loader: behind a local proxy extension fetches fail closed without retryin
     for (const kind of ['video', 'image']) {
       const result = await loadImageUrl(LINK, PUBLIC_PAGE, kind);
       assert.equal(result.status, 'error');
+      assert.doesNotMatch(result.reason, /Blocked URL/i);
       assert.match(result.reason, /tab of its own/);
     }
     assert.deepEqual(asked, []);
@@ -2313,6 +2314,190 @@ test('loader: behind a local proxy extension fetches fail closed without retryin
     assert.match(result.reason, /tab of its own/);
     assert.deepEqual(asked, []);
   });
+});
+
+test('loader: after a fetch rejection (e.g. behind a local proxy), withCookies is skipped and in-tab fallback loads same-origin/CORS media', async () => {
+  const png = new Uint8Array([
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+    0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+    0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4,
+    0x89, 0x00, 0x00, 0x00, 0x0a, 0x49, 0x44, 0x41,
+    0x54, 0x78, 0x9c, 0x63, 0x00, 0x01, 0x00, 0x00,
+    0x05, 0x00, 0x01, 0x0d, 0x0a, 0x2d, 0xb4, 0x00,
+    0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae,
+    0x42, 0x60, 0x82,
+  ]);
+  const mp4 = Buffer.from('00000018667479706d703432000000006d70343269736f6d', 'hex');
+  const origFetch = globalThis.fetch;
+  const prevChrome = globalThis.chrome;
+  const extCalls = [];
+  const pageCalls = [];
+
+  const page = { id: 1050, url: 'https://site.example/post' };
+  const harness = createTabFetchHarness({
+    tabs: [{ id: 1050, url: page.url, discarded: false, frozen: false }],
+    pageFetch: async (url, init = {}) => {
+      pageCalls.push({ kind: 'video', url, redirect: init.redirect });
+      return new Response(mp4, { status: 200, headers: { 'content-type': 'video/mp4' } });
+    },
+  });
+
+  // Extend the harness's executeScript so it also handles loader.js's tabSideFetch (image fallback).
+  const origExecuteScript = harness.chrome.scripting.executeScript;
+  harness.chrome.scripting.executeScript = async (opts) => {
+    if (opts.func.name === 'tabSideFetch') {
+      const pageFetch = async (url, init = {}) => {
+        pageCalls.push({ kind: 'image', url, redirect: init.redirect });
+        return new Response(png, { status: 200, headers: { 'content-type': 'image/png' } });
+      };
+      class MockFileReader {
+        readAsDataURL(blob) {
+          blob.arrayBuffer().then((buf) => {
+            this.result = `data:image/png;base64,${Buffer.from(buf).toString('base64')}`;
+            this.onload?.();
+          }, (err) => { this.error = err; this.onerror?.(); });
+        }
+      }
+      const isolated = new Function('fetch', 'FileReader', `return (${opts.func.toString()})`)(pageFetch, MockFileReader);
+      return [{ result: await isolated(...(opts.args || [])) }];
+    }
+    return origExecuteScript(opts);
+  };
+
+  globalThis.chrome = harness.chrome;
+  globalThis.fetch = async (url, init = {}) => {
+    if (String(url).startsWith('data:')) return origFetch(url, init);
+    extCalls.push({ url: String(url), targetAddressSpace: init.targetAddressSpace, credentials: init.credentials });
+    throw new TypeError('Failed to fetch');
+  };
+
+  try {
+    const imgRes = await loadImageUrl('https://site.example/photo.png', page, 'image');
+    assert.equal(imgRes.status, 'ready');
+    assert.equal(imgRes.source, 'tab');
+
+    const vidRes = await loadImageUrl('https://site.example/clip.mp4', page, 'video');
+    assert.equal(vidRes.status, 'ready');
+    assert.equal(vidRes.source, 'tab');
+
+    assert.equal(extCalls.length, 2);
+    assert.ok(extCalls.every((c) => c.targetAddressSpace === 'public'), JSON.stringify(extCalls));
+    assert.ok(extCalls.every((c) => c.credentials === 'omit'), JSON.stringify(extCalls));
+    assert.deepEqual(pageCalls, [
+      { kind: 'image', url: 'https://site.example/photo.png', redirect: 'manual' },
+      { kind: 'video', url: 'https://site.example/clip.mp4', redirect: 'manual' },
+    ]);
+  } finally {
+    harness.disconnectAll();
+    globalThis.chrome = prevChrome;
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('loader: ordinary network failure skips withCookies, tries in-tab fallback, and avoids a misleading Blocked URL message', async () => {
+  const origFetch = globalThis.fetch;
+  const prevChrome = globalThis.chrome;
+  const extCalls = [];
+  let inTabAttempts = 0;
+
+  const page = { id: 1051, url: 'https://site.example/post' };
+  const harness = createTabFetchHarness({
+    tabs: [{ id: 1051, url: page.url, discarded: false, frozen: false }],
+    pageFetch: async () => {
+      inTabAttempts++;
+      throw new TypeError('Failed to fetch');
+    },
+  });
+  const origExecuteScript = harness.chrome.scripting.executeScript;
+  harness.chrome.scripting.executeScript = async (opts) => {
+    if (opts.func.name === 'tabSideFetch') {
+      const pageFetch = async () => {
+        inTabAttempts++;
+        throw new TypeError('Failed to fetch');
+      };
+      const isolated = new Function('fetch', `return (${opts.func.toString()})`)(pageFetch);
+      return [{ result: await isolated(...(opts.args || [])) }];
+    }
+    return origExecuteScript(opts);
+  };
+
+  globalThis.chrome = harness.chrome;
+  globalThis.fetch = async (url, init = {}) => {
+    extCalls.push({ url: String(url), targetAddressSpace: init.targetAddressSpace, credentials: init.credentials });
+    throw new TypeError('Failed to fetch');
+  };
+
+  try {
+    for (const kind of ['image', 'video']) {
+      const res = await loadImageUrl('https://offline.example/file', page, kind);
+      assert.equal(res.status, 'error');
+      assert.doesNotMatch(res.reason, /Blocked URL/i);
+      assert.match(res.reason, /network error/i);
+      assert.match(res.reason, /Failed to fetch/);
+    }
+    assert.equal(extCalls.length, 2);
+    assert.ok(extCalls.every((c) => c.targetAddressSpace === 'public'), JSON.stringify(extCalls));
+    assert.ok(extCalls.every((c) => c.credentials === 'omit'), JSON.stringify(extCalls));
+    assert.equal(inTabAttempts, 2);
+  } finally {
+    harness.disconnectAll();
+    globalThis.chrome = prevChrome;
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('loader: in-tab fallback does not follow a redirect to a private address on a public page', async () => {
+  const origFetch = globalThis.fetch;
+  const prevChrome = globalThis.chrome;
+  const privateHits = [];
+  const pageInits = [];
+
+  const simulateRedirect = async (url, init = {}) => {
+    pageInits.push({ url, redirect: init.redirect });
+    if (init.redirect === 'manual') return { type: 'opaqueredirect', ok: false, status: 0 };
+    privateHits.push('http://127.0.0.1/secret');
+    return new Response('secret', { status: 200, headers: { 'content-type': 'image/png' } });
+  };
+
+  const page = { id: 1052, url: 'https://site.example/post' };
+  const harness = createTabFetchHarness({
+    tabs: [{ id: 1052, url: page.url, discarded: false, frozen: false }],
+    pageFetch: simulateRedirect,
+  });
+  const origExecuteScript = harness.chrome.scripting.executeScript;
+  harness.chrome.scripting.executeScript = async (opts) => {
+    if (opts.func.name === 'tabSideFetch') {
+      const isolated = new Function('fetch', `return (${opts.func.toString()})`)(simulateRedirect);
+      return [{ result: await isolated(...(opts.args || [])) }];
+    }
+    return origExecuteScript(opts);
+  };
+
+  globalThis.chrome = harness.chrome;
+  globalThis.fetch = async (url, init = {}) => {
+    assert.equal(init.targetAddressSpace, 'public');
+    assert.equal(init.credentials, 'omit');
+    throw new TypeError('Failed to fetch');
+  };
+
+  try {
+    const imgRes = await loadImageUrl('https://site.example/to-private.png', page, 'image');
+    assert.equal(imgRes.status, 'error');
+    assert.match(imgRes.reason, /the link redirected/);
+
+    const vidRes = await loadImageUrl('https://site.example/to-private.mp4', page, 'video');
+    assert.equal(vidRes.status, 'error');
+    assert.match(vidRes.reason, /the link redirected/);
+
+    assert.equal(privateHits.length, 0);
+    assert.equal(pageInits.length, 2);
+    assert.ok(pageInits.every((x) => x.redirect === 'manual'), JSON.stringify(pageInits));
+  } finally {
+    harness.disconnectAll();
+    globalThis.chrome = prevChrome;
+    globalThis.fetch = origFetch;
+  }
 });
 
 test('loader: direct DNS-to-private hostnames fail closed with and without cookies', async () => {

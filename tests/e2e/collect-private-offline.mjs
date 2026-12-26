@@ -57,8 +57,11 @@ const publicServer = http.createServer((req, res) => {
   const send = (type, body) => { res.writeHead(200, { 'content-type': type }); res.end(body); };
   const redirect = (to) => { res.writeHead(302, { location: to }); res.end(); };
   if (req.url === '/page') return send('text/html', '<!doctype html><title>Public page</title><body style="margin:0"></body>');
-  // The page's own <img> always gets the picture; only the extension is redirected.
-  if ((req.headers.accept || '').startsWith('image/')) return send('image/jpeg', image);
+  // The page's own <img> always gets the picture; only fetch requests are redirected.
+  if ((req.headers.accept || '').startsWith('image/')) {
+    res.writeHead(200, { 'content-type': 'image/jpeg', 'cache-control': 'no-store' });
+    return res.end(image);
+  }
   asked[req.url] = (asked[req.url] || 0) + 1;
   if (req.url === '/moved') return redirect(`${CDN}/picture`);
   if (req.url === '/to-private') return redirect(`${PRIVATE}/first`);
@@ -162,7 +165,7 @@ try {
   for (const k of Object.keys(asked)) delete asked[k];
   await withPanel([`--proxy-server=${PROXY}`, '--proxy-bypass-list=<-loopback>'], async (collect) => {
     let tile = await collect(`${SITE}/picture`);
-    check('behind a local proxy extension fetch fails closed and says what to do', tile.status === 'error' && /open it in a tab of its own/.test(tile.info) && !asked['/picture'] && !reached.length, got(tile));
+    check('behind a local proxy a same-origin picture is still collected through the page', tile.status === 'ready' && asked['/picture'] >= 1 && !reached.length, got(tile));
     tile = await collect(`${SITE}/moved`);
     check('… and a link that redirects gets an error that says what to do', tile.status === 'error' && /open it in a tab of its own/.test(tile.info), got(tile));
     tile = await collect(`${SITE}/to-private`);
