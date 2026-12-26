@@ -32,5 +32,5 @@ Bulkfetch is designed around the following user promises:
 
 - No accounts, analytics, tracking, or remote code.
 - Collect mode runs only while the side panel is open and only responds to the user's own trusted Alt+click.
-- Public web pages cannot use the extension to fetch or redirect to addresses on the user's computer or private network.
+- By default, public web pages cannot use the extension to fetch or redirect to addresses on the user's computer or private network. The opt-in **Local proxy fallback** setting skips Chrome's public-network check for people behind a local proxy; those requests carry no cookies and don't follow redirects.
 - Saved files are verified by their first bytes before writing, and signed links are never modified.

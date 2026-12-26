@@ -2378,6 +2378,16 @@ test('loader: a redirect to a private address is never asked for, with or withou
     for (const kind of ['video', 'image']) {
       const result = await loadImageUrl(LINK, PUBLIC_PAGE, kind);
       assert.equal(result.status, 'error');
+      assert.match(result.reason, /Local proxy fallback in Settings/);
+    }
+    assert.ok(asked.length > 0 && asked.every((a) => a.endsWith(LINK)), asked.join(', '));
+    // Rejected public-only fetch skips withCookies.
+    assert.ok(asked.every((a) => a.startsWith('omit ')), asked.join(', '));
+  });
+  await withNetwork({ redirects: { [LINK]: 'http://127.0.0.1/v.mp4' } }, async ({ asked }) => {
+    for (const kind of ['video', 'image']) {
+      const result = await loadImageUrl(LINK, PUBLIC_PAGE, kind, { allowLocalProxyFallback: true });
+      assert.equal(result.status, 'error');
       assert.match(result.reason, /leads to another address/);
     }
     assert.ok(asked.length > 0 && asked.every((a) => a.endsWith(LINK)), asked.join(', '));
@@ -2394,13 +2404,213 @@ test('loader: a redirect to another public address is followed, when loading and
   });
 });
 
-test('loader: behind a local proxy files still load, and only links that redirect fail', async () => {
-  await withNetwork({ proxied: true }, async () => {
-    assert.equal((await loadImageUrl(LINK, PUBLIC_PAGE, 'video')).status, 'ready');
+test('loader: behind a local proxy fails closed by default, and loads cookieless when opt-in fallback is enabled', async () => {
+  await withNetwork({ proxied: true }, async ({ asked }) => {
+    const blocked = await loadImageUrl(LINK, PUBLIC_PAGE, 'video');
+    assert.equal(blocked.status, 'error');
+    assert.match(blocked.reason, /Network error, or behind a local proxy/);
+    assert.match(blocked.reason, /Local proxy fallback in Settings/);
+    assert.equal(asked.length, 0);
+  });
+  await withNetwork({ proxied: true }, async ({ asked }) => {
+    const ok = await loadImageUrl(LINK, PUBLIC_PAGE, 'video', { allowLocalProxyFallback: true });
+    assert.equal(ok.status, 'ready');
+    assert.deepEqual(asked, [`omit ${LINK}`]);
   });
   await withNetwork({ proxied: true, redirects: { [LINK]: 'https://cdn2.example/v.mp4' } }, async () => {
-    assert.match((await loadImageUrl(LINK, PUBLIC_PAGE, 'video')).reason, /tab of its own/);
+    const redirected = await loadImageUrl(LINK, PUBLIC_PAGE, 'video', { allowLocalProxyFallback: true });
+    assert.equal(redirected.status, 'error');
+    assert.match(redirected.reason, /tab of its own/);
   });
+});
+
+test('loader: rejected public-only fetch skips withCookies and tries in-tab fallback with redirect: manual only', async () => {
+  const prevChrome = globalThis.chrome;
+  const origFetch = globalThis.fetch;
+  const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]);
+  const pngDataUrl = `data:image/png;base64,${Buffer.from(png).toString('base64')}`;
+  const mp4 = Buffer.from('00000018667479706d703432000000006d70343269736f6d', 'hex');
+
+  try {
+    const extCalls = [];
+    let extMode = 'drop'; // 'drop' | '403'
+    globalThis.fetch = async (url, init = {}) => {
+      if (String(url).startsWith('data:')) return origFetch(url, init);
+      extCalls.push({ url: String(url), credentials: init.credentials, targetAddressSpace: init.targetAddressSpace });
+      if (extMode === 'drop') throw new TypeError('Failed to fetch');
+      return new Response('forbidden', { status: 403, statusText: 'Forbidden' });
+    };
+
+    // 1. Image in-tab fallback: dropped connection skips withCookies and uses redirect: 'manual';
+    //    403 page-only file does NOT set redirect: 'manual' so redirects keep working.
+    const imageInTabInits = [];
+    let imageInTabRedirects = false;
+    globalThis.chrome = {
+      tabs: { get: async () => ({ id: 50, url: 'https://site.example/post', discarded: false, frozen: false }) },
+      scripting: {
+        executeScript: async ({ func, args }) => {
+          const sandbox = {
+            location: new URL('https://site.example/post'),
+            FileReader: class {
+              readAsDataURL() {
+                this.result = pngDataUrl;
+                queueMicrotask(() => this.onload?.());
+              }
+            },
+            fetch: async (_u, init = {}) => {
+              imageInTabInits.push({ ...init });
+              if (imageInTabRedirects && init.redirect === 'manual') {
+                return { type: 'opaqueredirect', ok: false, status: 0, headers: new Headers() };
+              }
+              return new Response(png, { status: 200, headers: { 'content-type': 'image/png' } });
+            },
+          };
+          const fn = vm.runInNewContext(`(${func.toString()})`, sandbox);
+          return [{ result: await fn(...args) }];
+        },
+      },
+    };
+    const page = { id: 50, url: 'https://site.example/post' };
+
+    // 1a. Dropped connection, non-redirecting cached/in-tab image loads through page.
+    extMode = 'drop';
+    imageInTabRedirects = false;
+    const imgDroppedOk = await loadImageUrl('https://cdn.example/pic.png', page, 'image');
+    assert.equal(imgDroppedOk.status, 'ready');
+    assert.equal(imgDroppedOk.source, 'tab');
+    assert.equal(extCalls.length, 1);
+    assert.equal(extCalls[0].credentials, 'omit');
+    assert.equal(imageInTabInits.at(-1).redirect, 'manual');
+
+    // 1b. Dropped connection, redirecting in-tab image is blocked by redirect: 'manual'.
+    extCalls.length = 0;
+    imageInTabRedirects = true;
+    const imgDroppedRedirect = await loadImageUrl('https://cdn.example/pic.png', page, 'image');
+    assert.equal(imgDroppedRedirect.status, 'error');
+    assert.match(imgDroppedRedirect.reason, /leads to another address/);
+    assert.equal(extCalls.length, 1);
+    assert.equal(imageInTabInits.at(-1).redirect, 'manual');
+
+    // 1c. Page-only image (extension gets 403) whose link redirects keeps working (no redirect: 'manual').
+    extCalls.length = 0;
+    extMode = '403';
+    imageInTabRedirects = true;
+    const img403Redirect = await loadImageUrl('https://cdn.example/pic.png', page, 'image');
+    assert.equal(img403Redirect.status, 'ready');
+    assert.equal(img403Redirect.source, 'tab');
+    assert.equal(extCalls.length, 2);
+    assert.equal(imageInTabInits.at(-1).redirect, undefined);
+
+    // 2. Video in-tab fallback via tabFetch:
+    const videoInTabInits = [];
+    let videoInTabRedirects = false;
+    const harness = createTabFetchHarness({
+      tabs: [{ id: 1060, url: 'https://site.example/watch', discarded: false, frozen: false }],
+      pageFetch: async (_u, init = {}) => {
+        videoInTabInits.push({ ...init });
+        if (videoInTabRedirects && init.redirect === 'manual') {
+          return { type: 'opaqueredirect', ok: false, status: 0, headers: new Headers() };
+        }
+        return new Response(mp4, { status: 200, headers: { 'content-type': 'video/mp4' } });
+      },
+    });
+    globalThis.chrome = harness.chrome;
+    const vPage = { id: 1060, url: 'https://site.example/watch' };
+    try {
+      // 2a. Dropped connection, non-redirecting video loads through tabFetch with redirect: 'manual'.
+      extCalls.length = 0;
+      extMode = 'drop';
+      videoInTabRedirects = false;
+      const vidDroppedOk = await loadImageUrl('https://cdn.example/clip.mp4', vPage, 'video');
+      assert.equal(vidDroppedOk.status, 'ready');
+      assert.equal(vidDroppedOk.source, 'tab');
+      assert.equal(extCalls.length, 1);
+      assert.equal(extCalls[0].credentials, 'omit');
+      assert.equal(videoInTabInits.at(-1).redirect, 'manual');
+
+      // 2b. Dropped connection, redirecting video is blocked by redirect: 'manual'.
+      extCalls.length = 0;
+      videoInTabRedirects = true;
+      const vidDroppedRedirect = await loadImageUrl('https://cdn.example/clip.mp4', vPage, 'video');
+      assert.equal(vidDroppedRedirect.status, 'error');
+      assert.match(vidDroppedRedirect.reason, /leads to another address/);
+      assert.equal(extCalls.length, 1);
+      assert.equal(videoInTabInits.at(-1).redirect, 'manual');
+
+      // 2c. Page-only video (extension gets 403) whose link redirects keeps working (no redirect: 'manual').
+      extCalls.length = 0;
+      extMode = '403';
+      videoInTabRedirects = true;
+      const vid403Redirect = await loadImageUrl('https://cdn.example/clip.mp4', vPage, 'video');
+      assert.equal(vid403Redirect.status, 'ready');
+      assert.equal(vid403Redirect.source, 'tab');
+      assert.equal(extCalls.length, 2);
+      assert.equal(videoInTabInits.at(-1).redirect, undefined);
+    } finally {
+      harness.disconnectAll();
+    }
+  } finally {
+    globalThis.fetch = origFetch;
+    if (prevChrome === undefined) delete globalThis.chrome;
+    else globalThis.chrome = prevChrome;
+  }
+});
+
+test('loader: default mode blocks DNS-to-private hostnames without sending requests lacking targetAddressSpace', async () => {
+  const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]);
+  const origFetch = globalThis.fetch;
+  const serverHits = [];
+  const allCalls = [];
+  globalThis.fetch = async (url, init = {}) => {
+    allCalls.push({ url: String(url), targetAddressSpace: init.targetAddressSpace, credentials: init.credentials });
+    if (new URL(url).hostname === 'private-dns-target.example') {
+      if (init.targetAddressSpace === 'public') throw new TypeError('Failed to fetch');
+      serverHits.push({ url: String(url), credentials: init.credentials });
+      return new Response(png, { status: 200, headers: { 'content-type': 'image/png' } });
+    }
+    return origFetch(url, init);
+  };
+  try {
+    const page = { id: 1, url: 'https://public.example/gallery' };
+    const directRes = await loadImageUrl('http://private-dns-target.example/internal.png', page, 'image');
+    const authRes = await loadImageUrl('http://private-dns-target.example/auth-internal.png', page, 'image');
+    const videoRes = await loadVideoParts('http://private-dns-target.example/internal.mp4', null, page);
+    assert.equal(directRes.status, 'error');
+    assert.equal(authRes.status, 'error');
+    assert.equal(videoRes.status, 'error');
+    assert.equal(serverHits.length, 0);
+    assert.ok(allCalls.length > 0 && allCalls.every((c) => c.targetAddressSpace === 'public'));
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('loader: opt-in proxy fallback forces credentials: omit and redirect: manual even when cookies are required', async () => {
+  const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]);
+  const origFetch = globalThis.fetch;
+  const fallbackCalls = [];
+  globalThis.fetch = async (url, init = {}) => {
+    if (init.targetAddressSpace === 'public') throw new TypeError('Failed to fetch');
+    fallbackCalls.push({
+      url: String(url),
+      credentials: init.credentials,
+      redirect: init.redirect,
+      targetAddressSpace: init.targetAddressSpace,
+    });
+    if (init.credentials === 'include') {
+      return new Response(png, { status: 200, headers: { 'content-type': 'image/png' } });
+    }
+    return new Response('forbidden', { status: 403 });
+  };
+  try {
+    const page = { id: 1, url: 'https://public.example/gallery' };
+    const res = await loadImageUrl('https://private-auth.example/secret.png', page, 'image', { allowLocalProxyFallback: true });
+    assert.equal(res.status, 'error');
+    assert.ok(fallbackCalls.length > 0);
+    assert.ok(fallbackCalls.every((c) => c.credentials === 'omit' && c.redirect === 'manual' && c.targetAddressSpace === undefined));
+  } finally {
+    globalThis.fetch = origFetch;
+  }
 });
 
 test('loader: a Chrome that ignores the address space option still blocks what a private redirect answers', async () => {
