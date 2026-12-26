@@ -71,6 +71,8 @@
     return missing < 1 ? null : [...left, ...Array(missing).fill(0), ...right];
   }
 
+  const LOCAL_SUFFIXES = ['localhost', 'local', 'internal', 'home.arpa', 'localdomain'];
+
   function isPrivateIPv6(addr) {
     const w = parseIPv6(addr);
     if (!w) return true;
@@ -80,10 +82,16 @@
     if (w[0] === 0 && w[1] === 0 && w[2] === 0 && w[3] === 0 && w[4] === 0 && w[5] === 0xffff) {
       return isPrivateIPv4(w[6] >> 8, w[6] & 0xff, w[7] >> 8);
     }
+    if (w[0] === 0 && w[1] === 0 && w[2] === 0 && w[3] === 0 && w[4] === 0xffff && w[5] === 0) {
+      return isPrivateIPv4(w[6] >> 8, w[6] & 0xff, w[7] >> 8);
+    }
     if (prefixZero6) return isPrivateIPv4(w[6] >> 8, w[6] & 0xff, w[7] >> 8);
     if (w[0] === 0x0064 && w[1] === 0xff9b && w[2] === 0 && w[3] === 0 && w[4] === 0 && w[5] === 0) {
       return isPrivateIPv4(w[6] >> 8, w[6] & 0xff, w[7] >> 8);
     }
+    if (w[0] === 0x0064 && w[1] === 0xff9b && w[2] === 0x0001) return true;
+    if (w[0] === 0x0100 && w[1] === 0 && w[2] === 0 && w[3] === 0) return true;
+    if (w[0] === 0x2002) return isPrivateIPv4(w[1] >> 8, w[1] & 0xff, w[2] >> 8);
     if ((w[0] & 0xfe00) === 0xfc00) return true;
     if ((w[0] & 0xffc0) === 0xfe80) return true;
     if ((w[0] & 0xffc0) === 0xfec0) return true;
@@ -99,7 +107,8 @@
     if (raw.includes(':')) return isPrivateIPv6(raw);
     const host = raw.replace(/\.+$/, '');
     if (!host) return true;
-    if (host === 'localhost' || host.endsWith('.localhost') || host === 'local' || host.endsWith('.local')) return true;
+    if (!host.includes('.')) return true;
+    if (LOCAL_SUFFIXES.some((s) => host === s || host.endsWith(`.${s}`))) return true;
     const v4 = parseIPv4(host);
     return v4 ? isPrivateIPv4(v4[0], v4[1], v4[2]) : false;
   }

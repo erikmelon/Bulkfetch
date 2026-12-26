@@ -68,6 +68,8 @@ function parseIPv6(addr) {
   return [...left, ...Array(missing).fill(0), ...right];
 }
 
+const LOCAL_SUFFIXES = ['localhost', 'local', 'internal', 'home.arpa', 'localdomain'];
+
 function isPrivateIPv6(addr) {
   const w = parseIPv6(addr);
   if (!w) return true; // fail closed on malformed IPv6 literal
@@ -79,6 +81,10 @@ function isPrivateIPv6(addr) {
   if (w[0] === 0 && w[1] === 0 && w[2] === 0 && w[3] === 0 && w[4] === 0 && w[5] === 0xffff) {
     return isPrivateIPv4(w[6] >> 8, w[6] & 0xff, w[7] >> 8);
   }
+  // IPv4-translated (::ffff:0:0:0/96, RFC 2765)
+  if (w[0] === 0 && w[1] === 0 && w[2] === 0 && w[3] === 0 && w[4] === 0xffff && w[5] === 0) {
+    return isPrivateIPv4(w[6] >> 8, w[6] & 0xff, w[7] >> 8);
+  }
   // IPv4-compatible (::/96)
   if (prefixZero6) {
     return isPrivateIPv4(w[6] >> 8, w[6] & 0xff, w[7] >> 8);
@@ -86,6 +92,14 @@ function isPrivateIPv6(addr) {
   // NAT64 well-known prefix (64:ff9b::/96)
   if (w[0] === 0x0064 && w[1] === 0xff9b && w[2] === 0 && w[3] === 0 && w[4] === 0 && w[5] === 0) {
     return isPrivateIPv4(w[6] >> 8, w[6] & 0xff, w[7] >> 8);
+  }
+  // Local-use NAT64 prefix (64:ff9b:1::/48, RFC 8215)
+  if (w[0] === 0x0064 && w[1] === 0xff9b && w[2] === 0x0001) return true;
+  // Discard-only prefix (100::/64, RFC 6666)
+  if (w[0] === 0x0100 && w[1] === 0 && w[2] === 0 && w[3] === 0) return true;
+  // 6to4 (2002::/16) with embedded IPv4 in w[1..2]
+  if (w[0] === 0x2002) {
+    return isPrivateIPv4(w[1] >> 8, w[1] & 0xff, w[2] >> 8);
   }
   if ((w[0] & 0xfe00) === 0xfc00) return true; // fc00::/7 (ULA)
   if ((w[0] & 0xffc0) === 0xfe80) return true; // fe80::/10 (link-local)
@@ -107,7 +121,8 @@ export function isPrivateOrLocalHost(hostname) {
   }
   const host = raw.replace(/\.+$/, '');
   if (!host) return true;
-  if (host === 'localhost' || host.endsWith('.localhost') || host === 'local' || host.endsWith('.local')) {
+  if (!host.includes('.')) return true;
+  if (LOCAL_SUFFIXES.some((s) => host === s || host.endsWith(`.${s}`))) {
     return true;
   }
   const v4 = parseIPv4(host);

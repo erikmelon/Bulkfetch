@@ -105,7 +105,7 @@ export async function loadImageUrl(url, page, kind) {
     if (throughPage.httpStatus) return { status: 'error', reason: describeFailure(url, second, null) };
     return { status: 'error', reason: `${second.reason}. Downloading it through the page failed too: ${throughPage.reason}` };
   }
-  const inTab = await fetchInTab(page.id, url);
+  const inTab = await fetchInTab(page.id, url, originOf(page?.url));
   if (inTab?.dataUrl) {
     const blob = await (await fetch(inTab.dataUrl)).blob();
     const head = new Uint8Array(await blob.slice(0, 1024).arrayBuffer());
@@ -263,8 +263,20 @@ async function tabSideProbe() {
   return out;
 }
 
+function originOf(url) {
+  try {
+    const origin = new URL(url).origin;
+    return origin && origin !== 'null' ? origin : '';
+  } catch {
+    return '';
+  }
+}
+
 /** Runs inside the page an image was collected from. Must be self-contained. */
-async function tabSideFetch(url) {
+async function tabSideFetch(url, expectedOrigin) {
+  if (!expectedOrigin || expectedOrigin === 'null' || location.origin !== expectedOrigin) {
+    return { error: 'Origin mismatch: the tab navigated away from the originating site' };
+  }
   const out = {};
   try {
     const res = await fetch(url, { credentials: 'include', cache: 'force-cache' });
@@ -285,11 +297,15 @@ async function tabSideFetch(url) {
   return out;
 }
 
-async function fetchInTab(tabId, url) {
-  if (typeof tabId !== 'number') return null;
+async function fetchInTab(tabId, url, expectedOrigin) {
+  if (typeof tabId !== 'number' || !expectedOrigin) return null;
   try {
+    const tab = await chrome.tabs.get(tabId);
+    if (!tab || tab.discarded || tab.frozen) return null;
+    if (originOf(tab.url) !== expectedOrigin) return null;
+    if (tab.pendingUrl && originOf(tab.pendingUrl) !== expectedOrigin) return null;
     const [injection] = await withTimeout(
-      chrome.scripting.executeScript({ target: { tabId }, func: tabSideFetch, args: [url] }),
+      chrome.scripting.executeScript({ target: { tabId }, func: tabSideFetch, args: [url, expectedOrigin] }),
       PROBE_TIMEOUT_MS,
     );
     return injection?.result ?? null;
