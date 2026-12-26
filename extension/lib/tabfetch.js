@@ -286,7 +286,7 @@ async function openBridge(tabId, expectedOrigin) {
   return bridge;
 }
 
-const originOf = (url) => {
+export const originOf = (url) => {
   try {
     const origin = new URL(url).origin;
     return origin && origin !== 'null' ? origin : '';
@@ -294,7 +294,7 @@ const originOf = (url) => {
     return '';
   }
 };
-const isUsableTab = (tab, origin) => Boolean(
+export const isUsableTab = (tab, origin) => Boolean(
   origin
   && tab
   && originOf(tab.url) === origin
