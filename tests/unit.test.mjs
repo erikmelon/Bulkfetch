@@ -2281,9 +2281,10 @@ test('loader: a redirect to a private address is never asked for, with or withou
     for (const kind of ['video', 'image']) {
       const result = await loadImageUrl(LINK, PUBLIC_PAGE, kind);
       assert.equal(result.status, 'error');
-      assert.match(result.reason, /leads to another address/);
+      assert.match(result.reason, /public network/);
+      assert.match(result.reason, /tab of its own/);
     }
-    assert.ok(asked.length > 0 && asked.every((a) => a.endsWith(LINK)), asked.join(', '));
+    assert.ok(asked.length > 0 && asked.every((a) => a === `omit ${LINK}`), asked.join(', '));
   });
 });
 
@@ -2297,13 +2298,82 @@ test('loader: a redirect to another public address is followed, when loading and
   });
 });
 
-test('loader: behind a local proxy files still load, and only links that redirect fail', async () => {
-  await withNetwork({ proxied: true }, async () => {
-    assert.equal((await loadImageUrl(LINK, PUBLIC_PAGE, 'video')).status, 'ready');
+test('loader: behind a local proxy extension fetches fail closed without retrying unguarded or with cookies', async () => {
+  await withNetwork({ proxied: true }, async ({ asked }) => {
+    for (const kind of ['video', 'image']) {
+      const result = await loadImageUrl(LINK, PUBLIC_PAGE, kind);
+      assert.equal(result.status, 'error');
+      assert.match(result.reason, /tab of its own/);
+    }
+    assert.deepEqual(asked, []);
   });
-  await withNetwork({ proxied: true, redirects: { [LINK]: 'https://cdn2.example/v.mp4' } }, async () => {
-    assert.match((await loadImageUrl(LINK, PUBLIC_PAGE, 'video')).reason, /tab of its own/);
+  await withNetwork({ proxied: true, redirects: { [LINK]: 'https://cdn2.example/v.mp4' } }, async ({ asked }) => {
+    const result = await loadImageUrl(LINK, PUBLIC_PAGE, 'video');
+    assert.equal(result.status, 'error');
+    assert.match(result.reason, /tab of its own/);
+    assert.deepEqual(asked, []);
   });
+});
+
+test('loader: direct DNS-to-private hostnames fail closed with and without cookies', async () => {
+  const inertPng = Buffer.from([
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+    0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+    0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4,
+    0x89, 0x00, 0x00, 0x00, 0x0a, 0x49, 0x44, 0x41,
+    0x54, 0x78, 0x9c, 0x63, 0x00, 0x01, 0x00, 0x00,
+    0x05, 0x00, 0x01, 0x0d, 0x0a, 0x2d, 0xb4, 0x00,
+    0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae,
+    0x42, 0x60, 0x82,
+  ]);
+  const serverHits = [];
+  const server = http.createServer((req, res) => {
+    serverHits.push({ url: req.url, cookie: req.headers.cookie || '' });
+    if (req.url === '/auth-internal.png' && !req.headers.cookie) {
+      res.writeHead(401);
+      return res.end('auth required');
+    }
+    res.writeHead(200, { 'content-type': 'image/png' });
+    res.end(inertPng);
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const { port } = server.address();
+
+  const origFetch = globalThis.fetch;
+  const seenCalls = [];
+  globalThis.fetch = async (url, init = {}) => {
+    const parsed = new URL(url);
+    if (parsed.hostname === 'private-dns-target.example') {
+      seenCalls.push({ url: String(url), targetAddressSpace: init.targetAddressSpace, credentials: init.credentials });
+      if (init.targetAddressSpace === 'public') throw new TypeError('Failed to fetch');
+      const headers = init.credentials === 'include' ? { cookie: 'session=secret' } : {};
+      return origFetch(`http://127.0.0.1:${port}${parsed.pathname}`, { ...init, headers });
+    }
+    return origFetch(url, init);
+  };
+
+  const publicPage = { id: 1, url: 'https://public.example/gallery' };
+  try {
+    const directRes = await loadImageUrl('http://private-dns-target.example/internal.png', publicPage, 'image');
+    const authRes = await loadImageUrl('http://private-dns-target.example/auth-internal.png', publicPage, 'image');
+    const videoRes = await loadImageUrl('http://private-dns-target.example/internal.mp4', publicPage, 'video');
+    const partsRes = await loadVideoParts('http://private-dns-target.example/video.mp4', 'http://private-dns-target.example/audio.mp4', publicPage);
+
+    for (const res of [directRes, authRes, videoRes, partsRes]) {
+      assert.equal(res.status, 'error');
+      assert.match(res.reason, /public network/);
+      assert.match(res.reason, /tab of its own/);
+    }
+    assert.equal(serverHits.length, 0);
+    assert.ok(seenCalls.length > 0);
+    assert.ok(seenCalls.every((c) => c.targetAddressSpace === 'public'), JSON.stringify(seenCalls));
+    assert.ok(seenCalls.every((c) => c.credentials === 'omit'), JSON.stringify(seenCalls));
+  } finally {
+    globalThis.fetch = origFetch;
+    server.closeAllConnections();
+    server.close();
+  }
 });
 
 test('loader: a Chrome that ignores the address space option still blocks what a private redirect answers', async () => {

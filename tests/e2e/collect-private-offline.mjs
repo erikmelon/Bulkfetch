@@ -47,7 +47,9 @@ const privateServer = http.createServer((req, res) => {
   res.writeHead(200, { 'content-type': 'image/jpeg' });
   res.end(image);
 });
-const PRIVATE = `http://127.0.0.1:${await listen(privateServer)}`;
+const privatePort = await listen(privateServer);
+const PRIVATE = `http://127.0.0.1:${privatePort}`;
+const PRIVATE_DNS = `http://private.example:${privatePort}`;
 
 /** Requests the extension made to the public server, per path. */
 const asked = {};
@@ -145,8 +147,10 @@ try {
     check('a picture on a public site is collected', tile.status === 'ready' && asked['/picture'] === 1, got(tile));
     tile = await collect(`${SITE}/moved`);
     check('a link that redirects to another public site is collected', tile.status === 'ready' && asked['/moved'] === 1, got(tile));
+    tile = await collect(`${PRIVATE_DNS}/dns-private`);
+    check('a public-looking hostname resolving to a private address is never requested', tile.status === 'error' && /public network/.test(tile.info) && /open it in a tab of its own/.test(tile.info) && !reached.length, got(tile));
     tile = await collect(`${SITE}/to-private`);
-    check('a redirect to a private address is never requested', tile.status === 'error' && /leads to another address/.test(tile.info) && asked['/to-private'] >= 1 && !reached.length, got(tile));
+    check('a redirect to a private address is never requested', tile.status === 'error' && /public network/.test(tile.info) && asked['/to-private'] >= 1 && !reached.length, got(tile));
     tile = await collect(`${SITE}/chain`);
     check('… nor one that goes by way of another public site', tile.status === 'error' && asked['/chain'] >= 1 && !reached.length, got(tile));
     tile = await collect(`${SITE}/later`);
@@ -158,7 +162,7 @@ try {
   for (const k of Object.keys(asked)) delete asked[k];
   await withPanel([`--proxy-server=${PROXY}`, '--proxy-bypass-list=<-loopback>'], async (collect) => {
     let tile = await collect(`${SITE}/picture`);
-    check('behind a local proxy a picture is still collected', tile.status === 'ready' && asked['/picture'] >= 1, got(tile));
+    check('behind a local proxy extension fetch fails closed and says what to do', tile.status === 'error' && /open it in a tab of its own/.test(tile.info) && !asked['/picture'] && !reached.length, got(tile));
     tile = await collect(`${SITE}/moved`);
     check('… and a link that redirects gets an error that says what to do', tile.status === 'error' && /open it in a tab of its own/.test(tile.info), got(tile));
     tile = await collect(`${SITE}/to-private`);
