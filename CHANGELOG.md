@@ -5,7 +5,7 @@
 - **Safer loading from selected tabs:**
   - Public HTTP and HTTPS tabs now enforce Chrome's public-address check and post-redirect host validation when fetched by the extension, preventing redirects from public tabs to private-network addresses.
   - Video previews for HTTP and HTTPS tabs now go through the extension's redirect-blocking preview proxy.
-  - Behind a local proxy, image tabs continue to load through the tab itself without retrying from the extension without the public-address check.
+  - Behind a local proxy, image and video tabs continue to load through the tab itself (with redirects blocked) without retrying from the extension without the public-address check; video tabs loaded this way show no preview in the panel.
 
 ## 1.10.0 — 2026-12-26
 

@@ -224,10 +224,13 @@ async function applyResult(entry, result) {
       remoteUrl: result.remoteUrl, playUrl: result.playUrl || '', fetchFile: result.fetchFile,
       audioUrl: result.audioUrl || '', fetchAudio: result.fetchAudio || null,
     });
-    // A file only its page may fetch: the tile can't play it, so it shows what the page showed.
+    // A file only its page may fetch: the tile can't play it, so it shows what the page showed (if any).
     if (result.source === 'tab') {
-      const { still, width, height, duration } = entry.shown;
-      Object.assign(entry, { noPreview: true, previewUrl: still, width, height, duration });
+      entry.noPreview = true;
+      if (entry.shown) {
+        const { still, width, height, duration } = entry.shown;
+        Object.assign(entry, { previewUrl: still, width, height, duration });
+      }
     }
     return;
   }

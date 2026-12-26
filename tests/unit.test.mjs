@@ -2776,9 +2776,10 @@ test('loader: loadTabImage routes HTTP(S) video previews through /video-preview 
   }
 });
 
-test('loader: loadTabImage behind a local proxy loads image tabs via probeInTab with redirect: manual and skips withCookies for videos', async () => {
+test('loader: loadTabImage behind a local proxy loads image and video tabs through the tab with redirect: manual', async () => {
   const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]);
   const pngDataUrl = `data:image/png;base64,${Buffer.from(png).toString('base64')}`;
+  const mp4 = Buffer.from('00000018667479706d703432000000006d70343269736f6d', 'hex');
   const prevChrome = globalThis.chrome;
   const origFetch = globalThis.fetch;
 
@@ -2836,15 +2837,73 @@ test('loader: loadTabImage behind a local proxy loads image tabs via probeInTab 
     assert.doesNotMatch(imgRedirected.reason, /Local proxy fallback|Settings/);
     assert.equal(extCalls.length, 1);
 
-    // Video tab never retries with cookies or without targetAddressSpace: 'public'.
-    extCalls.length = 0;
-    probeContentType = 'video/mp4';
-    const vidBlocked = await loadTabImage({ id: 21, url: 'https://public.example/clip.mp4' });
-    assert.equal(vidBlocked.status, 'error');
-    assert.doesNotMatch(vidBlocked.reason, /Local proxy fallback|Settings/);
-    assert.equal(extCalls.length, 1);
-    assert.equal(extCalls[0].credentials, 'omit');
-    assert.equal(extCalls[0].targetAddressSpace, 'public');
+    // Video tab whose public-only request is refused loads through its own tab via tabFetch with redirect: 'manual'.
+    const videoInTabInits = [];
+    let videoInTabMode = 'ok';
+    const harness = createTabFetchHarness({
+      tabs: [{ id: 21, url: 'https://public.example/clip.mp4', discarded: false, frozen: false }],
+      pageFetch: async (_u, init = {}) => {
+        videoInTabInits.push({ ...init });
+        if (videoInTabMode === 'redirect' && init.redirect === 'manual') {
+          return { type: 'opaqueredirect', ok: false, status: 0, headers: new Headers() };
+        }
+        if (videoInTabMode === 'fail') {
+          throw new TypeError('Failed to fetch');
+        }
+        return new Response(mp4, { status: 200, headers: { 'content-type': 'video/mp4' } });
+      },
+    });
+    const origExec = harness.chrome.scripting.executeScript;
+    globalThis.chrome = {
+      ...harness.chrome,
+      scripting: {
+        executeScript: async (details) => {
+          if (details.func?.name === 'tabSideProbe') {
+            return [{ result: { contentType: 'video/mp4' } }];
+          }
+          return origExec(details);
+        },
+      },
+    };
+    try {
+      extCalls.length = 0;
+      const vidOk = await loadTabImage({ id: 21, url: 'https://public.example/clip.mp4' });
+      assert.equal(vidOk.status, 'ready');
+      assert.equal(vidOk.kind, 'video');
+      assert.equal(vidOk.source, 'tab');
+      assert.equal(vidOk.playUrl, undefined);
+      assert.equal(extCalls.length, 1);
+      assert.equal(extCalls[0].credentials, 'omit');
+      assert.equal(extCalls[0].targetAddressSpace, 'public');
+      assert.equal(videoInTabInits.at(-1).redirect, 'manual');
+
+      // Saving streams through the tab with redirect: 'manual'.
+      const savedRes = await vidOk.fetchFile('https://public.example/clip.mp4');
+      assert.deepEqual(Buffer.from(await savedRes.arrayBuffer()), mp4);
+      assert.equal(videoInTabInits.at(-1).redirect, 'manual');
+
+      // A redirect inside the tab ends in TAB_REDIRECT_BLOCKED_REASON and never retries from the extension.
+      extCalls.length = 0;
+      videoInTabMode = 'redirect';
+      const vidRedirected = await loadTabImage({ id: 21, url: 'https://public.example/clip.mp4' });
+      assert.equal(vidRedirected.status, 'error');
+      assert.match(vidRedirected.reason, /redirected/i);
+      assert.doesNotMatch(vidRedirected.reason, /Local proxy fallback|Settings/);
+      assert.equal(extCalls.length, 1);
+      assert.equal(extCalls[0].credentials, 'omit');
+      assert.equal(extCalls[0].targetAddressSpace, 'public');
+      assert.equal(videoInTabInits.at(-1).redirect, 'manual');
+
+      // Non-redirect failure in the tab returns an error without mentioning Local proxy fallback / Settings.
+      extCalls.length = 0;
+      videoInTabMode = 'fail';
+      const vidFailed = await loadTabImage({ id: 21, url: 'https://public.example/clip.mp4' });
+      assert.equal(vidFailed.status, 'error');
+      assert.doesNotMatch(vidFailed.reason, /Local proxy fallback|Settings/);
+      assert.equal(extCalls.length, 1);
+    } finally {
+      harness.disconnectAll();
+    }
   } finally {
     globalThis.fetch = origFetch;
     if (prevChrome === undefined) delete globalThis.chrome;

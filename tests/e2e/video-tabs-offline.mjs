@@ -61,12 +61,44 @@ const server = http.createServer((req, res) => {
   if (u.pathname === '/v/flaky.mp4' && req.headers['sec-fetch-dest'] === 'empty' && ++flakyFetches > 1) {
     return send(200, 'text/html', '<!doctype html><title>Sign in</title>');
   }
+  if (u.pathname === '/v/proxy-redirect.mp4') {
+    if (req.headers.accept === '*/*' && !req.headers.range) {
+      res.writeHead(302, { location: `http://site.example:${server.address().port}/v/clip.mp4` });
+      return res.end();
+    }
+    const file = media['/v/clip.mp4'];
+    if (file) {
+      if (serveByteRange(req, res, file.body, file.type)) return;
+      res.writeHead(200, { 'content-type': file.type, 'content-length': file.body.length, 'accept-ranges': 'bytes', 'cache-control': 'no-store' });
+      return res.end(file.body);
+    }
+  }
   const file = media[u.pathname];
   if (file) return serveMedia(req, res, file, { slow: u.pathname === '/v/long.mp4' });
   send(404, 'text/plain', 'not found');
 });
 await new Promise((r) => server.listen(0, '127.0.0.1', r));
 const BASE = `http://127.0.0.1:${server.address().port}`;
+const PROXY_SITE = `http://site.example:${server.address().port}`;
+
+// Local HTTP proxy so Chrome's public-only extension fetch fails while tabs still load through it.
+const proxy = http.createServer((req, res) => {
+  const u = new URL(req.url);
+  if (!u.hostname.endsWith('.example')) {
+    res.writeHead(502);
+    return res.end();
+  }
+  const up = http.request({ host: '127.0.0.1', port: u.port, path: u.pathname + u.search, method: req.method, headers: req.headers }, (answer) => {
+    res.writeHead(answer.statusCode, answer.headers);
+    answer.pipe(res);
+  });
+  up.on('error', () => { res.writeHead(502); res.end(); });
+  req.pipe(up);
+});
+proxy.on('connection', (socket) => socket.on('error', () => {}));
+proxy.on('connect', (_req, socket) => socket.end('HTTP/1.1 502 Bad Gateway\r\n\r\n'));
+await new Promise((r) => proxy.listen(0, '127.0.0.1', r));
+const PROXY = `http://127.0.0.1:${proxy.address().port}`;
 
 // ------------------------------------------------------------ browser
 await fs.mkdir(SHOTS, { recursive: true });
@@ -209,8 +241,70 @@ try {
   await sleep(500);
   await settled(4);
   await panel.screenshot({ path: path.join(SHOTS, 'video-tabs-2-dark.png'), fullPage: true });
+
+  // ---------------------------------------------------------------- behind a local proxy
+  const proxyRun = await launchExtension({
+    chrome: CHROME,
+    tempPrefix: 'bulkfetch-video-tabs-proxy-',
+    extraArgs: [`--proxy-server=${PROXY}`, '--proxy-bypass-list=<-loopback>', '--autoplay-policy=no-user-gesture-required'],
+  });
+  try {
+    const proxyUrls = [`${PROXY_SITE}/v/clip.mp4`, `${PROXY_SITE}/v/proxy-redirect.mp4`];
+    const proxyWin = await proxyRun.sw.evaluate(async (list) => {
+      const w = await chrome.windows.create({ url: list[0], width: 1000, height: 800 });
+      for (const u of list.slice(1)) await chrome.tabs.create({ windowId: w.id, url: u, active: false });
+      return w.id;
+    }, proxyUrls);
+    for (let i = 0; i < 100; i++) {
+      const pending = await proxyRun.sw.evaluate(async (w) => (await chrome.tabs.query({ windowId: w })).filter((tab) => tab.status !== 'complete').length, proxyWin);
+      if (!pending) break;
+      await sleep(100);
+    }
+    await proxyRun.sw.evaluate((w) => chrome.tabs.highlight({ windowId: w, tabs: [0, 1] }), proxyWin);
+    const proxyPanel = await openPanel(proxyRun.browser, proxyRun.sw, proxyRun.extId, proxyWin, { logConsole: true });
+    await seedOpfsFolder(proxyPanel, 'ProxyVideos', { prefix: 'House', separator: '_', start: 1, digits: 2 });
+
+    const proxyTiles = () => proxyPanel.$$eval('#grid .tile', (els) => els.map((e) => {
+      const v = e.querySelector('video');
+      return {
+        status: ['loading', 'ready', 'not-image', 'error'].find((c) => e.classList.contains(c)),
+        video: e.classList.contains('video'),
+        fname: e.querySelector('.fname').textContent,
+        info: e.querySelector('.info').textContent,
+        hasVideoSrc: Boolean(v.getAttribute('src')),
+      };
+    }));
+    let pt = [];
+    for (let i = 0; i < 150; i++) {
+      pt = await proxyTiles();
+      if (pt.length === 2 && pt.every((x) => x.status !== 'loading')) break;
+      await sleep(100);
+    }
+    await waitNextFrame(proxyPanel);
+    pt = await proxyTiles();
+    check('behind a local proxy, a video tab becomes ready without a preview',
+      pt[0]?.status === 'ready' && pt[0].video && !pt[0].hasVideoSrc && /no preview/.test(pt[0].info),
+      JSON.stringify(pt[0]));
+    check('behind a local proxy, a redirecting video tab fails with a redirect error',
+      pt[1]?.status === 'error' && /redirected/i.test(pt[1].info),
+      JSON.stringify(pt[1]));
+    await proxyPanel.screenshot({ path: path.join(SHOTS, 'video-tabs-3-proxy.png'), fullPage: true });
+
+    await proxyPanel.click('#download');
+    await proxyPanel.waitForSelector('#summary-dialog[open]', { timeout: 60000 });
+    const proxySummary = await proxyPanel.$eval('#summary-dialog', (d) => d.innerText);
+    await proxyPanel.click('#summary-dialog button[value=close]');
+    const proxyFiles = await readOpfsHashes(proxyPanel, 'ProxyVideos');
+    check('behind a local proxy, the video tab is saved byte for byte',
+      /Saved 1 · Failed 1/.test(proxySummary) && proxyFiles['House_01.mp4'] === sha(mp4),
+      `${proxySummary.replace(/\n+/g, ' | ')}; files: ${Object.keys(proxyFiles).join(', ')}`);
+  } finally {
+    await proxyRun.close();
+  }
 } finally {
   await close();
+  proxy.closeAllConnections();
+  proxy.close();
   server.closeAllConnections();
   server.close();
 }

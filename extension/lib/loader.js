@@ -52,7 +52,12 @@ export async function loadTabImage(tab) {
   if (probe) {
     if (probe.redirected) return { status: 'error', reason: TAB_REDIRECT_BLOCKED_REASON };
     if (isVideoMime(probe.contentType)) {
-      if (direct.publicRejected) return { status: 'error', reason: describeFailure(url, direct, probe) };
+      if (direct.publicRejected) {
+        const throughTab = await fetchDirect(url, tabFetch({ id: tab.id, url }, { redirect: 'manual' }));
+        if (throughTab.status === 'ready') return { ...throughTab, source: 'tab' };
+        if (throughTab.redirected) return { status: 'error', reason: TAB_REDIRECT_BLOCKED_REASON };
+        return { status: 'error', reason: describeFailure(url, direct, probe) };
+      }
       // A video tab whose file needs the site's cookies.
       const second = await fetchDirect(url, isHttp ? notPrivate(withCookies, { url }, guardOpts) : withCookies);
       if (second.status === 'ready') return isHttp ? playable(second, true) : second;
