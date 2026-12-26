@@ -84,15 +84,17 @@ export async function loadTabImage(tab) {
  *    through the page too, piece by piece (tabfetch.js).
  * @param {{id: number, url: string}} page the tab it was collected in, and that page's address
  * @param {'image'|'video'} kind what the page showed at the URL
+ * @param {{allowLocalProxyFallback?: boolean}} [options]
  * @returns {Promise<LoadResult>}
  */
-export async function loadImageUrl(url, page, kind) {
+export async function loadImageUrl(url, page, kind, { allowLocalProxyFallback = false } = {}) {
   if (!isAllowedCollectUrl(url, page.url)) {
     return { status: 'error', reason: 'Blocked URL: only allowed HTTP(S) media addresses can be collected.' };
   }
-  const direct = await fetchDirect(url, notPrivate(withoutCookies, page));
+  const guardOpts = { allowLocalProxyFallback: allowLocalProxyFallback === true };
+  const direct = await fetchDirect(url, notPrivate(withoutCookies, page, guardOpts));
   if (direct.status === 'ready' || direct.blocked) return playable(direct, false);
-  const second = await fetchDirect(url, notPrivate(withCookies, page));
+  const second = await fetchDirect(url, notPrivate(withCookies, page, guardOpts));
   if (second.status === 'ready' || second.blocked) return playable(second, true);
   // The page would follow the redirect that was refused here.
   if (second.redirected) return { status: 'error', reason: second.reason };
@@ -122,18 +124,19 @@ export async function loadImageUrl(url, page, kind) {
  * when the player plays sound separately, the audio file. Both are checked
  * like a video (first bytes, then cancelled); saving joins them into one MP4.
  * @param {{id: number, url: string}} page the tab it was collected in, and that page's address
+ * @param {{allowLocalProxyFallback?: boolean}} [options]
  * @returns {Promise<LoadResult & {audioUrl?: string, fetchAudio?: Fetch}>}
  */
-export async function loadVideoParts(video, audio, page) {
+export async function loadVideoParts(video, audio, page, options = {}) {
   if (!isAllowedCollectUrl(video, page.url)) {
     return { status: 'error', reason: 'Blocked URL: only allowed HTTP(S) media addresses can be collected.' };
   }
   if (audio != null && audio !== '' && !isAllowedCollectUrl(audio, page.url)) {
     return { status: 'error', reason: 'The audio file: Blocked URL: only allowed HTTP(S) media addresses can be collected.' };
   }
-  const picture = await loadImageUrl(video, page, 'video');
+  const picture = await loadImageUrl(video, page, 'video', options);
   if (picture.status !== 'ready' || !audio) return picture;
-  const sound = await loadImageUrl(audio, page, 'video');
+  const sound = await loadImageUrl(audio, page, 'video', options);
   if (sound.status !== 'ready') return { status: 'error', reason: `The audio file: ${sound.reason}` };
   return {
     ...picture, mime: 'video/mp4', ext: 'mp4', size: picture.size + sound.size,
@@ -166,16 +169,18 @@ class BlockedError extends Error {}
 class RedirectError extends Error {}
 
 /**
- * `fetchFile`, but a redirect from a public address to a private one fails.
+ * `fetchFile`, but a redirect or DNS resolution from a public page to a private
+ * address fails.
  * fetch() doesn't tell where a redirect leads before following it, so:
  * 1. Chrome is asked to connect to public addresses only, on every redirect.
- * 2. If that fails, the link is fetched once more without following redirects.
- *    Behind a proxy on this computer or a private network, every connection
- *    counts as private, and this is how files load there.
+ * 2. If that fails, fail closed by default. When the user has explicitly enabled
+ *    `allowLocalProxyFallback` (for browsing behind a local or private-network
+ *    proxy where every connection counts as private), retry once without cookies
+ *    and without following redirects (`credentials: 'omit'`, `redirect: 'manual'`).
  * Chrome versions that don't enforce the first step follow the redirect. Then
  * the address it led to is checked, and its answer is never read or saved.
  */
-function notPrivate(fetchFile, page) {
+function notPrivate(fetchFile, page, { allowLocalProxyFallback = false } = {}) {
   if (isLocalPage(page.url)) return fetchFile;
   return async (url, init) => {
     let res;
@@ -183,7 +188,13 @@ function notPrivate(fetchFile, page) {
       res = await fetchFile(url, { ...init, targetAddressSpace: 'public' });
     } catch (err) {
       if (init?.signal?.aborted) throw err;
-      res = await fetchFile(url, { ...init, redirect: 'manual' });
+      if (allowLocalProxyFallback !== true) {
+        throw new BlockedError(
+          'Chrome couldn’t confirm a public network address for this link. If you browse behind a local proxy, enable “Local proxy fallback” in settings and retry',
+        );
+      }
+      const { targetAddressSpace: _ignored, ...fallbackInit } = init || {};
+      res = await withoutCookies(url, { ...fallbackInit, credentials: 'omit', redirect: 'manual' });
       if (res.type === 'opaqueredirect') {
         throw new RedirectError('The link leads to another address, and Chrome couldn’t confirm that it is a public one. If you trust the link, open it in a tab of its own and save it from there');
       }

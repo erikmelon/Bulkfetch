@@ -2378,6 +2378,14 @@ test('loader: a redirect to a private address is never asked for, with or withou
     for (const kind of ['video', 'image']) {
       const result = await loadImageUrl(LINK, PUBLIC_PAGE, kind);
       assert.equal(result.status, 'error');
+      assert.match(result.reason, /public network address/i);
+    }
+    assert.ok(asked.length > 0 && asked.every((a) => a.endsWith(LINK)), asked.join(', '));
+  });
+  await withNetwork({ redirects: { [LINK]: 'http://127.0.0.1/v.mp4' } }, async ({ asked }) => {
+    for (const kind of ['video', 'image']) {
+      const result = await loadImageUrl(LINK, PUBLIC_PAGE, kind, { allowLocalProxyFallback: true });
+      assert.equal(result.status, 'error');
       assert.match(result.reason, /leads to another address/);
     }
     assert.ok(asked.length > 0 && asked.every((a) => a.endsWith(LINK)), asked.join(', '));
@@ -2394,13 +2402,81 @@ test('loader: a redirect to another public address is followed, when loading and
   });
 });
 
-test('loader: behind a local proxy files still load, and only links that redirect fail', async () => {
-  await withNetwork({ proxied: true }, async () => {
-    assert.equal((await loadImageUrl(LINK, PUBLIC_PAGE, 'video')).status, 'ready');
+test('loader: behind a local proxy fails closed by default, and loads cookieless when opt-in fallback is enabled', async () => {
+  await withNetwork({ proxied: true }, async ({ asked }) => {
+    const blocked = await loadImageUrl(LINK, PUBLIC_PAGE, 'video');
+    assert.equal(blocked.status, 'error');
+    assert.match(blocked.reason, /public network address/i);
+    assert.match(blocked.reason, /Local proxy fallback/);
+    assert.equal(asked.length, 0);
+  });
+  await withNetwork({ proxied: true }, async ({ asked }) => {
+    const ok = await loadImageUrl(LINK, PUBLIC_PAGE, 'video', { allowLocalProxyFallback: true });
+    assert.equal(ok.status, 'ready');
+    assert.deepEqual(asked, [`omit ${LINK}`]);
   });
   await withNetwork({ proxied: true, redirects: { [LINK]: 'https://cdn2.example/v.mp4' } }, async () => {
-    assert.match((await loadImageUrl(LINK, PUBLIC_PAGE, 'video')).reason, /tab of its own/);
+    const redirected = await loadImageUrl(LINK, PUBLIC_PAGE, 'video', { allowLocalProxyFallback: true });
+    assert.equal(redirected.status, 'error');
+    assert.match(redirected.reason, /tab of its own/);
   });
+});
+
+test('loader: default mode blocks DNS-to-private hostnames without sending requests lacking targetAddressSpace', async () => {
+  const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]);
+  const origFetch = globalThis.fetch;
+  const serverHits = [];
+  const allCalls = [];
+  globalThis.fetch = async (url, init = {}) => {
+    allCalls.push({ url: String(url), targetAddressSpace: init.targetAddressSpace, credentials: init.credentials });
+    if (new URL(url).hostname === 'private-dns-target.example') {
+      if (init.targetAddressSpace === 'public') throw new TypeError('Failed to fetch');
+      serverHits.push({ url: String(url), credentials: init.credentials });
+      return new Response(png, { status: 200, headers: { 'content-type': 'image/png' } });
+    }
+    return origFetch(url, init);
+  };
+  try {
+    const page = { id: 1, url: 'https://public.example/gallery' };
+    const directRes = await loadImageUrl('http://private-dns-target.example/internal.png', page, 'image');
+    const authRes = await loadImageUrl('http://private-dns-target.example/auth-internal.png', page, 'image');
+    const videoRes = await loadVideoParts('http://private-dns-target.example/internal.mp4', null, page);
+    assert.equal(directRes.status, 'error');
+    assert.equal(authRes.status, 'error');
+    assert.equal(videoRes.status, 'error');
+    assert.equal(serverHits.length, 0);
+    assert.ok(allCalls.length > 0 && allCalls.every((c) => c.targetAddressSpace === 'public'));
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('loader: opt-in proxy fallback forces credentials: omit and redirect: manual even when cookies are required', async () => {
+  const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]);
+  const origFetch = globalThis.fetch;
+  const fallbackCalls = [];
+  globalThis.fetch = async (url, init = {}) => {
+    if (init.targetAddressSpace === 'public') throw new TypeError('Failed to fetch');
+    fallbackCalls.push({
+      url: String(url),
+      credentials: init.credentials,
+      redirect: init.redirect,
+      targetAddressSpace: init.targetAddressSpace,
+    });
+    if (init.credentials === 'include') {
+      return new Response(png, { status: 200, headers: { 'content-type': 'image/png' } });
+    }
+    return new Response('forbidden', { status: 403 });
+  };
+  try {
+    const page = { id: 1, url: 'https://public.example/gallery' };
+    const res = await loadImageUrl('https://private-auth.example/secret.png', page, 'image', { allowLocalProxyFallback: true });
+    assert.equal(res.status, 'error');
+    assert.ok(fallbackCalls.length > 0);
+    assert.ok(fallbackCalls.every((c) => c.credentials === 'omit' && c.redirect === 'manual' && c.targetAddressSpace === undefined));
+  } finally {
+    globalThis.fetch = origFetch;
+  }
 });
 
 test('loader: a Chrome that ignores the address space option still blocks what a private redirect answers', async () => {

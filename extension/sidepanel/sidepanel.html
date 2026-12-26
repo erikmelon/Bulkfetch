@@ -101,6 +101,14 @@
             <label><input type="radio" name="digits" value="3"><span>3</span></label>
           </div>
         </fieldset>
+        <div class="menu-section">
+          <label class="switch">
+            <input type="checkbox" id="allow-local-proxy-fallback" aria-describedby="proxy-fallback-warning">
+            <span class="switch-track" aria-hidden="true"></span>
+            <span>Local proxy fallback</span>
+          </label>
+          <p class="warn" id="proxy-fallback-warning">Only enable behind a local proxy. Skips Chrome’s public-network check for cookieless fetches; redirects stay blocked.</p>
+        </div>
       </div>
     </div>
     <div class="save-row">
