@@ -109,7 +109,7 @@ async function withPanel(extraArgs, run) {
       await sleep(400); // a preview, or a request that should not come
       return tile.jsonValue();
     }
-    await run(collect, panel);
+    await run(collect, panel, site);
   } finally {
     await close();
   }
@@ -119,7 +119,7 @@ const got = (tile) => `${tile.status}: ${tile.info}; reached the private server:
 try {
   await withPanel([
     '--host-resolver-rules=MAP *.example 127.0.0.1', `--ip-address-space-overrides=127.0.0.1:${publicPort}=public`,
-  ], async (collect) => {
+  ], async (collect, panel, site) => {
     let tile = await collect(`${SITE}/picture`);
     check('a picture on a public site is collected', tile.status === 'ready' && asked['/picture'] === 1, got(tile));
     tile = await collect(`${SITE}/moved`);
@@ -132,6 +132,31 @@ try {
     check('… nor one that only the request with cookies gets', tile.status === 'error' && asked['/later'] >= 2 && !reached.length, got(tile));
     tile = await collect(`${SITE}/preview`, 'video');
     check('… nor one that only the preview of a video gets', tile.status === 'ready' && asked['/preview'] >= 2 && !reached.length, got(tile));
+
+    // Item 1: Pick from page thumbnails go through previewAddress without cookies and refuse redirects.
+    await site.bringToFront();
+    await site.evaluate(async (u) => {
+      const el = Object.assign(document.createElement('img'), { src: u, alt: 'Redirecting thumbnail' });
+      el.style.cssText = 'display:block;width:400px;height:300px';
+      document.body.replaceChildren(el);
+      await new Promise((r) => { el.onload = el.onerror = r; setTimeout(r, 1500); });
+    }, `${CDN}/to-private`);
+    reached.length = 0;
+    cookiesSeen.length = 0;
+    delete asked['/to-private'];
+    await panel.bringToFront();
+    await panel.click('#page-picker-toggle');
+    await panel.waitForSelector('#page-picker-list .picker-item-btn', { timeout: 10000 });
+    await panel.waitForFunction(() => {
+      const img = document.querySelector('#page-picker-list .picker-thumb img');
+      return img && !img.hasAttribute('src');
+    }, { timeout: 10000 }).catch(() => {});
+    await sleep(300);
+    const thumbHasSrc = await panel.$eval('#page-picker-list .picker-thumb img', (el) => el.hasAttribute('src'));
+    await panel.click('#page-picker-toggle');
+    check('… nor a thumbnail in Pick from page (no cookies, no redirect, and broken src is removed)',
+      asked['/to-private'] >= 1 && !reached.length && !cookiesSeen.some((c) => c.includes('/to-private')) && !thumbHasSrc,
+      `asked=${asked['/to-private'] || 0}; reached=${reached.join(', ') || 'nothing'}; cookies=${cookiesSeen.join(', ') || 'none'}; thumbHasSrc=${thumbHasSrc}`);
   });
 
   for (const k of Object.keys(asked)) delete asked[k];

@@ -3,7 +3,8 @@ import {
   planNames, findConflicts, resolvePlan, highestNumber, fileNameFor, formatDuration, formatSize, itemNoun,
 } from '../lib/naming.js';
 import { loadTabImage, loadImageUrl, loadVideoParts } from '../lib/loader.js';
-import { isAllowedCollectUrl } from '../lib/collect-url.js';
+import { isAllowedCollectUrl, isScriptablePageUrl } from '../lib/collect-url.js';
+import { previewAddress } from '../lib/preview.js';
 import { joinTracks } from '../lib/mux.js';
 import { extensionFor, resolveType } from '../lib/imagetype.js';
 import * as folder from '../lib/folder.js';
@@ -75,6 +76,14 @@ const els = {
   vscoNote: $('vsco-note'),
   picks: $('picks'),
   picksClear: $('picks-clear'),
+  pagePicker: $('page-picker'),
+  pagePickerToggle: $('page-picker-toggle'),
+  pagePickerRefresh: $('page-picker-refresh'),
+  pagePickerUnavailable: $('page-picker-unavailable'),
+  pagePickerStatus: $('page-picker-status'),
+  pagePickerPanel: $('page-picker-panel'),
+  pagePickerList: $('page-picker-list'),
+  pickerItemTemplate: $('picker-item-template'),
 };
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -151,6 +160,24 @@ const state = {
   folder: null,
   busy: false,
   refreshPending: false,
+  /** @type {{id: number, url: string}|null} */
+  activeTab: null,
+  pagePicker: {
+    open: false,
+    scanning: false,
+    tabId: null,
+    items: [],
+    total: 0,
+    truncated: false,
+    scanLimitReached: false,
+    highlightedId: null,
+    pendingIds: new Set(),
+    itemEls: new Map(),
+    requestSeq: 0,
+    scanRequestId: null,
+    scanIsRefresh: false,
+    scanIsAuto: false,
+  },
 };
 
 // ---------------------------------------------------------------- loading
@@ -282,6 +309,10 @@ async function refresh() {
   const highlighted = tabs.filter((t) => t.highlighted);
   const single = highlighted.length <= 1;
 
+  const activeTab = tabs.find((t) => t.active) || highlighted[0] || null;
+  const prevActiveTabId = state.activeTab?.id ?? null;
+  state.activeTab = activeTab ? { id: activeTab.id, url: activeTab.pendingUrl || activeTab.url || '' } : null;
+
   const offerTab = single ? (highlighted[0] || tabs.find((t) => t.active)) : null;
   const offerUrl = offerTab ? (offerTab.pendingUrl || offerTab.url || '') : '';
   const username = offerUrl ? vsco.parseGalleryUrl(offerUrl) : null;
@@ -292,6 +323,15 @@ async function refresh() {
   if (state.mode === 'vsco' && !isSameGallery(state.vsco, single ? offerTab : null, username)) exitVsco();
   renderVsco();
   renderPicks();
+  renderPagePicker();
+  if (state.pagePicker.open && prevActiveTabId !== state.activeTab?.id) {
+    clearPageHighlight(prevActiveTabId);
+    if (state.activeTab && isScriptablePageUrl(state.activeTab.url)) {
+      void scanActivePage();
+    } else {
+      resetPagePickerItems();
+    }
+  }
   if (state.mode !== 'tabs') {
     els.source.hidden = true;
     renderGrid();
@@ -802,7 +842,7 @@ function setupScrollKeys() {
   document.addEventListener('keydown', (e) => {
     const { target, key } = e;
     const grid = els.gridSection;
-    if (e.altKey || e.ctrlKey || e.metaKey || grid.contains(target)) return;
+    if (e.altKey || e.ctrlKey || e.metaKey || grid.contains(target) || els.pagePickerPanel?.contains(target)) return;
     if (document.querySelector('dialog[open], :popover-open')) return;
     const scroller = getComputedStyle(grid).overflowY !== 'visible' && grid.scrollHeight > grid.clientHeight
       ? grid : document.scrollingElement;
@@ -943,6 +983,7 @@ function setBusy(busy) {
   if (busy && els.numbering.matches(':popover-open')) els.numbering.hidePopover();
   renderVsco();
   renderPicks();
+  renderPagePicker();
   for (const id of state.order) updateTile(state.entries.get(id));
   updateDerived();
 }
@@ -1457,6 +1498,8 @@ const ALT_CLICK = IS_MAC ? '⌥-click' : 'Alt+click';
 const FOREIGN_PORT_RELEASE_MS = 1000;
 /** @type {Set<chrome.runtime.Port>} */
 const collectPorts = new Set();
+/** @type {Map<number, Set<(port: chrome.runtime.Port) => void>>} */
+const portWaiters = new Map();
 let lastLabels = '';
 
 /** Runs the collector in a tab. Pages extensions can't script (chrome://, the Web Store) are skipped. */
@@ -1493,13 +1536,53 @@ function onCollectConnect(port) {
     return;
   }
   collectPorts.add(port);
+  const tabId = port.sender?.tab?.id;
+  if (tabId != null && portWaiters.has(tabId)) {
+    const waiters = portWaiters.get(tabId);
+    portWaiters.delete(tabId);
+    for (const resolve of waiters) resolve(port);
+  }
   port.onDisconnect.addListener(() => {
     // Reading lastError marks it as handled, e.g. when the page went into the back/forward cache.
     void chrome.runtime.lastError;
     collectPorts.delete(port);
+    if (tabId != null && state.pagePicker.tabId === tabId && !portForTab(tabId)) {
+      state.pagePicker.highlightedId = null;
+      clearPendingPickerItems();
+    }
   });
   port.onMessage.addListener((msg) => onCollectMessage(port, msg));
   port.postMessage({ type: 'labels', labels: currentLabels() });
+}
+
+function portForTab(tabId) {
+  if (tabId == null) return null;
+  for (const port of collectPorts) {
+    if (port.sender?.tab?.id === tabId) return port;
+  }
+  return null;
+}
+
+function waitForPort(tabId, timeoutMs = 2000) {
+  const existing = portForTab(tabId);
+  if (existing) return Promise.resolve(existing);
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (port) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      const set = portWaiters.get(tabId);
+      if (set) {
+        set.delete(finish);
+        if (!set.size) portWaiters.delete(tabId);
+      }
+      resolve(port);
+    };
+    if (!portWaiters.has(tabId)) portWaiters.set(tabId, new Set());
+    portWaiters.get(tabId).add(finish);
+    const timer = setTimeout(() => finish(null), timeoutMs);
+  });
 }
 
 /** Badge text per collected URL: its number, or a mark when it won't be saved. */
@@ -1521,8 +1604,9 @@ function currentLabels(nameOf = null) {
 }
 
 function sendLabels(nameOf) {
-  if (!collectPorts.size) return;
   const labels = currentLabels(nameOf);
+  syncPagePickerStates(labels);
+  if (!collectPorts.size) return;
   const json = JSON.stringify(labels);
   if (json === lastLabels) return;
   lastLabels = json;
@@ -1533,7 +1617,12 @@ const BUSY_NOTE = 'Wait until the download has finished.';
 
 function onCollectMessage(port, msg) {
   if (msg?.type === 'pick') {
-    const refuse = (text) => port.postMessage({ type: 'refused', url: msg.url, text });
+    const item = msg.itemId ? findPickerItem(msg.itemId) : null;
+    if (msg.itemId) finishPendingPickerItem(msg.itemId);
+    const refuse = (text) => {
+      port.postMessage({ type: 'refused', url: msg.url, text });
+      if (msg.itemId) announcePickerStatus(text, { error: true });
+    };
     if (state.busy) return refuse(BUSY_NOTE);
     if (state.mode === 'vsco') return refuse('Leave the VSCO gallery in the panel first (Back to tabs).');
     const pageUrl = port.sender?.tab?.url || msg.pageUrl;
@@ -1545,14 +1634,37 @@ function onCollectMessage(port, msg) {
     }
     const key = pickKey(msg.url);
     // Alt+clicking a photo that is already collected removes it.
-    if (state.entries.has(key) && state.picks.includes(key)) removePick(key);
-    else addPick({ ...msg, pageUrl }, port.sender.tab.id);
+    if (state.entries.has(key) && state.picks.includes(key)) {
+      if (item) item.pickedUrl = '';
+      removePick(key);
+      if (item) announcePickerStatus(`Removed ${item.name} from collection.`);
+    } else {
+      if (item) item.pickedUrl = msg.url;
+      addPick({ ...msg, pageUrl }, port.sender.tab.id);
+      if (item) announcePickerStatus(`Added ${item.name} to collection.`);
+    }
   } else if (msg?.type === 'unpick') {
+    const item = msg.itemId ? findPickerItem(msg.itemId) : null;
+    if (msg.itemId) finishPendingPickerItem(msg.itemId);
     // The page keeps the photo's badge until the labels drop it, so a refusal only needs a note.
-    if (state.busy) return port.postMessage({ type: 'note', text: BUSY_NOTE });
+    if (state.busy) {
+      port.postMessage({ type: 'note', text: BUSY_NOTE });
+      if (msg.itemId) announcePickerStatus(BUSY_NOTE, { error: true });
+      return;
+    }
     const key = pickKey(msg.url);
-    if (state.picks.includes(key)) removePick(key);
-    else sendLabels();
+    if (state.picks.includes(key)) {
+      if (item) item.pickedUrl = '';
+      removePick(key);
+      if (item) announcePickerStatus(`Removed ${item.name} from collection.`);
+    } else {
+      sendLabels();
+    }
+  } else if (msg?.type === 'scan-result') {
+    handleScanResult(port, msg);
+  } else if (msg?.type === 'picker-status') {
+    if (msg.id) finishPendingPickerItem(msg.id);
+    if (msg.text) announcePickerStatus(msg.text, { error: msg.status !== 'busy' });
   }
 }
 
@@ -1573,6 +1685,7 @@ function exitPicks() {
   state.order = [];
   lastLabels = '';
   for (const port of collectPorts) port.postMessage({ type: 'labels', labels: {} });
+  syncPagePickerStates({});
   renderPicks();
 }
 
@@ -1615,10 +1728,303 @@ function renderPicks() {
   els.picksClear.disabled = state.busy;
 }
 
+// ---------------------------------------------------------------- sidepanel page picker
+
+function findPickerItem(id) {
+  return state.pagePicker.items.find((item) => item.id === id) || null;
+}
+
+function announcePickerStatus(text, { error = false } = {}) {
+  if (!els.pagePickerStatus) return;
+  els.pagePickerStatus.classList.toggle('error', Boolean(error));
+  const msg = String(text || '');
+  if (msg && els.pagePickerStatus.textContent === msg) {
+    els.pagePickerStatus.textContent = '';
+    requestAnimationFrame(() => {
+      if (els.pagePickerStatus) els.pagePickerStatus.textContent = msg;
+    });
+  } else {
+    els.pagePickerStatus.textContent = msg;
+  }
+}
+
+function finishPendingPickerItem(id) {
+  state.pagePicker.pendingIds.delete(id);
+  const refs = state.pagePicker.itemEls.get(id);
+  if (refs?.btn) refs.btn.removeAttribute('aria-busy');
+}
+
+function clearPendingPickerItems() {
+  for (const id of [...state.pagePicker.pendingIds]) finishPendingPickerItem(id);
+}
+
+function clearPageHighlight(tabId = state.pagePicker.tabId) {
+  state.pagePicker.highlightedId = null;
+  const port = portForTab(tabId);
+  if (port) {
+    try { port.postMessage({ type: 'highlight-item', id: null }); } catch { /* port closed */ }
+  }
+}
+
+function resetPagePickerItems() {
+  state.pagePicker.items = [];
+  state.pagePicker.total = 0;
+  state.pagePicker.truncated = false;
+  state.pagePicker.scanLimitReached = false;
+  state.pagePicker.itemEls.clear();
+  state.pagePicker.pendingIds.clear();
+  els.pagePickerList?.replaceChildren();
+}
+
+function renderPagePicker() {
+  if (!els.pagePicker) return;
+  const hideForVsco = state.mode === 'vsco';
+  els.pagePicker.hidden = hideForVsco;
+  if (hideForVsco) {
+    if (state.pagePicker.open) {
+      state.pagePicker.open = false;
+      clearPageHighlight();
+    }
+    return;
+  }
+  const url = state.activeTab?.url || '';
+  const scriptable = isScriptablePageUrl(url);
+  if (!scriptable && state.pagePicker.open) {
+    state.pagePicker.open = false;
+    clearPageHighlight();
+    resetPagePickerItems();
+    announcePickerStatus('');
+  }
+  const open = state.pagePicker.open && scriptable;
+  if (els.pagePickerToggle) {
+    els.pagePickerToggle.disabled = state.busy || !scriptable;
+    els.pagePickerToggle.setAttribute('aria-expanded', String(open));
+  }
+  if (els.pagePickerRefresh) {
+    els.pagePickerRefresh.hidden = !open;
+    els.pagePickerRefresh.disabled = state.busy || !scriptable;
+  }
+  if (els.pagePickerPanel) {
+    els.pagePickerPanel.hidden = !open;
+  }
+  if (els.pagePickerUnavailable) {
+    const unavailableText = scriptable || !url
+      ? (!url ? 'Switch to a web page to pick items from it.' : '')
+      : 'Chrome blocks extensions from reading this page. Switch to a regular web page to pick items.';
+    els.pagePickerUnavailable.textContent = unavailableText;
+    els.pagePickerUnavailable.hidden = !unavailableText;
+  }
+}
+
+function pickerItemDetails(item) {
+  const parts = [item.kind === 'image' ? 'Image' : 'Video'];
+  if (item.width > 0 && item.height > 0) parts.push(`${item.width} × ${item.height}`);
+  return parts.join(' · ');
+}
+
+function syncPagePickerStates(labels = currentLabels()) {
+  if (!state.pagePicker.items.length) return;
+  for (const item of state.pagePicker.items) {
+    let badge = '';
+    if (item.pickedUrl && item.pickedUrl in labels) {
+      badge = labels[item.pickedUrl];
+    } else if (item.candidateUrls?.length) {
+      const matched = item.candidateUrls.find((u) => u in labels);
+      if (matched) {
+        item.pickedUrl = matched;
+        badge = labels[matched];
+      } else {
+        item.pickedUrl = '';
+      }
+    } else {
+      item.pickedUrl = '';
+    }
+    const isPicked = Boolean(badge);
+    item.picked = isPicked;
+    item.badge = badge;
+    const refs = state.pagePicker.itemEls.get(item.id);
+    if (!refs) continue;
+    const pressed = String(isPicked);
+    if (refs.btn.getAttribute('aria-pressed') !== pressed) refs.btn.setAttribute('aria-pressed', pressed);
+    if (refs.badge.textContent !== badge) refs.badge.textContent = badge;
+  }
+}
+
+function renderPagePickerList() {
+  if (!els.pagePickerList || !els.pickerItemTemplate) return;
+  const activeEl = document.activeElement;
+  const focusedId = activeEl && els.pagePickerList.contains(activeEl)
+    ? activeEl.closest?.('.picker-item-btn')?.dataset?.itemId || null
+    : null;
+  state.pagePicker.itemEls.clear();
+  const labels = currentLabels();
+  const nodes = state.pagePicker.items.map((item) => {
+    const li = els.pickerItemTemplate.content.firstElementChild.cloneNode(true);
+    const btn = li.querySelector('.picker-item-btn');
+    const img = li.querySelector('img');
+    const nameEl = li.querySelector('.picker-name');
+    const detailsEl = li.querySelector('.picker-details');
+    const badgeEl = li.querySelector('.picker-badge');
+
+    btn.dataset.itemId = item.id;
+    btn.classList.toggle('video', item.kind !== 'image');
+    btn.setAttribute('aria-label', item.accessibleLabel || item.name);
+    img.addEventListener('error', () => {
+      if (img.hasAttribute('src')) img.removeAttribute('src');
+    });
+    if (item.previewUrl) {
+      img.src = /^https?:\/\//i.test(item.previewUrl)
+        ? previewAddress(item.previewUrl, false)
+        : item.previewUrl;
+    } else {
+      img.removeAttribute('src');
+    }
+    nameEl.textContent = item.name;
+    detailsEl.textContent = pickerItemDetails(item);
+
+    state.pagePicker.itemEls.set(item.id, { li, btn, img, badge: badgeEl });
+    return li;
+  });
+  els.pagePickerList.replaceChildren(...nodes);
+  syncPagePickerStates(labels);
+  if (focusedId) {
+    state.pagePicker.itemEls.get(focusedId)?.btn?.focus({ preventScroll: true });
+  }
+}
+
+function handleScanResult(port, msg) {
+  if (msg.requestId !== state.pagePicker.scanRequestId || !state.pagePicker.open) return;
+  const prevCount = state.pagePicker.items.length;
+  const prevTotal = state.pagePicker.total;
+  state.pagePicker.scanning = false;
+  state.pagePicker.tabId = port.sender?.tab?.id ?? state.activeTab?.id ?? null;
+  state.pagePicker.items = Array.isArray(msg.items) ? msg.items : [];
+  state.pagePicker.total = Number(msg.total) || state.pagePicker.items.length;
+  state.pagePicker.truncated = Boolean(msg.truncated);
+  state.pagePicker.scanLimitReached = Boolean(msg.scanLimitReached);
+  state.pagePicker.pendingIds.clear();
+  renderPagePickerList();
+  renderPagePicker();
+
+  const count = state.pagePicker.items.length;
+  if (state.pagePicker.scanIsAuto && count === prevCount && state.pagePicker.total === prevTotal) return;
+  const prefix = state.pagePicker.scanIsRefresh ? 'Refreshed: ' : '';
+  if (count === 0) {
+    announcePickerStatus(state.pagePicker.scanLimitReached
+      ? `${prefix}No items found in the first part of this page. Some background images on long pages may not be listed.`
+      : `${prefix}No collectible images or videos found on this page.`);
+  } else if (state.pagePicker.truncated) {
+    announcePickerStatus(`${prefix}Showing ${count} of ${state.pagePicker.total} items on this page. Scroll the page and activate Refresh list to see more.`);
+  } else {
+    announcePickerStatus(`${prefix}Found ${count} ${count === 1 ? 'item' : 'items'} on this page.`);
+  }
+}
+
+async function scanActivePage({ refresh: isRefresh = false, auto = false } = {}) {
+  const tab = state.activeTab;
+  if (!tab || !isScriptablePageUrl(tab.url)) {
+    renderPagePicker();
+    return;
+  }
+  const requestId = ++state.pagePicker.requestSeq;
+  const supersedesManual = auto && state.pagePicker.scanning && !state.pagePicker.scanIsAuto;
+  state.pagePicker.scanRequestId = requestId;
+  state.pagePicker.scanIsRefresh = isRefresh || (supersedesManual && state.pagePicker.scanIsRefresh);
+  state.pagePicker.scanIsAuto = auto && !supersedesManual;
+  state.pagePicker.scanning = true;
+  renderPagePicker();
+  if (!auto) {
+    announcePickerStatus(isRefresh ? 'Refreshing list…' : 'Scanning page for images and videos…');
+  }
+
+  let port = portForTab(tab.id);
+  if (!port) {
+    injectCollector(tab.id);
+    port = await waitForPort(tab.id, 2500);
+  }
+  if (state.pagePicker.scanRequestId !== requestId || !state.pagePicker.open) return;
+  if (!port) {
+    state.pagePicker.scanning = false;
+    renderPagePicker();
+    announcePickerStatus('Could not connect to this page. Reload the tab and try again.', { error: true });
+    return;
+  }
+  try {
+    port.postMessage({ type: 'scan-page', requestId });
+  } catch {
+    state.pagePicker.scanning = false;
+    renderPagePicker();
+    announcePickerStatus('Could not scan this page. Reload the tab and try again.', { error: true });
+  }
+}
+
+function setupPagePicker() {
+  if (!els.pagePickerToggle || !els.pagePickerList) return;
+  els.pagePickerToggle.addEventListener('click', () => {
+    if (state.busy || !isScriptablePageUrl(state.activeTab?.url || '')) return;
+    state.pagePicker.open = !state.pagePicker.open;
+    renderPagePicker();
+    if (state.pagePicker.open) {
+      void scanActivePage();
+    } else {
+      clearPageHighlight();
+      announcePickerStatus('');
+    }
+  });
+  els.pagePickerRefresh?.addEventListener('click', () => {
+    if (state.busy || state.pagePicker.scanning || !state.pagePicker.open) return;
+    clearPageHighlight();
+    void scanActivePage({ refresh: true });
+  });
+  els.pagePickerList.addEventListener('focusin', (e) => {
+    const btn = e.target.closest?.('.picker-item-btn');
+    if (!btn) return;
+    const id = btn.dataset.itemId;
+    if (!id || state.pagePicker.highlightedId === id) return;
+    state.pagePicker.highlightedId = id;
+    const port = portForTab(state.pagePicker.tabId ?? state.activeTab?.id);
+    if (port) {
+      try { port.postMessage({ type: 'highlight-item', id }); } catch { /* port closed */ }
+    }
+  });
+  els.pagePickerList.addEventListener('focusout', (e) => {
+    if (els.pagePickerList.contains(e.relatedTarget)) return;
+    clearPageHighlight();
+  });
+  els.pagePickerList.addEventListener('click', (e) => {
+    const btn = e.target.closest?.('.picker-item-btn');
+    if (!btn) return;
+    if (state.busy) {
+      announcePickerStatus(BUSY_NOTE, { error: true });
+      return;
+    }
+    const id = btn.dataset.itemId;
+    if (!id || state.pagePicker.pendingIds.has(id)) return;
+    const port = portForTab(state.pagePicker.tabId ?? state.activeTab?.id);
+    if (!port) {
+      announcePickerStatus('Connection to the page was lost. Activate Refresh list to reconnect.', { error: true });
+      return;
+    }
+    const requestId = ++state.pagePicker.requestSeq;
+    state.pagePicker.pendingIds.add(id);
+    btn.setAttribute('aria-busy', 'true');
+    try {
+      port.postMessage({ type: 'toggle-item', id, requestId });
+    } catch {
+      finishPendingPickerItem(id);
+      announcePickerStatus('Connection to the page was lost. Activate Refresh list to reconnect.', { error: true });
+    }
+  });
+}
+
 function listenToTabs() {
   const inWindow = (windowId) => windowId === state.windowId;
   chrome.tabs.onHighlighted.addListener(({ windowId }) => inWindow(windowId) && scheduleRefresh());
-  chrome.tabs.onActivated.addListener(({ tabId, windowId }) => inWindow(windowId) && injectCollector(tabId));
+  chrome.tabs.onActivated.addListener(({ tabId, windowId }) => {
+    if (!inWindow(windowId)) return;
+    injectCollector(tabId);
+    scheduleRefresh();
+  });
   chrome.tabs.onCreated.addListener((tab) => inWindow(tab.windowId) && scheduleRefresh());
   chrome.tabs.onMoved.addListener((_id, { windowId }) => inWindow(windowId) && scheduleRefresh());
   chrome.tabs.onAttached.addListener((_id, { newWindowId }) => inWindow(newWindowId) && scheduleRefresh());
@@ -1634,6 +2040,25 @@ function listenToTabs() {
     // A tab that failed while it was still loading gets another try once it has loaded.
     if (entry && change.status === 'complete' && entry.status === 'error' && !state.busy) startLoad(entry, () => loadTabImage(tab));
     if (change.status === 'complete' && tab.active) injectCollector(tabId);
+    if (tab.active && state.pagePicker.open && ('url' in change || change.status === 'complete')) {
+      state.activeTab = { id: tabId, url: tab.pendingUrl || tab.url || '' };
+      const sameDocument = Boolean(portForTab(tabId));
+      if (!sameDocument) {
+        clearPageHighlight(tabId);
+        resetPagePickerItems();
+      }
+      renderPagePicker();
+      if (!state.busy && state.pagePicker.open && isScriptablePageUrl(state.activeTab.url)) {
+        if (change.status === 'complete' || tab.status === 'complete') {
+          void scanActivePage({ auto: sameDocument });
+        } else if (!sameDocument) {
+          state.pagePicker.scanRequestId = ++state.pagePicker.requestSeq;
+          state.pagePicker.scanning = true;
+          renderPagePicker();
+          announcePickerStatus('Loading page…');
+        }
+      }
+    }
     scheduleRefresh();
   });
 }
@@ -1651,6 +2076,7 @@ async function init() {
   setupNaming();
   setupReordering();
   setupScrollKeys();
+  setupPagePicker();
 
   els.useAll.addEventListener('change', () => {
     state.useAll = els.useAll.checked;
