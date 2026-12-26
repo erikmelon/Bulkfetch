@@ -372,18 +372,34 @@ try {
   const saving = extFetches().slice(before);
   check('saving fetched only the best video and the audio, as whole files',
     saving.length > 0 && saving.every((r) => /^[ABCF]_(v360|v270|a)$/.test(r.file) && !/bytestart|byteend/.test(r.query)), saving.map((r) => r.file + r.query).join(' '));
-  // The saved file plays in Chrome, with its length.
+  // The saved file plays in Chrome, as long as the two files it was joined from. Not compared
+  // with DURATION: on a slow machine the recordings differ in length, and that one is of v180.
   const player = await browser.newPage();
   await player.goto(`${MED}/recorder`);
-  const played = await player.evaluate(async (bytes) => {
+  const played = await player.evaluate(async (bytes, sources) => {
+    const ms = new MediaSource();
+    const parts = document.createElement('video');
+    parts.src = URL.createObjectURL(ms);
+    await new Promise((r) => ms.addEventListener('sourceopen', r, { once: true }));
+    const sbs = sources.map(([type]) => ms.addSourceBuffer(type));
+    for (const [i, [, data]] of sources.entries()) {
+      sbs[i].appendBuffer(new Uint8Array(data));
+      await new Promise((r) => sbs[i].addEventListener('updateend', r, { once: true }));
+    }
+    ms.endOfStream();
+    const expected = ms.duration;
+    parts.removeAttribute('src');
     const v = document.createElement('video');
     v.src = URL.createObjectURL(new Blob([new Uint8Array(bytes)], { type: 'video/mp4' }));
     await new Promise((r, j) => { v.onloadeddata = r; v.onerror = () => j(new Error(v.error?.message)); });
-    return { w: v.videoWidth, h: v.videoHeight, duration: v.duration };
-  }, files['Reel_02.mp4']).catch((err) => ({ error: err.message }));
+    return { w: v.videoWidth, h: v.videoHeight, duration: v.duration, expected };
+  }, files['Reel_02.mp4'], [
+    ['video/mp4;codecs=avc1.42E01E', [...media.v360]],
+    ['audio/mp4;codecs=mp4a.40.2', [...media.a]],
+  ]).catch((err) => ({ error: err.message }));
   await player.close();
   check('a saved file plays in Chrome at full size and full length',
-    played.w === 640 && played.h === 360 && Math.abs(played.duration - DURATION) < 0.2, JSON.stringify(played));
+    played.w === 640 && played.h === 360 && Math.abs(played.duration - played.expected) < 0.1, JSON.stringify(played));
 
   // ---------------------------------------------------------------- a join that can't work
   await panel.click('#picks-clear');
