@@ -172,6 +172,7 @@ const state = {
     requestSeq: 0,
     scanRequestId: null,
     scanIsRefresh: false,
+    scanIsAuto: false,
   },
 };
 
@@ -1765,7 +1766,7 @@ function renderPagePicker() {
   }
   if (els.pagePickerRefresh) {
     els.pagePickerRefresh.hidden = !open;
-    els.pagePickerRefresh.disabled = state.busy || state.pagePicker.scanning || !scriptable;
+    els.pagePickerRefresh.disabled = state.busy || !scriptable;
   }
   if (els.pagePickerPanel) {
     els.pagePickerPanel.hidden = !open;
@@ -1815,6 +1816,10 @@ function syncPagePickerStates(labels = currentLabels()) {
 
 function renderPagePickerList() {
   if (!els.pagePickerList || !els.pickerItemTemplate) return;
+  const activeEl = document.activeElement;
+  const focusedId = activeEl && els.pagePickerList.contains(activeEl)
+    ? activeEl.closest?.('.picker-item-btn')?.dataset?.itemId || null
+    : null;
   state.pagePicker.itemEls.clear();
   const labels = currentLabels();
   const nodes = state.pagePicker.items.map((item) => {
@@ -1846,10 +1851,15 @@ function renderPagePickerList() {
   });
   els.pagePickerList.replaceChildren(...nodes);
   syncPagePickerStates(labels);
+  if (focusedId) {
+    state.pagePicker.itemEls.get(focusedId)?.btn?.focus({ preventScroll: true });
+  }
 }
 
 function handleScanResult(port, msg) {
   if (msg.requestId !== state.pagePicker.scanRequestId || !state.pagePicker.open) return;
+  const prevCount = state.pagePicker.items.length;
+  const prevTotal = state.pagePicker.total;
   state.pagePicker.scanning = false;
   state.pagePicker.tabId = port.sender?.tab?.id ?? state.activeTab?.id ?? null;
   state.pagePicker.items = Array.isArray(msg.items) ? msg.items : [];
@@ -1861,6 +1871,7 @@ function handleScanResult(port, msg) {
   renderPagePicker();
 
   const count = state.pagePicker.items.length;
+  if (state.pagePicker.scanIsAuto && count === prevCount && state.pagePicker.total === prevTotal) return;
   const prefix = state.pagePicker.scanIsRefresh ? 'Refreshed: ' : '';
   if (count === 0) {
     announcePickerStatus(state.pagePicker.scanLimitReached
@@ -1873,7 +1884,7 @@ function handleScanResult(port, msg) {
   }
 }
 
-async function scanActivePage({ refresh: isRefresh = false } = {}) {
+async function scanActivePage({ refresh: isRefresh = false, auto = false } = {}) {
   const tab = state.activeTab;
   if (!tab || !isScriptablePageUrl(tab.url)) {
     renderPagePicker();
@@ -1882,9 +1893,12 @@ async function scanActivePage({ refresh: isRefresh = false } = {}) {
   const requestId = ++state.pagePicker.requestSeq;
   state.pagePicker.scanRequestId = requestId;
   state.pagePicker.scanIsRefresh = isRefresh;
+  state.pagePicker.scanIsAuto = auto;
   state.pagePicker.scanning = true;
   renderPagePicker();
-  announcePickerStatus(isRefresh ? 'Refreshing list…' : 'Scanning page for images and videos…');
+  if (!auto) {
+    announcePickerStatus(isRefresh ? 'Refreshing list…' : 'Scanning page for images and videos…');
+  }
 
   let port = portForTab(tab.id);
   if (!port) {
@@ -1942,7 +1956,11 @@ function setupPagePicker() {
   });
   els.pagePickerList.addEventListener('click', (e) => {
     const btn = e.target.closest?.('.picker-item-btn');
-    if (!btn || state.busy) return;
+    if (!btn) return;
+    if (state.busy) {
+      announcePickerStatus(BUSY_NOTE, { error: true });
+      return;
+    }
     const id = btn.dataset.itemId;
     if (!id || state.pagePicker.pendingIds.has(id)) return;
     const port = portForTab(state.pagePicker.tabId ?? state.activeTab?.id);
@@ -1987,13 +2005,16 @@ function listenToTabs() {
     if (change.status === 'complete' && tab.active) injectCollector(tabId);
     if (tab.active && state.pagePicker.open && ('url' in change || change.status === 'complete')) {
       state.activeTab = { id: tabId, url: tab.pendingUrl || tab.url || '' };
-      clearPageHighlight(tabId);
-      resetPagePickerItems();
+      const sameDocument = Boolean(portForTab(tabId));
+      if (!sameDocument) {
+        clearPageHighlight(tabId);
+        resetPagePickerItems();
+      }
       renderPagePicker();
       if (!state.busy && state.pagePicker.open && isScriptablePageUrl(state.activeTab.url)) {
         if (change.status === 'complete' || tab.status === 'complete') {
-          void scanActivePage();
-        } else {
+          void scanActivePage({ auto: sameDocument });
+        } else if (!sameDocument) {
           state.pagePicker.scanRequestId = ++state.pagePicker.requestSeq;
           state.pagePicker.scanning = true;
           renderPagePicker();

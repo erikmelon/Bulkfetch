@@ -69,6 +69,28 @@ const slowPageHtml = () => `<!doctype html><html lang="en"><head><title>Slow Mea
        style="width:300px;height:200px;display:block">
 </body></html>`;
 
+const scrollReplaceHtml = () => `<!doctype html><html lang="en"><head><title>Scroll ReplaceState Page</title><style>
+  body { margin: 0; padding: 24px; }
+  .post { margin-bottom: 900px; }
+  .post img { width: 320px; height: 240px; display: block; }
+</style></head><body>
+  ${[1, 2, 3, 4, 5].map((n) => `<div class="post" id="post-${n}"><img alt="Post ${n}" src="${IMG}/img/extra.jpg"></div>`).join('\n  ')}
+<script>
+  let lastSlug = '';
+  window.addEventListener('scroll', () => {
+    const posts = [...document.querySelectorAll('.post')];
+    let current = posts[0];
+    for (const p of posts) {
+      if (p.getBoundingClientRect().top <= window.innerHeight * 0.6) current = p;
+    }
+    if (current && current.id !== lastSlug) {
+      lastSlug = current.id;
+      history.replaceState(null, '', '/scroll-replace#' + current.id);
+    }
+  }, { passive: true });
+</script>
+</body></html>`;
+
 const server = http.createServer((req, res) => {
   const u = new URL(req.url, 'http://x');
   if (u.pathname === '/img/slow.jpg' && images.big) {
@@ -98,6 +120,10 @@ const server = http.createServer((req, res) => {
   if (u.pathname === '/slow-page') {
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
     return res.end(slowPageHtml());
+  }
+  if (u.pathname === '/scroll-replace') {
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+    return res.end(scrollReplaceHtml());
   }
   res.writeHead(404, { 'content-type': 'text/plain' });
   res.end('not found');
@@ -316,6 +342,8 @@ try {
   await panel.focus('#page-picker-refresh');
   await panel.keyboard.press('Enter');
   await panel.waitForFunction(() => document.querySelectorAll('#page-picker-list .picker-item-btn').length === 4, { timeout: 10000 });
+  await nextFrame();
+  const focusAfterRefresh = await panel.evaluate(() => document.activeElement?.id || '');
   const refreshed = await panel.$$eval('#page-picker-list .picker-item-btn', (els) => els.map((e) => ({
     name: e.querySelector('.picker-name').textContent,
     pressed: e.getAttribute('aria-pressed'),
@@ -323,6 +351,9 @@ try {
   check('Refresh list discovers new items while keeping existing picks',
     refreshed.length === 4 && refreshed[0].pressed === 'true' && refreshed[3].name === 'Added after scroll',
     JSON.stringify(refreshed));
+  check('pressing Enter on Refresh list keeps focus on Refresh list after the scan',
+    focusAfterRefresh === 'page-picker-refresh',
+    `activeElement=${focusAfterRefresh}`);
 
   // Same-tab navigation updates the open picker list automatically (item 3).
   await site.click('#next-page-link');
@@ -382,6 +413,42 @@ try {
   check('item pressed while an Alt+click is still measuring clears busy state and can be removed afterwards',
     !busyFeedback.busy && /checking|being added/i.test(busyFeedback.status) && afterUnpickSlow.pressed === 'false' && !afterUnpickSlow.busy,
     `busyFeedback=${JSON.stringify(busyFeedback)} afterUnpick=${JSON.stringify(afterUnpickSlow)}`);
+
+  // Tabbing through a page that calls history.replaceState() on scroll keeps focus order and skips redundant announcements.
+  await site.goto(`${SITE}/scroll-replace`, { waitUntil: 'load' });
+  await site.waitForSelector('#post-5 img');
+  await site.evaluate(() => Promise.all([...document.images].map((i) => i.decode().catch(() => {}))));
+  await panel.waitForFunction(() => {
+    const btns = [...document.querySelectorAll('#page-picker-list .picker-item-btn')];
+    return btns.length === 5 && btns[0].querySelector('.picker-name')?.textContent === 'Post 1';
+  }, { timeout: 10000 }).catch(() => {});
+  await nextFrame();
+  await panel.evaluate(() => {
+    window.__pickerStatusChanges = [];
+    const el = document.getElementById('page-picker-status');
+    window.__pickerStatusObserver = new MutationObserver(() => {
+      window.__pickerStatusChanges.push(el.textContent);
+    });
+    window.__pickerStatusObserver.observe(el, { childList: true, characterData: true, subtree: true });
+  });
+  await panel.focus('#page-picker-refresh');
+  const focusedPosts = [];
+  for (let i = 0; i < 5; i++) {
+    await panel.keyboard.press('Tab');
+    await sleep(250);
+    focusedPosts.push(await panel.evaluate(() => document.activeElement?.querySelector?.('.picker-name')?.textContent || document.activeElement?.tagName || ''));
+  }
+  const replaceStateUrl = await site.evaluate(() => location.href);
+  const statusChangesDuringScroll = await panel.evaluate(() => {
+    window.__pickerStatusObserver?.disconnect();
+    return window.__pickerStatusChanges || [];
+  });
+  check('Tab moves through every item in order on a page that calls history.replaceState() while scrolling',
+    focusedPosts.join(',') === 'Post 1,Post 2,Post 3,Post 4,Post 5' && /#post-/.test(replaceStateUrl),
+    `focused=${JSON.stringify(focusedPosts)} url=${replaceStateUrl}`);
+  check('automatic rescans from history.replaceState() skip status announcements when item count is unchanged',
+    statusChangesDuringScroll.length === 0,
+    JSON.stringify(statusChangesDuringScroll));
 
   // Unscriptable page (chrome://version) disables Pick from page and explains why in plain text.
   await sw.evaluate(async (winId) => {

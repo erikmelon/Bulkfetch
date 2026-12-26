@@ -4260,6 +4260,11 @@ test('collect protocol: scan-page, highlight-item, and toggle-item support image
   assert.equal(scanRes.items[1].inViewport, false);
   assert.equal(scanRes.items[2].kind, 'streamed');
 
+  // Rescanning the same document gives each element the same stable ID.
+  send({ type: 'scan-page', requestId: 11 });
+  const rescanRes = posted.find((m) => m.type === 'scan-result' && m.requestId === 11);
+  assert.deepEqual(rescanRes.items.map((it) => it.id), scanRes.items.map((it) => it.id));
+
   // 2. highlight-item scrolls off-screen element into view, draws focus-ring, and clears on null.
   send({ type: 'highlight-item', id: scanRes.items[1].id });
   assert.equal(bgEl.scrolledIntoView, 1);

@@ -833,6 +833,8 @@
   const SKIP_SCAN_TAGS = new Set(['SCRIPT', 'STYLE', 'META', 'LINK', 'HEAD', 'NOSCRIPT', 'TEMPLATE', 'TITLE', 'BR', 'HR']);
   /** page-scoped itemId -> { el, hit } from the latest scan-page request */
   const scannedItems = new Map();
+  /** Stable itemId per DOM element across rescans of the same document. */
+  const scannedItemIds = new WeakMap();
   let scanSeq = 0;
 
   function isMediaElementTag(el) {
@@ -938,7 +940,11 @@
 
     const total = selected.length;
     const items = selected.map(({ el, hit, r, inViewport }, i) => {
-      const id = `page-item-${++scanSeq}`;
+      let id = scannedItemIds.get(el);
+      if (!id) {
+        id = `page-item-${++scanSeq}`;
+        scannedItemIds.set(el, id);
+      }
       scannedItems.set(id, { el, hit });
       const kind = hit.streamed ? 'streamed' : hit.video ? 'video' : 'image';
       let previewUrl = '';
