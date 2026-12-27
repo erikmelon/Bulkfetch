@@ -6148,4 +6148,367 @@ test('sidepanel: scan-preview arriving before list renders is queued and applied
   });
 });
 
+async function createMuxTestFixtures() {
+  const {
+    Output, Mp4OutputFormat, BufferTarget, EncodedVideoPacketSource, EncodedAudioPacketSource,
+    EncodedPacket, Input, BufferSource, ALL_FORMATS,
+  } = await import('../extension/vendor/mediabunny/mediabunny.min.mjs');
+
+  const makeVideoMp4 = async () => {
+    const target = new BufferTarget();
+    const output = new Output({ format: new Mp4OutputFormat({ fastStart: false }), target });
+    const source = new EncodedVideoPacketSource('vp9');
+    output.addVideoTrack(source);
+    await output.start();
+    await source.add(new EncodedPacket(new Uint8Array([0x82, 0x49, 0x83, 0x42, 0x00, 0x01]), 'key', 0, 0.5), {
+      decoderConfig: { codec: 'vp09.00.10.08', codedWidth: 64, codedHeight: 64 },
+    });
+    await source.add(new EncodedPacket(new Uint8Array([0x86, 0x00, 0x01, 0x02]), 'delta', 0.5, 0.5));
+    await output.finalize();
+    return new Uint8Array(target.buffer);
+  };
+
+  const makeAudioMp4 = async () => {
+    const target = new BufferTarget();
+    const output = new Output({ format: new Mp4OutputFormat({ fastStart: false }), target });
+    const source = new EncodedAudioPacketSource('aac');
+    output.addAudioTrack(source);
+    await output.start();
+    await source.add(new EncodedPacket(new Uint8Array([0x21, 0x10, 0x04, 0x60, 0x8c, 0x1c]), 'key', 0, 0.5), {
+      decoderConfig: { codec: 'mp4a.40.2', numberOfChannels: 1, sampleRate: 44100, description: new Uint8Array([0x12, 0x08]) },
+    });
+    await source.add(new EncodedPacket(new Uint8Array([0x21, 0x10, 0x04, 0x60, 0x8c, 0x1c]), 'key', 0.5, 0.5));
+    await output.finalize();
+    return new Uint8Array(target.buffer);
+  };
+
+  const makeRangeFetch = (bytes) => async (_url, init = {}) => {
+    if (init.signal?.aborted) throw init.signal.reason ?? new DOMException('Aborted', 'AbortError');
+    const range = init.headers && (typeof init.headers.get === 'function' ? init.headers.get('Range') : init.headers.Range || init.headers.range);
+    if (range) {
+      const m = /bytes=(\d+)-(\d*)/.exec(range);
+      const start = Number(m[1]);
+      const end = m[2] ? Math.min(Number(m[2]), bytes.length - 1) : bytes.length - 1;
+      const slice = bytes.subarray(start, end + 1);
+      return new Response(slice, {
+        status: 206,
+        headers: {
+          'content-range': `bytes ${start}-${end}/${bytes.length}`,
+          'content-length': String(slice.length),
+          'accept-ranges': 'bytes',
+        },
+      });
+    }
+    return new Response(bytes, { status: 200, headers: { 'content-length': String(bytes.length), 'accept-ranges': 'bytes' } });
+  };
+
+  const makeMemoryWritable = () => {
+    let buf = new Uint8Array(0);
+    const writable = new WritableStream({
+      write(chunk) {
+        if (chunk instanceof Uint8Array) {
+          const next = new Uint8Array(buf.length + chunk.length);
+          next.set(buf, 0);
+          next.set(chunk, buf.length);
+          buf = next;
+        } else if (chunk && chunk.type === 'write') {
+          const data = chunk.data instanceof Uint8Array ? chunk.data : new Uint8Array(chunk.data);
+          const pos = chunk.position ?? buf.length;
+          const end = pos + data.length;
+          if (end > buf.length) {
+            const next = new Uint8Array(end);
+            next.set(buf, 0);
+            buf = next;
+          }
+          buf.set(data, pos);
+        }
+      },
+    });
+    return { writable, bytes: () => buf };
+  };
+
+  const inspectMp4Tracks = async (bytes) => {
+    const input = new Input({ formats: ALL_FORMATS, source: new BufferSource(bytes) });
+    try {
+      return (await input.getTracks()).map((t) => t.type).sort();
+    } finally {
+      input.dispose();
+    }
+  };
+
+  return {
+    videoBytes: await makeVideoMp4(),
+    audioBytes: await makeAudioMp4(),
+    makeRangeFetch,
+    makeMemoryWritable,
+    inspectMp4Tracks,
+  };
+}
+
+async function withMuxWorkerUrl(fn) {
+  const key = Symbol.for('mediabunny:workerUrl');
+  const had = Object.prototype.hasOwnProperty.call(globalThis, key);
+  const prev = globalThis[key];
+  globalThis[key] = 'file:///dev/null';
+  try {
+    return await fn();
+  } finally {
+    if (had) globalThis[key] = prev;
+    else delete globalThis[key];
+  }
+}
+
+test('mux: joinTracks initializes video and audio fetches concurrently and writes a valid dual-track MP4', async () => {
+  await withMuxWorkerUrl(async () => {
+    const { joinTracks } = await import('../extension/lib/mux.js');
+    const { videoBytes, audioBytes, makeRangeFetch, makeMemoryWritable, inspectMp4Tracks } = await createMuxTestFixtures();
+    const baseVideoFetch = makeRangeFetch(videoBytes);
+    const baseAudioFetch = makeRangeFetch(audioBytes);
+
+    let videoStarted = false;
+    let audioStarted = false;
+    let audioStartedWhileVideoPending = false;
+    let releaseVideoGate;
+    const videoGate = new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('video and audio initial fetches did not start concurrently')), 500);
+      releaseVideoGate = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+    });
+
+    let videoFirst = true;
+    const fetchVideo = async (url, init) => {
+      if (videoFirst) {
+        videoFirst = false;
+        videoStarted = true;
+        if (audioStarted) {
+          audioStartedWhileVideoPending = true;
+          releaseVideoGate();
+        }
+        // Blocks until fetchAudio also begins; fails with timeout if init is sequential.
+        await videoGate;
+      }
+      return baseVideoFetch(url, init);
+    };
+
+    let audioFirst = true;
+    const fetchAudio = async (url, init) => {
+      if (audioFirst) {
+        audioFirst = false;
+        audioStarted = true;
+        if (videoStarted) {
+          audioStartedWhileVideoPending = true;
+          releaseVideoGate();
+        }
+      }
+      return baseAudioFetch(url, init);
+    };
+
+    const sink = makeMemoryWritable();
+    await joinTracks({
+      video: 'https://cdn.example/video.mp4',
+      audio: 'https://cdn.example/audio.mp4',
+      fetchVideo,
+      fetchAudio,
+    })(sink.writable);
+
+    assert.equal(audioStartedWhileVideoPending, true, 'audio init fetch must start while video init fetch is still in flight');
+    const tracks = await inspectMp4Tracks(sink.bytes());
+    assert.deepEqual(tracks, ['audio', 'video'], 'muxed MP4 must contain both video and audio tracks');
+  });
+});
+
+test('mux: joinTracks aborts sibling fetch, stops retries, and re-throws original error when one track fails during init', async () => {
+  await withMuxWorkerUrl(async () => {
+    const { joinTracks } = await import('../extension/lib/mux.js');
+    const { makeMemoryWritable } = await createMuxTestFixtures();
+
+    const unhandled = [];
+    const onUnhandled = (reason) => unhandled.push(reason);
+    process.on('unhandledRejection', onUnhandled);
+
+    try {
+      // Case 1: video fails while audio is mid-fetch.
+      let audioSignal = null;
+      let audioCalls = 0;
+      let audioSettledBeforeCatch = false;
+      let releaseVideoFailure;
+      const videoFailureGate = new Promise((resolve) => { releaseVideoFailure = resolve; });
+
+      const fetchVideo = async () => {
+        await videoFailureGate;
+        return new Response(null, { status: 404, statusText: 'Not Found' });
+      };
+      const fetchAudio = async (_url, init) => {
+        audioCalls += 1;
+        audioSignal = init.signal;
+        releaseVideoFailure();
+        return new Promise((_resolve, reject) => {
+          const onAbort = () => {
+            audioSettledBeforeCatch = true;
+            reject(init.signal.reason ?? new DOMException('Aborted', 'AbortError'));
+          };
+          if (init.signal.aborted) onAbort();
+          else init.signal.addEventListener('abort', onAbort, { once: true });
+        });
+      };
+
+      const sink1 = makeMemoryWritable();
+      await assert.rejects(
+        () => joinTracks({
+          video: 'https://cdn.example/v-fail.mp4',
+          audio: 'https://cdn.example/a-hang.mp4',
+          fetchVideo,
+          fetchAudio,
+        })(sink1.writable),
+        /404 Not Found/,
+      );
+      assert.equal(audioSignal?.aborted, true, 'sibling audio fetch signal must be aborted on video init failure');
+      assert.equal(audioSettledBeforeCatch, true, 'sibling audio fetch must settle before joinTracks rejects');
+      assert.equal(audioCalls, 1, 'aborted sibling audio fetch must not retry');
+
+      // Case 2: audio fails while video is mid-fetch.
+      let videoSignal = null;
+      let videoCalls = 0;
+      let videoSettledBeforeCatch = false;
+      let releaseAudioFailure;
+      const audioFailureGate = new Promise((resolve) => { releaseAudioFailure = resolve; });
+
+      const fetchVideo2 = async (_url, init) => {
+        videoCalls += 1;
+        videoSignal = init.signal;
+        releaseAudioFailure();
+        return new Promise((_resolve, reject) => {
+          const onAbort = () => {
+            videoSettledBeforeCatch = true;
+            reject(init.signal.reason ?? new DOMException('Aborted', 'AbortError'));
+          };
+          if (init.signal.aborted) onAbort();
+          else init.signal.addEventListener('abort', onAbort, { once: true });
+        });
+      };
+      const fetchAudio2 = async () => {
+        await audioFailureGate;
+        return new Response(null, { status: 403, statusText: 'Forbidden' });
+      };
+
+      const sink2 = makeMemoryWritable();
+      await assert.rejects(
+        () => joinTracks({
+          video: 'https://cdn.example/v-hang.mp4',
+          audio: 'https://cdn.example/a-fail.mp4',
+          fetchVideo: fetchVideo2,
+          fetchAudio: fetchAudio2,
+        })(sink2.writable),
+        /403 Forbidden/,
+      );
+      assert.equal(videoSignal?.aborted, true, 'sibling video fetch signal must be aborted on audio init failure');
+      assert.equal(videoSettledBeforeCatch, true, 'sibling video fetch must settle before joinTracks rejects');
+      assert.equal(videoCalls, 1, 'aborted sibling video fetch must not retry');
+
+      await new Promise((r) => setTimeout(r, 20));
+      assert.deepEqual(unhandled, [], 'must not leak unhandled promise rejections');
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+  });
+});
+
+test('mux: joinTracks cancels both tracks without retrying when caller signal aborts before or during init', async () => {
+  await withMuxWorkerUrl(async () => {
+    const { joinTracks } = await import('../extension/lib/mux.js');
+    const { makeMemoryWritable } = await createMuxTestFixtures();
+
+    const unhandled = [];
+    const onUnhandled = (reason) => unhandled.push(reason);
+    process.on('unhandledRejection', onUnhandled);
+
+    try {
+      // Pre-aborted caller signal.
+      const preAborted = new AbortController();
+      preAborted.abort(new DOMException('Stalled', 'TimeoutError'));
+      let preCalls = 0;
+      const preFetch = async (_url, init) => {
+        preCalls += 1;
+        assert.equal(init.signal?.aborted, true, 'pre-aborted signal must propagate to fetch');
+        throw init.signal.reason;
+      };
+      await assert.rejects(
+        () => joinTracks({
+          video: 'https://cdn.example/v-pre.mp4',
+          audio: 'https://cdn.example/a-pre.mp4',
+          fetchVideo: preFetch,
+          fetchAudio: preFetch,
+          signal: preAborted.signal,
+        })(makeMemoryWritable().writable),
+      );
+      assert.equal(preCalls, 2, 'pre-aborted fetches must not retry');
+
+      // Caller signal aborts mid-init while both fetches are pending.
+      const midAbort = new AbortController();
+      let started = 0;
+      let midCalls = 0;
+      const signals = [];
+      const midFetch = async (_url, init) => {
+        midCalls += 1;
+        signals.push(init.signal);
+        if (++started === 2) {
+          queueMicrotask(() => midAbort.abort(new DOMException('Stalled', 'TimeoutError')));
+        }
+        return new Promise((_resolve, reject) => {
+          const onAbort = () => reject(init.signal.reason ?? new DOMException('Aborted', 'AbortError'));
+          if (init.signal.aborted) onAbort();
+          else init.signal.addEventListener('abort', onAbort, { once: true });
+        });
+      };
+      await assert.rejects(
+        () => joinTracks({
+          video: 'https://cdn.example/v-mid.mp4',
+          audio: 'https://cdn.example/a-mid.mp4',
+          fetchVideo: midFetch,
+          fetchAudio: midFetch,
+          signal: midAbort.signal,
+        })(makeMemoryWritable().writable),
+      );
+      assert.equal(signals.length, 2, 'both tracks must have started before abort');
+      assert.equal(signals.every((s) => s.aborted), true, 'both track signals must abort on caller abort');
+      assert.equal(midCalls, 2, 'caller-aborted fetches must not retry');
+
+      await new Promise((r) => setTimeout(r, 20));
+      assert.deepEqual(unhandled, [], 'must not leak unhandled promise rejections on caller abort');
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+  });
+});
+
+test('mux: joinTracks preserves missing video/audio track validation errors', async () => {
+  await withMuxWorkerUrl(async () => {
+    const { joinTracks } = await import('../extension/lib/mux.js');
+    const { videoBytes, audioBytes, makeRangeFetch, makeMemoryWritable } = await createMuxTestFixtures();
+
+    await assert.rejects(
+      () => joinTracks({
+        video: 'https://cdn.example/audio-only.mp4',
+        audio: 'https://cdn.example/audio.mp4',
+        fetchVideo: makeRangeFetch(audioBytes),
+        fetchAudio: makeRangeFetch(audioBytes),
+      })(makeMemoryWritable().writable),
+      /The video file has no picture/,
+    );
+
+    await assert.rejects(
+      () => joinTracks({
+        video: 'https://cdn.example/video.mp4',
+        audio: 'https://cdn.example/video-only.mp4',
+        fetchVideo: makeRangeFetch(videoBytes),
+        fetchAudio: makeRangeFetch(videoBytes),
+      })(makeMemoryWritable().writable),
+      /The audio file has no sound/,
+    );
+  });
+});
+
+
 

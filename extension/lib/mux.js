@@ -21,14 +21,16 @@ export function joinTracks({ video, audio, fetchVideo, fetchAudio, signal }) {
   return async (writable) => {
     globalThis[WORKER_URL] ??= chrome.runtime.getURL('vendor/mediabunny/mediabunny.worker.js');
     const { Input, Output, UrlSource, ALL_FORMATS, Mp4OutputFormat, StreamTarget, Conversion } = await import(MEDIABUNNY);
+    const abort = new AbortController();
+    const trackSignal = signal ? AbortSignal.any([signal, abort.signal]) : abort.signal;
     const open = (url, fetchFile) => new Input({
       formats: ALL_FORMATS,
       source: new UrlSource(url, {
         // Mediabunny retries forever by default; a stalled download (the
         // panel's timer aborts it) must end the save, a brief error may not.
-        getRetryDelay: (attempts) => (signal?.aborted || attempts >= RETRIES ? null : 1),
+        getRetryDelay: (attempts) => (trackSignal.aborted || attempts >= RETRIES ? null : 1),
         fetchFn: (u, init = {}) => fetchFile(u, {
-          ...init, signal: signal && init.signal ? AbortSignal.any([signal, init.signal]) : (signal ?? init.signal),
+          ...init, signal: init.signal ? AbortSignal.any([trackSignal, init.signal]) : trackSignal,
         }),
       }),
     });
@@ -36,18 +38,27 @@ export function joinTracks({ video, audio, fetchVideo, fetchAudio, signal }) {
     const audioIn = open(audio, fetchAudio);
     // moov at the end: the least memory (the file is written front to back).
     const output = new Output({ format: new Mp4OutputFormat({ fastStart: false }), target: new StreamTarget(writable) });
+    let pending = null;
     try {
-      const pictures = await Conversion.init({ input: videoIn, output, audio: { discard: true }, composable: true, showWarnings: false });
-      const sound = await Conversion.init({ input: audioIn, output, video: { discard: true }, composable: true, showWarnings: false });
+      pending = [
+        Conversion.init({ input: videoIn, output, audio: { discard: true }, composable: true, showWarnings: false }),
+        Conversion.init({ input: audioIn, output, video: { discard: true }, composable: true, showWarnings: false }),
+      ];
+      const [pictures, sound] = await Promise.all(pending);
+      pending = null;
       if (!pictures.utilizedTracks.some((t) => t.isVideoTrack())) throw new Error('The video file has no picture');
       if (!sound.utilizedTracks.some((t) => t.isAudioTrack())) throw new Error('The audio file has no sound');
       await output.start();
       // In step, one second at a time, so neither track runs far ahead and piles up in memory.
       for (let until = 1; pictures.state !== 'done' || sound.state !== 'done'; until += 1) {
-        await Promise.all([pictures.execute({ until }), sound.execute({ until })]);
+        pending = [pictures.execute({ until }), sound.execute({ until })];
+        await Promise.all(pending);
+        pending = null;
       }
       await output.finalize();
     } catch (err) {
+      abort.abort();
+      if (pending) await Promise.allSettled(pending);
       await output.cancel().catch(() => {});
       throw err;
     } finally {
