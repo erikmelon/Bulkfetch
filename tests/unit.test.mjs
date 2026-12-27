@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   normalizeSettings, sanitizePrefix, fileNameFor, planNames, findConflicts,
-  resolvePlan, highestNumber, numberInName,
+  resolvePlan, highestNumber,
 } from '../extension/lib/naming.js';
 import { sniffImageType, extensionFor, resolveType } from '../extension/lib/imagetype.js';
 import { signedLinkExpiry, withTimeout } from '../extension/lib/loader.js';
@@ -35,20 +35,15 @@ test('an image whose type may change conflicts with every image of that name', (
 
 test('existing numbers are found across extensions and case', () => {
   const names = ['House_01.jpg', 'house_14.WEBP', 'House_x.jpg', 'Other_99.jpg', 'House_007.png', '.DS_Store'];
-  assert.equal(numberInName('House_14.webp', S), 14);
   assert.equal(highestNumber(names, S), 14);
   assert.equal(highestNumber(['a.txt'], S), null);
 
   // Regex metacharacters in prefix and dot separator match literally.
   const meta = normalizeSettings({ prefix: 'My.House (1)+[a]', separator: '.', start: 1, digits: 2 });
-  assert.equal(numberInName('My.House (1)+[a].05.jpg', meta), 5);
-  assert.equal(numberInName('MyXHouse (1)+[a]X05.jpg', meta), null);
   assert.equal(highestNumber(['MyXHouse (1)+[a].99.jpg', 'my.house (1)+[a].03.PNG', 'My.House (1)+[a]X50.jpg', 'My.House (1)+[a].12.webp'], meta), 12);
 
   // Empty prefix matches bare numbered files only.
   const bare = normalizeSettings({ prefix: '', separator: '_', start: 1, digits: 2 });
-  assert.equal(numberInName('07.jpg', bare), 7);
-  assert.equal(numberInName('House_99.jpg', bare), null);
   assert.equal(highestNumber(['House_99.jpg', '02.png', '15.JPG', '_20.jpg'], bare), 15);
 });
 
@@ -87,6 +82,7 @@ test('image types come from bytes, not from the URL or a wrong header', () => {
   assert.equal(sniffImageType(b(0, 0, 0, 0x1c, ...str('ftypavif'), 0, 0, 0, 0, ...str('avifmif1'))), 'image/avif');
   assert.equal(sniffImageType(b(0, 0, 0, 0x18, ...str('ftypheic'), 0, 0, 0, 0, ...str('mif1heic'))), 'image/heic');
   assert.equal(sniffImageType(str('<?xml version="1.0"?>\n<svg xmlns="http://www.w3.org/2000/svg">')), 'image/svg+xml');
+  assert.equal(sniffImageType(b(0xef, 0xbb, 0xbf, ...str('<svg xmlns="http://www.w3.org/2000/svg">'))), 'image/svg+xml');
   assert.equal(sniffImageType(str('<!doctype html><html>')), null);
   // A WebP served as image/jpeg is saved as .webp.
   const t = resolveType(str('RIFF\0\0\0\0WEBPVP8 '), 'image/jpeg');
