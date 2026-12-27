@@ -14,7 +14,7 @@ Follow [`CONTRIBUTING.md`](CONTRIBUTING.md), [`GLOSSARY.md`](GLOSSARY.md), and [
 ## Changelog
 
 - When you change `version` in `extension/manifest.json`, add an entry for that version at the top of `CHANGELOG.md` in the same commit, in the style of the existing entries: `## 1.6.0 — 2026-12-21`. A unit test fails without it.
-- When a change users will notice doesn't bump the version, leave `CHANGELOG.md` alone and write the entry under **Changelog entry** in the pull request description. Entries added in several open pull requests conflict.
+- When a change that users will notice, or that makes the extension safer, doesn't bump the version, leave `CHANGELOG.md` alone and write the entry under **Changelog entry** in the pull request description. Entries added in several open pull requests conflict.
 - A version bump collects the entries from the pull requests merged since the last version, together with anything under `## Unreleased`.
 - Describe collect mode without naming specific sites.
 
