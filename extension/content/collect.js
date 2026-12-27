@@ -1293,6 +1293,8 @@
   async function onClick(e) {
     if (!e.isTrusted || !e.altKey || e.button !== 0) return;
     swallow(e);
+    // The second click of a double-click: the first one already did the work.
+    if (e.detail > 1) return;
     lastPoint = { x: e.clientX, y: e.clientY };
     playerContainer = new WeakMap();
     const hit = imageAt(e.clientX, e.clientY);
