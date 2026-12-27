@@ -17,6 +17,43 @@ import { previewAddress, revokePreview } from './preview.js';
 
 const FETCH_TIMEOUT_MS = 30_000;
 const PROBE_TIMEOUT_MS = FETCH_TIMEOUT_MS; // the in-tab fetch may be just as slow
+const VIDEO_STRATEGY_CACHE_MAX = 64;
+/** @type {readonly ('withoutCookies'|'withCookies'|'tab')[]} */
+const VIDEO_STRATEGIES = ['withoutCookies', 'withCookies', 'tab'];
+/** @type {Map<string, 'withoutCookies'|'withCookies'|'tab'>} */
+const videoStrategyCache = new Map();
+
+function videoStrategyKey(url, pageUrl) {
+  const mediaOrigin = originOf(url);
+  const pageOrigin = originOf(pageUrl);
+  if (!mediaOrigin || !pageOrigin) return '';
+  if (!/^https?:\/\//i.test(mediaOrigin) || !/^https?:\/\//i.test(pageOrigin)) return '';
+  return `${mediaOrigin}\0${pageOrigin}`;
+}
+
+function getCachedVideoStrategy(key) {
+  if (!key) return undefined;
+  const strategy = videoStrategyCache.get(key);
+  if (strategy !== undefined) {
+    videoStrategyCache.delete(key);
+    videoStrategyCache.set(key, strategy);
+  }
+  return strategy;
+}
+
+function setCachedVideoStrategy(key, strategy) {
+  if (!key) return;
+  videoStrategyCache.delete(key);
+  videoStrategyCache.set(key, strategy);
+  if (videoStrategyCache.size > VIDEO_STRATEGY_CACHE_MAX) {
+    const oldest = videoStrategyCache.keys().next().value;
+    videoStrategyCache.delete(oldest);
+  }
+}
+
+function deleteCachedVideoStrategy(key) {
+  if (key) videoStrategyCache.delete(key);
+}
 
 /** @typedef {(url: string, init?: RequestInit) => Promise<Response>} Fetch how a file is fetched */
 /** @type {Fetch} */
@@ -107,6 +144,75 @@ export async function loadImageUrl(url, page, kind, { allowLocalProxyFallback = 
   const guardOpts = { allowLocalProxyFallback: allowLocalProxyFallback === true };
   const allowPrivate = isLocalPage(page.url);
   const previewOpts = { allowPrivate, allowLocalProxyFallback: guardOpts.allowLocalProxyFallback };
+  if (kind === 'video') {
+    const cacheKey = videoStrategyKey(url, page?.url);
+    const cached = getCachedVideoStrategy(cacheKey);
+    const order = cached
+      ? [cached, ...VIDEO_STRATEGIES.filter((s) => s !== cached)]
+      : VIDEO_STRATEGIES;
+    const attempts = {};
+    for (const strategy of order) {
+      if (strategy === 'withoutCookies') {
+        if (attempts.withCookies?.publicRejected) continue;
+        const res = await fetchDirect(url, notPrivate(withoutCookies, page, guardOpts));
+        attempts.withoutCookies = res;
+        if (res.status === 'ready') {
+          setCachedVideoStrategy(cacheKey, 'withoutCookies');
+          return playable(res, false, previewOpts);
+        }
+        if (res.blocked) {
+          deleteCachedVideoStrategy(cacheKey);
+          return playable(res, false, previewOpts);
+        }
+        if (res.redirected) {
+          deleteCachedVideoStrategy(cacheKey);
+          return { status: 'error', reason: res.reason };
+        }
+      } else if (strategy === 'withCookies') {
+        if (attempts.withoutCookies?.publicRejected) {
+          attempts.withCookies = attempts.withoutCookies;
+          continue;
+        }
+        const res = await fetchDirect(url, notPrivate(withCookies, page, guardOpts));
+        attempts.withCookies = res;
+        if (res.status === 'ready') {
+          setCachedVideoStrategy(cacheKey, 'withCookies');
+          return playable(res, true, previewOpts);
+        }
+        if (res.blocked) {
+          deleteCachedVideoStrategy(cacheKey);
+          return playable(res, true, previewOpts);
+        }
+        if (res.redirected) {
+          deleteCachedVideoStrategy(cacheKey);
+          return { status: 'error', reason: res.reason };
+        }
+      } else {
+        const noRedirect = Boolean(attempts.withoutCookies?.publicRejected || attempts.withCookies?.publicRejected);
+        const res = await fetchDirect(url, tabFetch(page, noRedirect ? { redirect: 'manual' } : undefined));
+        attempts.tab = res;
+        if (res.status === 'ready') {
+          if (noRedirect) deleteCachedVideoStrategy(cacheKey);
+          else setCachedVideoStrategy(cacheKey, 'tab');
+          return { ...res, source: 'tab' };
+        }
+        if (res.redirected) {
+          deleteCachedVideoStrategy(cacheKey);
+          return { status: 'error', reason: REDIRECT_BLOCKED_REASON };
+        }
+      }
+    }
+    deleteCachedVideoStrategy(cacheKey);
+    const second = attempts.withCookies ?? attempts.withoutCookies;
+    const throughPage = attempts.tab;
+    const noRedirect = Boolean(attempts.withoutCookies?.publicRejected || attempts.withCookies?.publicRejected);
+    // The page played it, so anything else is an error worth a Retry, not "not an image".
+    if (second.status === 'not-image') return { status: 'error', reason: notVideoFile(second.mime) };
+    // Refused by the server both ways: the link may have expired. Otherwise the page's own trouble is what to act on.
+    if (throughPage.httpStatus) return { status: 'error', reason: describeFailure(url, second, null) };
+    if (noRedirect) return { status: 'error', reason: second.reason };
+    return { status: 'error', reason: `${second.reason}. Downloading it through the page failed too: ${throughPage.reason}` };
+  }
   const direct = await fetchDirect(url, notPrivate(withoutCookies, page, guardOpts));
   if (direct.status === 'ready' || direct.blocked) return playable(direct, false, previewOpts);
   const second = direct.publicRejected
@@ -116,17 +222,6 @@ export async function loadImageUrl(url, page, kind, { allowLocalProxyFallback = 
   // The page would follow the redirect that was refused here.
   if (second.redirected) return { status: 'error', reason: second.reason };
   const noRedirect = Boolean(direct.publicRejected || second.publicRejected);
-  if (kind === 'video') {
-    const throughPage = await fetchDirect(url, tabFetch(page, noRedirect ? { redirect: 'manual' } : undefined));
-    if (throughPage.status === 'ready') return { ...throughPage, source: 'tab' };
-    if (throughPage.redirected) return { status: 'error', reason: REDIRECT_BLOCKED_REASON };
-    // The page played it, so anything else is an error worth a Retry, not "not an image".
-    if (second.status === 'not-image') return { status: 'error', reason: notVideoFile(second.mime) };
-    // Refused by the server both ways: the link may have expired. Otherwise the page's own trouble is what to act on.
-    if (throughPage.httpStatus) return { status: 'error', reason: describeFailure(url, second, null) };
-    if (noRedirect) return { status: 'error', reason: second.reason };
-    return { status: 'error', reason: `${second.reason}. Downloading it through the page failed too: ${throughPage.reason}` };
-  }
   const inTab = await runInTab(page.id, { url, expectedOrigin: originOf(page?.url), noRedirect });
   if (inTab?.redirected) return { status: 'error', reason: REDIRECT_BLOCKED_REASON };
   if (inTab?.dataUrl) return decodeTabDataUrl(inTab.dataUrl, inTab.mime);
@@ -149,10 +244,16 @@ export async function loadVideoParts(video, audio, page, options = {}) {
   if (audio != null && audio !== '' && !isAllowedCollectUrl(audio, page.url)) {
     return { status: 'error', reason: 'The audio file: Blocked URL: only allowed HTTP(S) media addresses can be collected.' };
   }
-  const picture = await loadImageUrl(video, page, 'video', options);
-  if (picture.status !== 'ready' || !audio) return picture;
-  const sound = await loadImageUrl(audio, page, 'video', options);
+  if (!audio) return loadImageUrl(video, page, 'video', options);
+  const [picture, sound] = await Promise.all([
+    loadImageUrl(video, page, 'video', options),
+    loadImageUrl(audio, page, 'video', options),
+  ]);
   if (sound.playUrl) void revokePreview(sound.playUrl);
+  if (picture.status !== 'ready') {
+    if (picture.playUrl) void revokePreview(picture.playUrl);
+    return picture;
+  }
   if (sound.status !== 'ready') {
     if (picture.playUrl) void revokePreview(picture.playUrl);
     return { status: 'error', reason: `The audio file: ${sound.reason}` };
