@@ -1084,7 +1084,7 @@ test('video data: damaged bitrateInfo entries are skipped without losing the goo
 });
 
 // ------------------------------------------------------------ streamed saves
-import { writeFile } from '../extension/lib/folder.js';
+import { writeFile, noteUnfinished, removeUnfinished } from '../extension/lib/folder.js';
 import { peekBytes, idleAbort } from '../extension/lib/stream.js';
 
 const bytesOf = (n, seed = 0) => Uint8Array.from({ length: n }, (_, i) => (i + seed) % 251);
@@ -1120,12 +1120,17 @@ function fakeDir(initial = {}, { failAfterBytes = Infinity } = {}) {
     files,
     /** Writables neither closed nor aborted: Chrome would leave their swap file behind. */
     open: 0,
+    /** Non-creating getFileHandle(name) existence probes. */
+    probes: 0,
+    async queryPermission() { return 'granted'; },
     async getFileHandle(name, { create = false } = {}) {
+      if (!create) dir.probes++;
       if (!files.has(name)) {
         if (!create) throw new DOMException('not found', 'NotFoundError');
         files.set(name, new Uint8Array());
       }
       return {
+        async getFile() { return { size: files.get(name)?.length ?? 0 }; },
         async createWritable() {
           dir.open++;
           let content = new Uint8Array();
@@ -1266,6 +1271,189 @@ test('writeFile: a failing disk stops the download and reports the disk error', 
   // The Blob path cleans up the same way.
   await assert.rejects(writeFile(dir, 'b.jpg', new Blob([bytesOf(3000)])), (err) => err.name === 'QuotaExceededError');
   assert.equal(dir.files.has('b.jpg'), false);
+});
+
+test('writeFile: skips getFileHandle probe when existed is boolean and falls back to probing when omitted', async () => {
+  const dir = fakeDir({ 'old.mp4': bytesOf(5, 9) });
+
+  // existed: false skips the probe and writes normally.
+  await writeFile(dir, 'ok.jpg', new Blob([bytesOf(10)]), { existed: false });
+  assert.equal(dir.probes, 0);
+  assert.deepEqual(dir.files.get('ok.jpg'), bytesOf(10));
+
+  // existed: false skips the probe and deletes an aborted new file.
+  await assert.rejects(
+    writeFile(dir, 'new.mp4', chunked(bytesOf(5000), 1000, { failAt: 2 }), { existed: false }),
+    /network error/,
+  );
+  assert.equal(dir.probes, 0);
+  assert.equal(dir.files.has('new.mp4'), false);
+
+  // existed: true skips the probe and keeps a pre-existing file on failure.
+  await assert.rejects(
+    writeFile(dir, 'old.mp4', chunked(bytesOf(5000), 1000, { failAt: 2 }), { existed: true }),
+    /network error/,
+  );
+  assert.equal(dir.probes, 0);
+  assert.deepEqual(dir.files.get('old.mp4'), bytesOf(5, 9));
+
+  // Omitting existed falls back to probing getFileHandle(name).
+  await assert.rejects(
+    writeFile(dir, 'fallback-new.mp4', chunked(bytesOf(5000), 1000, { failAt: 2 })),
+    /network error/,
+  );
+  assert.equal(dir.probes, 1);
+  assert.equal(dir.files.has('fallback-new.mp4'), false);
+
+  await assert.rejects(
+    writeFile(dir, 'old.mp4', chunked(bytesOf(5000), 1000, { failAt: 2 })),
+    /network error/,
+  );
+  assert.equal(dir.probes, 2);
+  assert.deepEqual(dir.files.get('old.mp4'), bytesOf(5, 9));
+});
+
+function fakeIndexedDB() {
+  const store = new Map();
+  const dbs = [];
+  let createdStore = false;
+  const api = {
+    openCalls: 0,
+    dbs,
+    store,
+    failNextOpen: false,
+    open() {
+      api.openCalls++;
+      const req = {};
+      queueMicrotask(() => {
+        if (api.failNextOpen) {
+          api.failNextOpen = false;
+          req.error = new DOMException('open failed', 'UnknownError');
+          req.onerror?.();
+          return;
+        }
+        const db = {
+          closed: false,
+          onclose: null,
+          onversionchange: null,
+          createObjectStore() { createdStore = true; },
+          close() { db.closed = true; },
+          triggerClose() { db.closed = true; db.onclose?.(); },
+          triggerVersionChange() { db.onversionchange?.(); },
+          transaction() {
+            if (db.closed) throw new DOMException('connection is closing', 'InvalidStateError');
+            const tx = {
+              error: null,
+              oncomplete: null,
+              onerror: null,
+              onabort: null,
+              objectStore() {
+                return {
+                  put(value, key) {
+                    store.set(key, value);
+                    const op = { result: key };
+                    queueMicrotask(() => tx.oncomplete?.());
+                    return op;
+                  },
+                  get(key) {
+                    const op = { result: store.get(key) };
+                    queueMicrotask(() => tx.oncomplete?.());
+                    return op;
+                  },
+                };
+              },
+            };
+            return tx;
+          },
+        };
+        dbs.push(db);
+        req.result = db;
+        if (!createdStore) req.onupgradeneeded?.();
+        req.onsuccess?.();
+      });
+      return req;
+    },
+  };
+  return api;
+}
+
+async function withMockIndexedDB(fn) {
+  const hadOwn = Object.prototype.hasOwnProperty.call(globalThis, 'indexedDB');
+  const prev = globalThis.indexedDB;
+  const idb = fakeIndexedDB();
+  globalThis.indexedDB = idb;
+  try {
+    await fn(idb);
+  } finally {
+    // Clear folder.js's cached dbPromise before restoring globalThis.indexedDB.
+    for (const db of idb.dbs) db.triggerClose();
+    if (hadOwn) globalThis.indexedDB = prev;
+    else delete globalThis.indexedDB;
+  }
+}
+
+test('folder IndexedDB: reuses one connection across calls and recovers after versionchange, close, open error, and InvalidStateError', async () => {
+  await withMockIndexedDB(async (idb) => {
+    const dir = fakeDir({ 'empty.jpg': new Uint8Array(), 'done.jpg': bytesOf(12) });
+
+    // Open error is not cached; subsequent call succeeds.
+    idb.failNextOpen = true;
+    await assert.rejects(noteUnfinished(dir, 'empty.jpg'), /open failed/);
+    assert.equal(idb.openCalls, 1);
+
+    // Concurrent and repeated calls share a single open connection.
+    await Promise.all([
+      noteUnfinished(dir, 'a.jpg'),
+      noteUnfinished(dir, 'empty.jpg'),
+    ]);
+    await removeUnfinished();
+    assert.equal(dir.files.has('empty.jpg'), false, 'empty noted file is removed');
+    await noteUnfinished(dir, 'done.jpg');
+    await removeUnfinished();
+    assert.equal(dir.files.has('done.jpg'), true, 'non-empty file is kept');
+    assert.equal(idb.openCalls, 2);
+    const db1 = idb.dbs.at(-1);
+    assert.equal(db1.closed, false);
+
+    // onversionchange closes the cached handle and clears the cache.
+    db1.triggerVersionChange();
+    assert.equal(db1.closed, true);
+    await noteUnfinished(dir, 'after-upgrade.jpg');
+    assert.equal(idb.openCalls, 3);
+    const db2 = idb.dbs.at(-1);
+
+    // onclose clears the cache so the next call reopens cleanly.
+    db2.triggerClose();
+    await removeUnfinished();
+    assert.equal(idb.openCalls, 4);
+    const db3 = idb.dbs.at(-1);
+
+    // A closed handle that throws InvalidStateError on transaction clears the cache and retries once.
+    db3.closed = true;
+    await noteUnfinished(dir, 'after-invalid-state.jpg');
+    assert.equal(idb.openCalls, 5);
+  });
+});
+
+test('folder batch save: 100-file batch reduces indexedDB.open and file probe calls from 200 to 1', async () => {
+  await withMockIndexedDB(async (idb) => {
+    const dir = fakeDir({ 'Existing_00.jpg': bytesOf(4, 1) });
+    const existingNames = new Set(['Existing_00.jpg'].map((n) => n.toLowerCase()));
+
+    for (let i = 0; i < 100; i++) {
+      const name = i === 0 ? 'existing_00.jpg' : `photo_${String(i).padStart(3, '0')}.jpg`;
+      await noteUnfinished(dir, name);
+      await writeFile(dir, name, new Blob([bytesOf(8, i)]), {
+        existed: existingNames.has(name.toLowerCase()),
+      });
+      existingNames.add(name.toLowerCase());
+    }
+
+    assert.equal(idb.openCalls, 1);
+    assert.equal(dir.probes, 0);
+    assert.equal(idb.openCalls + dir.probes, 1);
+    assert.equal(dir.files.size, 101);
+  });
 });
 
 test('peekBytes: reads the first bytes across chunks and gives back the whole stream', async () => {

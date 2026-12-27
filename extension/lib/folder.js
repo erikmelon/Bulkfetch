@@ -11,28 +11,52 @@ const KEY = 'lastFolder';
 // Also kept from the old name, so Chrome's folder picker still opens where it last was.
 const PICKER_ID = 'tab-image-downloader';
 
+let dbPromise = null;
+
 function openDb() {
-  return new Promise((resolve, reject) => {
+  if (dbPromise) return dbPromise;
+  const pending = new Promise((resolve, reject) => {
+    const clear = () => { if (dbPromise === pending) dbPromise = null; };
     const req = indexedDB.open(DB_NAME, 1);
     req.onupgradeneeded = () => req.result.createObjectStore(STORE);
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error);
+    req.onsuccess = () => {
+      const db = req.result;
+      db.onclose = clear;
+      db.onversionchange = () => {
+        clear();
+        db.close();
+      };
+      resolve(db);
+    };
+    req.onerror = () => {
+      clear();
+      reject(req.error);
+    };
   });
+  dbPromise = pending;
+  pending.catch(() => { if (dbPromise === pending) dbPromise = null; });
+  return pending;
 }
 
 async function withStore(mode, fn) {
-  const db = await openDb();
+  let opening = openDb();
+  let db = await opening;
+  let tx;
   try {
-    return await new Promise((resolve, reject) => {
-      const tx = db.transaction(STORE, mode);
-      const req = fn(tx.objectStore(STORE));
-      tx.oncomplete = () => resolve(req?.result);
-      tx.onerror = () => reject(tx.error);
-      tx.onabort = () => reject(tx.error);
-    });
-  } finally {
-    db.close();
+    tx = db.transaction(STORE, mode);
+  } catch (err) {
+    if (err?.name !== 'InvalidStateError') throw err;
+    if (dbPromise === opening) dbPromise = null;
+    opening = openDb();
+    db = await opening;
+    tx = db.transaction(STORE, mode);
   }
+  return await new Promise((resolve, reject) => {
+    const req = fn(tx.objectStore(STORE));
+    tx.oncomplete = () => resolve(req?.result);
+    tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error);
+  });
 }
 
 /** @returns {Promise<FileSystemDirectoryHandle|null>} */
@@ -119,10 +143,12 @@ function assertAllowedFileName(name) {
  * @param {FileSystemDirectoryHandle} dirHandle
  * @param {string} name
  * @param {Blob|Response|ReadableStream<Uint8Array>|((writable: WritableStream) => Promise<void>)} data
- * @param {{ onProgress?: (written: number, total: number) => void, total?: number }} [options]
+ * @param {{ onProgress?: (written: number, total: number) => void, total?: number, existed?: boolean }} [options]
  *   onProgress is called after each streamed chunk; total is 0 when unknown.
+ *   Pass `existed` when the caller already knows whether `name` exists in `dirHandle`
+ *   to skip a redundant `getFileHandle(name)` probe.
  */
-export async function writeFile(dirHandle, name, data, { onProgress, total } = {}) {
+export async function writeFile(dirHandle, name, data, { onProgress, total, existed } = {}) {
   try {
     assertAllowedFileName(name);
   } catch (err) {
@@ -130,11 +156,16 @@ export async function writeFile(dirHandle, name, data, { onProgress, total } = {
     else if (data instanceof Response) data.body?.cancel().catch(() => {});
     throw err;
   }
-  let existed = true;
-  try {
-    await dirHandle.getFileHandle(name);
-  } catch (err) {
-    if (err?.name === 'NotFoundError') existed = false;
+  let fileExisted;
+  if (typeof existed === 'boolean') {
+    fileExisted = existed;
+  } else {
+    fileExisted = true;
+    try {
+      await dirHandle.getFileHandle(name);
+    } catch (err) {
+      if (err?.name === 'NotFoundError') fileExisted = false;
+    }
   }
   const fileHandle = await dirHandle.getFileHandle(name, { create: true });
   let writable;
@@ -169,7 +200,7 @@ export async function writeFile(dirHandle, name, data, { onProgress, total } = {
     }
   } catch (err) {
     try { await (locked ?? writable)?.abort(); } catch { /* pipeTo already aborted it */ }
-    if (!existed) {
+    if (!fileExisted) {
       try { await dirHandle.removeEntry(name); } catch { /* best effort */ }
     }
     throw err;

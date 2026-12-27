@@ -1185,6 +1185,7 @@ async function onDownload() {
       choice = await askConflict(conflicts, highest, dir.name);
       if (choice === 'cancel') return;
     }
+    const existingNames = new Set(existing.map((n) => n.toLowerCase()));
     const plan = resolvePlan(items, state.settings, existing, choice, { highest });
 
     let saved = 0;
@@ -1234,6 +1235,7 @@ async function onDownload() {
         await folder.noteUnfinished(dir, saveName);
         await folder.writeFile(dir, saveName, data, {
           total,
+          existed: existingNames.has(saveName.toLowerCase()),
           onProgress: (written, size) => {
             idle?.touch();
             const now = performance.now();
@@ -1244,6 +1246,7 @@ async function onDownload() {
               `${label} (${sizeProgress(written, size)})${large ? '. Keep this panel open until it finishes.' : ''}`);
           },
         });
+        existingNames.add(saveName.toLowerCase());
         saved++;
       } catch (err) {
         console.error('Write failed', saveName, err);
