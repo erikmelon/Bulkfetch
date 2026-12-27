@@ -2091,11 +2091,11 @@ function createCollectHarness() {
   const shadowRoot = () => hostEl?._shadow || null;
   const badges = () => (shadowRoot()?.children || []).filter((c) => c.classList.contains('b'));
 
-  async function pickElement(el) {
+  async function pickElement(el, { detail = 1 } = {}) {
     hitTarget = el;
     const prev = posted.length;
     emitL(winListeners, 'click', {
-      isTrusted: true, altKey: true, button: 0, clientX: 50, clientY: 50,
+      isTrusted: true, altKey: true, button: 0, clientX: 50, clientY: 50, detail,
       preventDefault() {}, stopImmediatePropagation() {},
     });
     for (let i = 0; i < 10 && posted.length === prev; i++) await Promise.resolve();
@@ -2115,6 +2115,20 @@ function createCollectHarness() {
     flushRafs, pollIntervals, shadowRoot, badges, pickElement,
   };
 }
+
+test('collect: a double Alt+click adds an image once, also when the panel answers between the clicks', async () => {
+  const h = createCollectHarness();
+  const url = 'https://cdn.test/double.jpg';
+  const img = new h.MockImageElement(url, { left: 10, top: 10, width: 180, height: 120 });
+  assert.equal((await h.pickElement(img, { detail: 1 })).type, 'pick');
+  h.sendLabels({ [url]: '1' });
+
+  const before = h.posted.length;
+  await h.pickElement(img, { detail: 2 });
+  assert.equal(h.posted.length, before, 'the second click of a double-click must do nothing');
+
+  assert.equal((await h.pickElement(img, { detail: 1 })).type, 'unpick', 'a later Alt+click still removes the image');
+});
 
 test('collect badges: 100 visible images batch all reads before writes with <= 1 forced flush and skip unchanged writes', async () => {
   const h = createCollectHarness();
