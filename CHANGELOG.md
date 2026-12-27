@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.12.0 — 2026-12-27
+
+- **New: change the order without dragging.** Click an item's number in the panel to open a menu. There you can move the item earlier, later, first or last, or choose its position. The menu also works with the keyboard.
+- **Faster streamed videos:** a collected streamed video is ready sooner, because its picture and sound files are now checked at the same time. Saving it also starts a little sooner.
+- **Fixed: text that was hard to read** on the **Pick from page** button when you pointed at it while its list was open.
+- **Download:** the download button now gives the latest release instead of the newest code. All versions are on the [Releases](https://github.com/erikmelon/Bulkfetch/releases) page.
+- No new permissions.
+- **Tests:** `panel-offline.mjs` now has 68 checks and `collect-keyboard-offline.mjs` 28, and there are 167 unit tests.
+
 ## 1.11.1 — 2026-12-27
 
 - **Fixed: a double Alt+click** now adds an image or video once. Before, it was usually added and then removed again.
