@@ -468,10 +468,12 @@
 
   /**
    * video element -> its player's box (null when none has an id), so that
-   * scrolling doesn't search the page again for every frame. Emptied by each
-   * poll and click: a player may get its post's id, or another box, later on.
+   * scrolling doesn't search the page again for every frame. Visible entries
+   * are refreshed on poll/visibility changes, and clicked/toggled elements
+   * invalidate only their own cache entry.
    */
-  let playerContainer = new WeakMap();
+  const playerContainer = new WeakMap();
+  let refreshPlayerContainers = false;
 
   function topmostAt(el, r) {
     if (r.width <= 0 || r.height <= 0 || r.right <= 0 || r.left >= innerWidth || r.bottom <= 0 || r.top >= innerHeight) {
@@ -489,13 +491,15 @@
    * a stream without an id (its blob: URL changes for one and the same video)
    * and for images.
    */
-  function shownIn(el) {
+  function shownIn(el, refresh = false) {
     if (!(el instanceof HTMLVideoElement)) return '';
-    return playerIds(el).join() || (/^https?:/.test(el.currentSrc) ? el.currentSrc : '');
+    return playerIds(el, refresh).join() || (/^https?:/.test(el.currentSrc) ? el.currentSrc : '');
   }
-  const stillShows = (el, url) => !shownFor.has(url) || shownFor.get(url) === shownIn(el);
+  const stillShows = (el, url, refresh = false) => !shownFor.has(url) || shownFor.get(url) === shownIn(el, refresh);
 
   function drawBadges() {
+    const refreshPlayers = refreshPlayerContainers;
+    refreshPlayerContainers = false;
     const wanted = new Map();
     for (const [url, el] of picked) {
       const text = pending.has(url) ? '…' : labels[url];
@@ -507,9 +511,9 @@
       let visible = false;
       let left = '';
       let top = '';
-      if (el.isConnected && stillShows(el, url)) {
+      if (el.isConnected) {
         const r = el.getBoundingClientRect();
-        if (topmostAt(el, r)) {
+        if (topmostAt(el, r) && stillShows(el, url, refreshPlayers)) {
           visible = true;
           left = `${Math.max(r.left, 0) + 8}px`;
           top = `${Math.max(r.top, 0) + 8}px`;
@@ -599,7 +603,7 @@
   };
   const poll = () => {
     if (document.hidden) return;
-    playerContainer = new WeakMap();
+    refreshPlayerContainers = true;
     scheduleDraw();
   };
   // Pages that build themselves with scripts move images without scrolling, so
@@ -768,7 +772,7 @@
 
   function pickedInfoFor(el, hit) {
     const known = urlOf.get(el);
-    if (known && picked.get(known) === el && stillShows(el, known)) {
+    if (known && picked.get(known) === el && stillShows(el, known, true)) {
       if (pending.has(known)) return { picked: true, badge: '…', pickedUrl: known };
       if (known in labels) return { picked: true, badge: labels[known], pickedUrl: known };
     }
@@ -979,26 +983,49 @@
    * one: players are often named after their post. A box that holds other
    * videos too isn't the player.
    */
+  const PLAYER_ID_RE = /\d{8,}/g;
+  const playerIdsOf = (box) => box?.getAttribute('id')?.match(PLAYER_ID_RE) || null;
+
   function findPlayerContainer(el) {
-    for (let box = el; box && box.querySelectorAll('video').length <= 1; box = box.parentElement) {
-      if (box.getAttribute('id')?.match(/\d{8,}/g)) return box;
+    for (let box = el; box; box = box.parentElement) {
+      if (playerIdsOf(box)) {
+        return box.querySelectorAll('video').length <= 1 ? box : null;
+      }
     }
     return null;
   }
 
-  function playerIds(el) {
+  function hasCloserPlayerId(el, box) {
+    for (let cur = el; cur && cur !== box; cur = cur.parentElement) {
+      if (playerIdsOf(cur)) return true;
+    }
+    return false;
+  }
+
+  function playerIds(el, refresh = false) {
     let box;
+    let ids = null;
     if (playerContainer.has(el)) {
       box = playerContainer.get(el);
-      if (box ? (!box.isConnected || (box !== el && !box.contains(el))) : !el.isConnected) {
+      const stale = box
+        ? (!box.isConnected || (box !== el && !box.contains(el)))
+        : !el.isConnected;
+      if (stale) {
         box = findPlayerContainer(el);
         playerContainer.set(el, box);
+      } else if (refresh) {
+        ids = playerIdsOf(box);
+        if (!box || !ids || hasCloserPlayerId(el, box)) {
+          box = findPlayerContainer(el);
+          playerContainer.set(el, box);
+          ids = null;
+        }
       }
     } else {
       box = findPlayerContainer(el);
       playerContainer.set(el, box);
     }
-    return box?.getAttribute('id')?.match(/\d{8,}/g) || [];
+    return ids || playerIdsOf(box) || [];
   }
 
   const STILL_SIZE = 320;
@@ -1296,12 +1323,12 @@
     // The second click of a double-click: the first one already did the work.
     if (e.detail > 1) return;
     lastPoint = { x: e.clientX, y: e.clientY };
-    playerContainer = new WeakMap();
     const hit = imageAt(e.clientX, e.clientY);
     if (!hit) {
       note('No image here.');
       return;
     }
+    playerContainer.delete(hit.el);
     await toggleMediaHit(hit);
   }
 
@@ -1336,14 +1363,12 @@
       note(msg.text);
     } else if (msg?.type === 'scan-page') {
       cancelPendingStills();
-      playerContainer = new WeakMap();
       const { pendingStills, ...result } = scanPage();
       port.postMessage({ type: 'scan-result', requestId: msg.requestId, ...result });
       if (pendingStills.length) void captureDeferredStills(pendingStills, msg.requestId);
     } else if (msg?.type === 'highlight-item') {
       highlightItem(msg.id ?? null);
     } else if (msg?.type === 'toggle-item') {
-      playerContainer = new WeakMap();
       const entry = scannedItems.get(msg.id);
       if (!entry || !entry.el.isConnected) {
         port.postMessage({
@@ -1357,6 +1382,7 @@
       }
       const freshHit = resolveMediaElement(entry.el) || entry.hit;
       entry.hit = freshHit;
+      playerContainer.delete(freshHit.el);
       void toggleMediaHit(freshHit, { fromPicker: true, id: msg.id, requestId: msg.requestId });
     }
   });

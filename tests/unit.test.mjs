@@ -2277,6 +2277,137 @@ test('collect badges: a player that gets its post id later is seen as the next p
   assert.equal(h.badges()[0].hidden, true);
 });
 
+test('collect badges: 100 picked videos (2 visible, 98 off-screen) do 0 video queries on steady-state polls and detect late post IDs', async () => {
+  const h = createCollectHarness();
+  const feed = new h.MockElement('main');
+  const cards = [];
+  const videos = [];
+  const labels = {};
+  for (let i = 0; i < 100; i++) {
+    const card = new h.MockElement('article');
+    feed.append(card);
+    let cur = card;
+    for (let d = 0; d < 10; d++) {
+      const wrap = new h.MockElement('div');
+      cur.append(wrap);
+      cur = wrap;
+    }
+    const isVisible = i < 2;
+    const rect = isVisible
+      ? { left: 20, top: 20 + i * 250, width: 300, height: 200 }
+      : { left: 20, top: 2000 + i * 300, width: 300, height: 200 };
+    const video = new h.MockVideoElement(`https://cdn.test/feed_${i}.mp4`, rect);
+    cur.append(video);
+    cards.push(card);
+    videos.push(video);
+    await h.pickElement(video);
+    labels[`https://cdn.test/feed_${i}.mp4`] = String(i + 1);
+  }
+  const visibleVideos = videos.slice(0, 2);
+  h.setElementsAtPoint(() => visibleVideos);
+  h.sendLabels(labels);
+  h.flushRafs();
+
+  assert.equal(h.badges().filter((b) => !b.hidden).length, 2);
+  assert.equal(h.badges().filter((b) => b.hidden).length, 98);
+
+  // Steady-state 500 ms polls do 0 querySelectorAll('video') calls and only hit-test visible items.
+  const poll = h.pollIntervals()[0].fn;
+  h.stats.reset();
+  for (let tick = 0; tick < 3; tick++) {
+    poll();
+    h.flushRafs();
+  }
+  assert.equal(h.stats.videoQueries, 0);
+  assert.equal(h.stats.hitTests, 6);
+  assert.equal(h.stats.writes, 0);
+
+  // Late-assigned post ID on visible video 0 is detected on the next poll with 1 video query.
+  cards[0].setAttribute('id', 'post-7234567890001');
+  h.stats.reset();
+  poll();
+  h.flushRafs();
+  assert.equal(h.stats.videoQueries, 1);
+  assert.equal(h.badges()[0].hidden, true);
+  assert.equal(h.badges()[1].hidden, false);
+
+  // Next steady-state poll returns to 0 video queries.
+  h.stats.reset();
+  poll();
+  h.flushRafs();
+  assert.equal(h.stats.videoQueries, 0);
+
+  // Visibility return also refreshes visible players and detects late-assigned post IDs.
+  h.doc.hidden = true;
+  h.emitDoc('visibilitychange');
+  cards[1].setAttribute('id', 'post-7234567890002');
+  h.stats.reset();
+  h.doc.hidden = false;
+  h.emitDoc('visibilitychange');
+  h.flushRafs();
+  assert.equal(h.stats.videoQueries, 1);
+  assert.equal(h.badges()[1].hidden, true);
+});
+
+test('collect badges: poll refresh detects lost numeric id, closer numeric ancestor, and scopes Alt+click cache eviction', async () => {
+  const h = createCollectHarness();
+  const makeNestedVideo = (outerId, url, top) => {
+    const outer = new h.MockElement('div', { id: outerId });
+    const inner = new h.MockElement('div');
+    const video = new h.MockVideoElement(url, { left: 20, top, width: 300, height: 200 });
+    outer.append(inner);
+    inner.append(video);
+    return { outer, inner, video, url };
+  };
+  const v0 = makeNestedVideo('post-11111111', 'https://cdn.test/n0.mp4', 20);
+  const v1 = makeNestedVideo('post-22222222', 'https://cdn.test/n1.mp4', 250);
+  const v2 = makeNestedVideo('post-33333333', 'https://cdn.test/n2.mp4', 480);
+
+  await h.pickElement(v0.video);
+  await h.pickElement(v1.video);
+  await h.pickElement(v2.video);
+  h.setElementsAtPoint(() => [v0.video, v1.video, v2.video]);
+  h.sendLabels({ [v0.url]: '1', [v1.url]: '2', [v2.url]: '3' });
+  h.flushRafs();
+  assert.ok(h.badges().every((b) => b.hidden === false));
+
+  // Steady-state poll with numeric IDs performs 0 video queries.
+  const poll = h.pollIntervals()[0].fn;
+  h.stats.reset();
+  poll();
+  h.flushRafs();
+  assert.equal(h.stats.videoQueries, 0);
+
+  // Closer ancestor gains a numeric ID -> re-scans only v0 on poll and hides its badge.
+  v0.inner.setAttribute('id', 'post-44444444');
+  h.stats.reset();
+  poll();
+  h.flushRafs();
+  assert.equal(h.stats.videoQueries, 1);
+  assert.equal(h.badges()[0].hidden, true);
+  assert.equal(h.badges()[1].hidden, false);
+  assert.equal(h.badges()[2].hidden, false);
+
+  // Cached container loses its numeric ID -> re-scans on poll and hides v1's badge.
+  v1.outer.setAttribute('id', 'plain-wrapper');
+  h.stats.reset();
+  poll();
+  h.flushRafs();
+  assert.equal(h.stats.videoQueries, 0);
+  assert.equal(h.badges()[1].hidden, true);
+  assert.equal(h.badges()[2].hidden, false);
+
+  // Alt+clicking v2 invalidates only v2, leaving v0/v1 cached on the next scroll frame.
+  h.setElementsAtPoint(() => [v2.video, v0.video, v1.video]);
+  h.stats.reset();
+  assert.equal((await h.pickElement(v2.video)).type, 'unpick');
+  assert.equal(h.stats.videoQueries, 1);
+  h.stats.reset();
+  h.emitWin('scroll');
+  h.flushRafs();
+  assert.equal(h.stats.videoQueries, 0);
+});
+
 test('collect badges: the panel\'s labels reach a hidden tab at once', async () => {
   const h = createCollectHarness();
   const img = new h.MockImageElement('https://cdn.test/a.jpg', { left: 20, top: 20, width: 200, height: 150 });
