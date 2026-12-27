@@ -42,6 +42,13 @@ const els = {
   gridSection: $('grid-section'),
   grid: $('grid'),
   empty: $('empty'),
+  tileReorderMenu: $('tile-reorder-menu'),
+  tileReorderItem: $('tile-reorder-item'),
+  reorderEarlier: $('reorder-earlier'),
+  reorderLater: $('reorder-later'),
+  reorderFirst: $('reorder-first'),
+  reorderLast: $('reorder-last'),
+  reorderPosition: $('reorder-position'),
   toggleAll: $('toggle-all'),
   resetOrder: $('reset-order'),
   prefix: $('prefix'),
@@ -128,6 +135,7 @@ let lastVscoNote = '';
  * @property {HTMLElement} info
  * @property {HTMLButtonElement} retry
  * @property {HTMLElement} fname
+ * @property {HTMLButtonElement} numButton
  * @property {HTMLElement} num
  */
 
@@ -416,11 +424,12 @@ function createEntry(key, tabId) {
   const info = el.querySelector('.info');
   const retry = el.querySelector('.retry');
   const fname = el.querySelector('.fname');
+  const numButton = el.querySelector('.num-button');
   const num = el.querySelector('.num');
   /** @type {Entry} */
   const entry = {
     url: '', title: '', status: 'loading', included: true,
-    el, img, video, checkbox, info, retry, fname, num,
+    el, img, video, checkbox, info, retry, fname, numButton, num,
   };
   video.addEventListener('loadedmetadata', () => {
     if (entry.kind !== 'video') return;
@@ -474,8 +483,27 @@ function renderGrid({ deferDerived = false } = {}) {
     if (cursor === el) cursor = cursor.nextElementSibling;
     else els.grid.insertBefore(el, cursor);
   }
+  if (reorderMenuKey && !state.order.includes(reorderMenuKey)) {
+    closeReorderMenu({ restoreFocus: false });
+  }
   if (deferDerived) scheduleDerived();
   else updateDerived();
+  if (isReorderMenuOpen()) syncReorderMenu({ reposition: true });
+}
+
+function updateNumButtonLabel(entry, index, total) {
+  if (!entry.numButton) return;
+  const fname = entry.fname.textContent;
+  const name = fname && !['Skipped', 'Waiting…', 'Not an image', 'Can’t load'].includes(fname)
+    ? fname
+    : (entry.title || entry.url);
+  const parts = ['Change save order'];
+  if (name) parts.push(name);
+  if (total > 0) parts.push(`position ${index + 1} of ${total}`);
+  const label = `${parts.join(', ')}.`;
+  if (entry.numButton.getAttribute('aria-label') !== label) {
+    entry.numButton.setAttribute('aria-label', label);
+  }
 }
 
 function updateCheckboxLabel(entry) {
@@ -491,6 +519,7 @@ function tileFocusTarget(entry) {
   if (!entry) return null;
   if (entry.status === 'error' && !entry.retry.hidden && !entry.retry.disabled) return entry.retry;
   if ((entry.status === 'ready' || entry.status === 'loading') && !entry.checkbox.disabled) return entry.checkbox;
+  if (entry.numButton && !entry.numButton.disabled) return entry.numButton;
   return null;
 }
 
@@ -524,6 +553,7 @@ function updateTile(entry) {
 
   if (checkbox.checked !== entry.included) checkbox.checked = entry.included;
   if (checkbox.disabled !== state.busy) checkbox.disabled = state.busy;
+  if (entry.numButton && entry.numButton.disabled !== state.busy) entry.numButton.disabled = state.busy;
 
   let infoText;
   if (entry.status === 'ready' && entry.kind === 'video') {
@@ -553,7 +583,7 @@ function updateTile(entry) {
   if (retry.getAttribute('aria-label') !== retryLabel) retry.setAttribute('aria-label', retryLabel);
   updateCheckboxLabel(entry);
 
-  if (hadFocus) {
+  if (hadFocus && !(document.activeElement === entry.numButton && !entry.numButton.disabled)) {
     const target = tileFocusTarget(entry);
     if (target && document.activeElement !== target) target.focus();
   }
@@ -656,7 +686,12 @@ function updateDerived() {
       fnameText = 'Can’t load';
     }
     if (entry.num.textContent !== numText) entry.num.textContent = numText;
+    const numbered = Boolean(numText);
+    if (entry.numButton && entry.numButton.classList.contains('numbered') !== numbered) {
+      entry.numButton.classList.toggle('numbered', numbered);
+    }
     if (entry.fname.textContent !== fnameText) entry.fname.textContent = fnameText;
+    updateNumButtonLabel(entry, i, orderLen);
     updateCheckboxLabel(entry);
   }
 
@@ -731,11 +766,120 @@ function updateDerived() {
   if (els.download.textContent !== downloadText) els.download.textContent = downloadText;
 
   sendLabels(nameOf);
+  if (isReorderMenuOpen()) syncReorderMenu({ reposition: false });
 }
 
 // ---------------------------------------------------------------- reordering
 
 let dragEl = null;
+let reorderMenuKey = null;
+let reorderDismissedKey = null;
+let reorderRestoreFocusOnClose = false;
+
+function isReorderMenuOpen() {
+  return Boolean(els.tileReorderMenu?.matches?.(':popover-open'));
+}
+
+function setReorderButtonExpanded(key, expanded) {
+  const btn = state.entries.get(key)?.numButton;
+  if (btn) btn.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+}
+
+function reorderMenuControls() {
+  return [
+    els.reorderEarlier,
+    els.reorderLater,
+    els.reorderFirst,
+    els.reorderLast,
+    els.reorderPosition,
+  ].filter(Boolean);
+}
+
+function focusReorderMenu() {
+  const firstEnabled = reorderMenuControls().find((el) => !el.disabled);
+  (firstEnabled || els.tileReorderMenu)?.focus?.();
+}
+
+function positionReorderMenu(anchor) {
+  const menu = els.tileReorderMenu;
+  if (!menu || !anchor?.getBoundingClientRect || !menu.getBoundingClientRect) return;
+  const margin = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--margin')) || 10;
+  const anchorRect = anchor.getBoundingClientRect();
+  const menuRect = menu.getBoundingClientRect();
+  const maxLeft = Math.max(margin, innerWidth - menuRect.width - margin);
+  const left = Math.min(Math.max(anchorRect.left, margin), maxLeft);
+  const below = anchorRect.bottom + 6;
+  const above = anchorRect.top - menuRect.height - 6;
+  const preferredTop = below + menuRect.height <= innerHeight - margin ? below : above;
+  const maxTop = Math.max(margin, innerHeight - menuRect.height - margin);
+  const top = Math.min(Math.max(preferredTop, margin), maxTop);
+  menu.style.left = `${Math.round(left)}px`;
+  menu.style.top = `${Math.round(top)}px`;
+}
+
+function syncReorderMenu({ reposition = false, preserveFocus = false } = {}) {
+  if (!reorderMenuKey || !isReorderMenuOpen()) return;
+  const index = state.order.indexOf(reorderMenuKey);
+  const entry = state.entries.get(reorderMenuKey);
+  if (index < 0 || !entry) {
+    closeReorderMenu({ restoreFocus: false });
+    return;
+  }
+  const total = state.order.length;
+  if (els.tileReorderItem) {
+    const fname = entry.fname.textContent;
+    const itemName = fname && !['Skipped', 'Waiting…', 'Not an image', 'Can’t load'].includes(fname)
+      ? fname
+      : (entry.title || entry.url);
+    els.tileReorderItem.textContent = itemName
+      ? `${itemName} — position ${index + 1} of ${total}`
+      : `Position ${index + 1} of ${total}`;
+  }
+  const locked = state.busy || total <= 1;
+  const atFirst = locked || index === 0;
+  const atLast = locked || index === total - 1;
+  if (els.reorderEarlier) els.reorderEarlier.disabled = atFirst;
+  if (els.reorderFirst) els.reorderFirst.disabled = atFirst;
+  if (els.reorderLater) els.reorderLater.disabled = atLast;
+  if (els.reorderLast) els.reorderLast.disabled = atLast;
+  if (els.reorderPosition) {
+    if (els.reorderPosition.children.length !== total) {
+      els.reorderPosition.replaceChildren(
+        ...Array.from({ length: total }, (_, i) => new Option(String(i + 1), String(i + 1))),
+      );
+    }
+    els.reorderPosition.value = String(index + 1);
+    els.reorderPosition.disabled = locked;
+  }
+  if (preserveFocus && document.activeElement?.disabled && els.tileReorderMenu?.contains?.(document.activeElement)) {
+    focusReorderMenu();
+  }
+  if (reposition && entry.numButton) positionReorderMenu(entry.numButton);
+}
+
+function openReorderMenu(key) {
+  if (state.busy || !els.tileReorderMenu) return;
+  const entry = state.entries.get(key);
+  if (!entry || !state.order.includes(key)) return;
+  if (reorderMenuKey && reorderMenuKey !== key) setReorderButtonExpanded(reorderMenuKey, false);
+  reorderMenuKey = key;
+  reorderRestoreFocusOnClose = false;
+  setReorderButtonExpanded(key, true);
+  if (!isReorderMenuOpen()) els.tileReorderMenu.showPopover?.();
+  syncReorderMenu({ reposition: true });
+  focusReorderMenu();
+}
+
+function closeReorderMenu({ restoreFocus = false } = {}) {
+  reorderRestoreFocusOnClose = restoreFocus;
+  if (isReorderMenuOpen()) {
+    els.tileReorderMenu.hidePopover?.();
+  } else if (reorderMenuKey) {
+    setReorderButtonExpanded(reorderMenuKey, false);
+    reorderMenuKey = null;
+    reorderRestoreFocusOnClose = false;
+  }
+}
 
 function commitDomOrder() {
   state.order = [...els.grid.children].map((el) => el.dataset.key);
@@ -743,7 +887,54 @@ function commitDomOrder() {
   updateDerived();
 }
 
+function moveTileToIndex(tile, targetIndex, { boundaryDirection } = {}) {
+  if (!tile || state.busy) return false;
+  const children = [...els.grid.children];
+  const total = children.length;
+  const currentIndex = children.indexOf(tile);
+  if (currentIndex < 0 || total === 0) return false;
+  const clamped = Math.max(0, Math.min(total - 1, targetIndex));
+  if (clamped === currentIndex) {
+    if (boundaryDirection) {
+      const fname = tile.querySelector('.fname')?.textContent?.trim();
+      const boundary = boundaryDirection === 'back' ? 'Already first' : 'Already last';
+      const message = fname ? `${boundary}, ${fname}.` : `${boundary}.`;
+      announcer.announce(message, 'polite');
+    }
+    return false;
+  }
+  if (clamped < currentIndex) {
+    els.grid.insertBefore(tile, children[clamped]);
+  } else {
+    els.grid.insertBefore(tile, children[clamped].nextElementSibling);
+  }
+  commitDomOrder();
+  const fname = tile.querySelector('.fname')?.textContent?.trim();
+  const position = clamped + 1;
+  const message = fname
+    ? `Moved to position ${position} of ${total}, ${fname}.`
+    : `Moved to position ${position} of ${total}.`;
+  announcer.announce(message, 'polite');
+  return true;
+}
+
 function setupReordering() {
+  const moveActiveTileTo = (targetIndex) => {
+    if (!reorderMenuKey || state.busy) return;
+    const entry = state.entries.get(reorderMenuKey);
+    if (!entry) return;
+    if (moveTileToIndex(entry.el, targetIndex)) {
+      entry.el.scrollIntoView?.({ block: 'nearest' });
+      syncReorderMenu({ reposition: true, preserveFocus: true });
+    }
+  };
+
+  els.grid.addEventListener('pointerdown', (e) => {
+    const numBtn = e.target.closest?.('.num-button');
+    const key = numBtn?.closest?.('.tile')?.dataset.key;
+    reorderDismissedKey = key && key === reorderMenuKey && isReorderMenuOpen() ? key : null;
+  });
+
   els.grid.addEventListener('dragstart', (e) => {
     const tile = e.target.closest?.('.tile');
     if (!tile || state.busy) {
@@ -783,6 +974,15 @@ function setupReordering() {
   // Clicking a tile outside its own controls focuses its available control without toggling it,
   // so Alt+arrow and Space work right after a click.
   els.grid.addEventListener('click', (e) => {
+    const numBtn = e.target.closest?.('.num-button');
+    if (numBtn) {
+      const key = numBtn.closest?.('.tile')?.dataset.key;
+      const dismissed = reorderDismissedKey;
+      reorderDismissedKey = null;
+      if (!key || state.busy || dismissed === key) return;
+      openReorderMenu(key);
+      return;
+    }
     const tile = e.target.closest?.('.tile');
     if (!tile || e.target.closest?.('button, input, label')) return;
     tileFocusTarget(state.entries.get(tile.dataset.key))?.focus({ preventScroll: true });
@@ -796,31 +996,56 @@ function setupReordering() {
       e.preventDefault();
       const focused = e.target;
       const back = e.key === 'ArrowLeft' || e.key === 'ArrowUp';
-      let moved = false;
-      if (back && tile.previousElementSibling) {
-        els.grid.insertBefore(tile, tile.previousElementSibling);
-        moved = true;
-      } else if (!back && tile.nextElementSibling) {
-        els.grid.insertBefore(tile.nextElementSibling, tile);
-        moved = true;
-      }
+      const currentIndex = [...els.grid.children].indexOf(tile);
+      moveTileToIndex(tile, back ? currentIndex - 1 : currentIndex + 1, {
+        boundaryDirection: back ? 'back' : 'forward',
+      });
       focused.focus?.();
-      commitDomOrder();
-      const fname = tile.querySelector('.fname')?.textContent?.trim();
-      if (moved) {
-        const position = [...els.grid.children].indexOf(tile) + 1;
-        const total = els.grid.children.length;
-        const message = fname
-          ? `Moved to position ${position} of ${total}, ${fname}.`
-          : `Moved to position ${position} of ${total}.`;
-        announcer.announce(message, 'polite');
-      } else {
-        const boundary = back ? 'Already first' : 'Already last';
-        const message = fname ? `${boundary}, ${fname}.` : `${boundary}.`;
-        announcer.announce(message, 'polite');
-      }
     }
   });
+
+  els.reorderEarlier?.addEventListener('click', () => {
+    const index = state.order.indexOf(reorderMenuKey);
+    if (index > 0) moveActiveTileTo(index - 1);
+  });
+  els.reorderLater?.addEventListener('click', () => {
+    const index = state.order.indexOf(reorderMenuKey);
+    if (index >= 0 && index < state.order.length - 1) moveActiveTileTo(index + 1);
+  });
+  els.reorderFirst?.addEventListener('click', () => moveActiveTileTo(0));
+  els.reorderLast?.addEventListener('click', () => moveActiveTileTo(state.order.length - 1));
+  els.reorderPosition?.addEventListener('change', () => {
+    const target = Number(els.reorderPosition.value) - 1;
+    if (Number.isInteger(target)) moveActiveTileTo(target);
+  });
+
+  els.tileReorderMenu?.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') reorderRestoreFocusOnClose = true;
+  });
+  els.tileReorderMenu?.addEventListener('toggle', (e) => {
+    if (e.newState !== 'closed') return;
+    const closedKey = reorderMenuKey;
+    const shouldRestore = reorderRestoreFocusOnClose;
+    reorderRestoreFocusOnClose = false;
+    reorderMenuKey = null;
+    if (closedKey) setReorderButtonExpanded(closedKey, false);
+    if (!closedKey || state.busy) return;
+    const entry = state.entries.get(closedKey);
+    const focusLost = !document.activeElement
+      || document.activeElement === document.body
+      || els.tileReorderMenu.contains?.(document.activeElement);
+    if (entry && state.order.includes(closedKey) && !entry.numButton?.disabled && (shouldRestore || focusLost)) {
+      entry.numButton.focus?.();
+    }
+  });
+
+  const repositionOpenReorderMenu = () => {
+    if (!isReorderMenuOpen() || !reorderMenuKey) return;
+    const entry = state.entries.get(reorderMenuKey);
+    if (entry?.numButton) positionReorderMenu(entry.numButton);
+  };
+  els.gridSection?.addEventListener('scroll', repositionOpenReorderMenu, { passive: true });
+  addEventListener('resize', repositionOpenReorderMenu);
 
   els.resetOrder.addEventListener('click', () => {
     state.customOrder = false;
@@ -988,6 +1213,7 @@ function setBusy(busy) {
     if (el) el.disabled = busy;
   }
   if (busy && els.numbering.matches(':popover-open')) els.numbering.hidePopover();
+  if (busy) closeReorderMenu({ restoreFocus: false });
   renderVsco();
   renderPicks();
   renderPagePicker();

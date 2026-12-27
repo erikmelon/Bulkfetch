@@ -228,7 +228,7 @@ try {
     await panel.click('#help-button');
     const shown = await panel.$eval('#help', (e) => (e.checkVisibility() ? e.innerText : ''));
     await panel.keyboard.press('Escape');
-    return { ok: !before && /arrow/i.test(shown) && /Alt\+click/.test(shown) && !(await visible('#help')), detail: shown.replace(/\n+/g, ' | ').slice(0, 120) };
+    return { ok: !before && /number button/i.test(shown) && /arrow/i.test(shown) && /Alt\+click/.test(shown) && !(await visible('#help')), detail: shown.replace(/\n+/g, ' | ').slice(0, 140) };
   });
   await closeMenus();
 
@@ -275,6 +275,8 @@ try {
     const icons = [...document.querySelectorAll('.top .icon, .actions .icon')].map((e) => [e.classList[1], colour(e), colour(e.closest('button, header'))]);
     const download = document.querySelector('#download');
     icons.push(['download', colour(download, '::before'), colour(download)]);
+    const numBtn = document.querySelector('#grid .tile .num-button');
+    icons.push(['num-button', colour(numBtn), colour(numBtn.closest('.tile'))]);
     return icons.filter(([, icon, behind]) => icon === behind).map(([name]) => name);
   });
   check('[new] icons are drawn in a high-contrast theme', blank.length === 0, `blank: ${blank.join(', ') || 'none'}`);
@@ -455,6 +457,136 @@ try {
     JSON.stringify({ expectedSecond: firstDragKey, firstTwo: afterDrag }));
   await panel.click('#reset-order');
 
+  // ---------------------------------------------------------------- single-pointer reorder popover (WCAG 2.5.7 / 2.5.8)
+  await checkSteps('[new] clicking .num-button opens #tile-reorder-menu in viewport, moves focus in, and disables first-slot boundaries', async () => {
+    await panel.click('#grid .tile:nth-child(1) .num-button');
+    await nextFrame();
+    const state = await panel.evaluate(() => {
+      const menu = document.querySelector('#tile-reorder-menu');
+      const r = menu.getBoundingClientRect();
+      return {
+        open: menu.matches(':popover-open'),
+        inView: r.top >= 0 && r.bottom <= innerHeight + 1 && r.left >= 0 && r.right <= innerWidth + 1,
+        focusInMenu: menu.contains(document.activeElement),
+        earlierDisabled: document.querySelector('#reorder-earlier').disabled,
+        firstDisabled: document.querySelector('#reorder-first').disabled,
+        laterDisabled: document.querySelector('#reorder-later').disabled,
+        lastDisabled: document.querySelector('#reorder-last').disabled,
+        posValue: document.querySelector('#reorder-position').value,
+        posCount: document.querySelector('#reorder-position').options.length,
+      };
+    });
+    const ok = state.open && state.inView && state.focusInMenu
+      && state.earlierDisabled && state.firstDisabled && !state.laterDisabled && !state.lastDisabled
+      && state.posValue === '1' && state.posCount === 12;
+    return { ok, detail: JSON.stringify(state) };
+  });
+
+  const inReorderMenu = await scrollsWith(['PageDown', 'End']);
+  check('[new] scroll keys leave the grid alone while #tile-reorder-menu is open', inReorderMenu.length === 2, `stay: ${inReorderMenu.join(', ')}`);
+
+  await checkSteps('[new] reorder popover moves item via Move later, Move to last, Position, Move earlier, and announces once', async () => {
+    const firstKey = await panel.$eval('#grid .tile:nth-child(1)', (e) => e.dataset.key);
+    await panel.click('#reorder-later');
+    const afterLaterAnn = await politeAnnouncement();
+    const afterLater = await panel.evaluate(() => ({
+      secondKey: document.querySelector('#grid .tile:nth-child(2)').dataset.key,
+      num: document.querySelector('#grid .tile:nth-child(2) .num').textContent,
+      fname: document.querySelector('#grid .tile:nth-child(2) .fname').textContent,
+      resetVisible: document.querySelector('#reset-order').checkVisibility(),
+      preview: document.querySelector('#name-preview').textContent,
+      pos: document.querySelector('#reorder-position').value,
+    }));
+
+    await panel.click('#reorder-last');
+    const afterLastAnn = await politeAnnouncement();
+    const afterLast = await panel.evaluate(() => ({
+      lastKey: document.querySelector('#grid .tile:last-child').dataset.key,
+      laterDisabled: document.querySelector('#reorder-later').disabled,
+      lastDisabled: document.querySelector('#reorder-last').disabled,
+      earlierDisabled: document.querySelector('#reorder-earlier').disabled,
+      firstDisabled: document.querySelector('#reorder-first').disabled,
+      focusStillInMenu: document.querySelector('#tile-reorder-menu').contains(document.activeElement),
+    }));
+
+    await panel.select('#reorder-position', '3');
+    const afterSelectAnn = await politeAnnouncement();
+    const thirdKey = await panel.$eval('#grid .tile:nth-child(3)', (e) => e.dataset.key);
+
+    await panel.click('#reorder-first');
+    const afterFirstAnn = await politeAnnouncement();
+    const backFirstKey = await panel.$eval('#grid .tile:nth-child(1)', (e) => e.dataset.key);
+
+    const ok = afterLater.secondKey === firstKey && afterLater.num === '2' && afterLater.fname === 'House_02.png'
+      && afterLater.resetVisible && /House_01\.png/.test(afterLater.preview) && afterLater.pos === '2'
+      && afterLaterAnn === 'Moved to position 2 of 12, House_02.png.'
+      && afterLast.lastKey === firstKey && afterLast.laterDisabled && afterLast.lastDisabled
+      && !afterLast.earlierDisabled && !afterLast.firstDisabled && afterLast.focusStillInMenu
+      && afterLastAnn === 'Moved to position 12 of 12, House_12.png.'
+      && thirdKey === firstKey && afterSelectAnn === 'Moved to position 3 of 12, House_03.png.'
+      && backFirstKey === firstKey && afterFirstAnn === 'Moved to position 1 of 12, House_01.png.';
+    return { ok, detail: JSON.stringify({ afterLater, afterLaterAnn, afterLast, afterLastAnn, afterSelectAnn, afterFirstAnn }) };
+  });
+
+  await checkSteps('[new] closing #tile-reorder-menu with Escape restores focus to triggering .num-button', async () => {
+    const expectedKey = await panel.$eval('#grid .tile:nth-child(1)', (e) => e.dataset.key);
+    await panel.keyboard.press('Escape');
+    await nextFrame();
+    const res = await panel.evaluate(() => ({
+      open: document.querySelector('#tile-reorder-menu').matches(':popover-open'),
+      isNumBtn: document.activeElement?.classList?.contains('num-button') || false,
+      key: document.activeElement?.closest?.('.tile')?.dataset.key || '',
+    }));
+    return { ok: !res.open && res.isNumBtn && res.key === expectedKey, detail: JSON.stringify(res) };
+  });
+
+  await checkSteps('[new] unticked item shows reorder icon and can be reordered via .num-button', async () => {
+    await panel.click('#grid .tile:nth-child(2) input[type=checkbox]');
+    await nextFrame();
+    const before = await panel.evaluate(() => {
+      const tile = document.querySelector('#grid .tile:nth-child(2)');
+      const btn = tile.querySelector('.num-button');
+      const icon = tile.querySelector('.reorder-icon');
+      return {
+        key: tile.dataset.key,
+        numText: tile.querySelector('.num').textContent,
+        numbered: btn.classList.contains('numbered'),
+        iconVisible: icon.checkVisibility(),
+      };
+    });
+    await panel.click('#grid .tile:nth-child(2) .num-button');
+    await panel.click('#reorder-earlier');
+    await panel.keyboard.press('Escape');
+    const firstKey = await panel.$eval('#grid .tile:nth-child(1)', (e) => e.dataset.key);
+    await panel.click('#grid .tile:nth-child(1) input[type=checkbox]');
+    await panel.click('#reset-order');
+    const ok = before.numText === '' && !before.numbered && before.iconVisible && firstKey === before.key;
+    return { ok, detail: JSON.stringify({ before, firstKey }) };
+  });
+
+  await checkSteps('[new] .num-button and #tile-reorder-menu controls meet 24x24px target size across 2, 3, and 4 columns', async () => {
+    const results = {};
+    for (const width of [380, 460, 700]) {
+      await size(width);
+      await panel.click('#grid .tile:nth-child(1) .num-button');
+      await nextFrame();
+      results[width] = await panel.evaluate(() => {
+        const minSize = (els) => els.reduce((acc, el) => {
+          const r = el.getBoundingClientRect();
+          return { w: Math.min(acc.w, r.width), h: Math.min(acc.h, r.height) };
+        }, { w: Infinity, h: Infinity });
+        const buttons = minSize([...document.querySelectorAll('#grid .num-button')]);
+        const controls = minSize([...document.querySelectorAll('#tile-reorder-menu button, #tile-reorder-menu select')]);
+        return { buttons, controls };
+      });
+      await panel.keyboard.press('Escape');
+    }
+    await size(360);
+    const ok = Object.values(results).every((r) => r.buttons.w >= 24 && r.buttons.h >= 24 && r.controls.w >= 24 && r.controls.h >= 24);
+    return { ok, detail: JSON.stringify(results) };
+  });
+  await closeMenus();
+
   // ---------------------------------------------------------------- folder
   check('[new] no folder message before anything went wrong', !(await visible('#folder-hint')) || !(await text('#folder-hint')), await text('#folder-hint'));
   await panel.evaluate(() => {
@@ -557,6 +689,13 @@ try {
   await sleep(400);
   await settled(1);
   await setPrefix('Film');
+  await checkSteps('[new] single-item grid disables all controls in #tile-reorder-menu', async () => {
+    await panel.click('#grid .tile:nth-child(1) .num-button');
+    await nextFrame();
+    const disabled = await panel.$$eval('#tile-reorder-menu button, #tile-reorder-menu select', (els) => els.every((e) => e.disabled));
+    await panel.keyboard.press('Escape');
+    return { ok: disabled, detail: `allDisabled=${disabled}` };
+  });
   await panel.click('#numbering-button');
   const menuBefore = await visible('#numbering');
   await panel.focus('#download'); // the keyboard, since a click would close the menu by itself
@@ -584,7 +723,7 @@ try {
     JSON.stringify(barAria));
   const saving = await bar();
   check('[new] bottom bar is at most 120 px high while a large file is saved', saving.whole && saving.height <= 120, JSON.stringify(saving));
-  const unlocked = await panel.$$eval('#prefix, #separator, #start input, #digits input, #choose-folder, #numbering-button, #toggle-all, #download, #grid .check input',
+  const unlocked = await panel.$$eval('#prefix, #separator, #start input, #digits input, #choose-folder, #numbering-button, #toggle-all, #download, #grid .check input, #grid .num-button',
     (els) => els.filter((e) => !e.disabled).map((e) => e.id || e.name || e.type));
   check('[guard] controls are locked while saving', unlocked.length === 0, unlocked.join(','));
   check('[new] starting to save closes the numbering menu', menuBefore && !(await visible('#numbering')));
@@ -592,7 +731,7 @@ try {
   await panel.waitForSelector('#summary-dialog[open]', { timeout: 30000 });
   check('[guard] the large file is saved whole', (await folderFiles('Picked'))['Film_01.mp4'] === LARGE, await text('#summary-text'));
   await panel.click('#summary-dialog button[value=close]');
-  check('[guard] controls are back after saving', await panel.$$eval('#prefix, #choose-folder, #download, #toggle-all', (els) => els.every((e) => !e.disabled)));
+  check('[guard] controls are back after saving', await panel.$$eval('#prefix, #choose-folder, #download, #toggle-all, #grid .num-button', (els) => els.every((e) => !e.disabled)));
 
   // ---------------------------------------------------------------- text resize (200%) and 320 px reflow
   await highlight(TWELVE);
@@ -671,7 +810,15 @@ try {
     };
     const helpOk = await inside('#help-button', '#help');
     const numOk = await inside('#numbering-button', '#numbering');
-    return { ok: helpOk && numOk, detail: `help: ${helpOk}, numbering: ${numOk}` };
+    const reorderOk = await inside('#grid .tile:nth-child(1) .num-button', '#tile-reorder-menu');
+    const targetSizes = await panel.evaluate(() => {
+      const btn = document.querySelector('#grid .tile:nth-child(1) .num-button').getBoundingClientRect();
+      return { w: btn.width, h: btn.height };
+    });
+    return {
+      ok: helpOk && numOk && reorderOk && targetSizes.w >= 24 && targetSizes.h >= 24,
+      detail: `help: ${helpOk}, numbering: ${numOk}, reorder: ${reorderOk}, btn: ${Math.round(targetSizes.w)}x${Math.round(targetSizes.h)}`,
+    };
   });
   await closeMenus();
 
@@ -800,9 +947,14 @@ try {
   await panel.waitForFunction(() => document.querySelectorAll('#grid .tile').length === 1
     && document.querySelector('#grid .tile').classList.contains('loading'), { timeout: 10000 });
   await setPrefix('Indeterminate');
-  await panel.click('#download');
+  await panel.click('#grid .tile:nth-child(1) .num-button');
+  const reorderBeforeBusy = await visible('#tile-reorder-menu');
+  await panel.focus('#download');
+  await panel.keyboard.press('Enter');
   await panel.waitForFunction(() => !document.querySelector('#progress').hidden
     && /Waiting for 1 image/.test(document.querySelector('#progress-text').textContent), { timeout: 10000 });
+  check('[new] starting to save closes #tile-reorder-menu and disables .num-button',
+    reorderBeforeBusy && !(await visible('#tile-reorder-menu')) && await panel.$eval('#grid .num-button', (e) => e.disabled));
   const indeterminate = await panel.evaluate(() => {
     const b = document.querySelector('#progress-bar');
     return {
