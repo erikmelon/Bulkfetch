@@ -6205,6 +6205,107 @@ test('sidepanel: scan-preview arriving before list renders is queued and applied
   });
 });
 
+// ------------------------------------------------------------ streamed video: both files checked at once
+
+test('loader: loadVideoParts checks the picture and sound files at the same time', async () => {
+  const mp4 = Buffer.from('00000018667479706d703432000000006d70343269736f6d', 'hex');
+  const origFetch = globalThis.fetch;
+  const started = [];
+  let bothStarted;
+  const gate = new Promise((resolve) => { bothStarted = resolve; });
+  globalThis.fetch = async (url) => {
+    started.push(String(url));
+    if (started.length === 2) bothStarted();
+    // Neither file answers until both were asked for.
+    await withTimeout(gate, 2000);
+    return new Response(mp4, { headers: { 'content-type': 'video/mp4', 'content-length': '500' } });
+  };
+  try {
+    const page = { id: 2001, url: 'https://open-site.example/watch' };
+    const res = await loadVideoParts('https://open-cdn.example/v1.mp4', 'https://open-cdn.example/a1.mp4', page);
+    assert.equal(res.status, 'ready', res.reason);
+    assert.equal(res.size, 1000);
+    assert.equal(res.audioUrl, 'https://open-cdn.example/a1.mp4');
+    assert.deepEqual(started, ['https://open-cdn.example/v1.mp4', 'https://open-cdn.example/a1.mp4']);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('loader: loadVideoParts keeps video error precedence over audio errors and revokes orphaned audio preview tokens', async () => {
+  const mp4 = Buffer.from('00000018667479706d703432000000006d70343269736f6d', 'hex');
+  const origFetch = globalThis.fetch;
+  const prevChrome = globalThis.chrome;
+  const page = { id: 2020, url: 'https://err-site.example/watch' };
+  const removedKeys = [];
+  const storedKeys = [];
+  const sessionStore = new Map();
+
+  globalThis.chrome = {
+    storage: {
+      session: {
+        async get(key) { return { [key]: sessionStore.get(key) }; },
+        async set(obj) {
+          for (const [k, v] of Object.entries(obj)) {
+            sessionStore.set(k, v);
+            storedKeys.push(k);
+          }
+        },
+        async remove(keys) {
+          for (const k of Array.isArray(keys) ? keys : [keys]) {
+            sessionStore.delete(k);
+            removedKeys.push(k);
+          }
+        },
+      },
+    },
+  };
+
+  try {
+    // 1. Video fails (404), audio succeeds -> returns video error and revokes audio's preview token.
+    globalThis.fetch = async (url) => {
+      if (String(url).includes('audio')) {
+        return Object.defineProperty(
+          new Response(mp4, { status: 200, headers: { 'content-type': 'video/mp4', 'content-length': '24' } }),
+          'url',
+          { value: String(url) },
+        );
+      }
+      return new Response('missing', { status: 404, statusText: 'Not Found' });
+    };
+    const r1 = await loadVideoParts(
+      'https://err-cdn.example/video-fail.mp4',
+      'https://err-cdn.example/audio-ok.mp4',
+      page,
+    );
+    assert.equal(r1.status, 'error');
+    assert.match(r1.reason, /404/);
+    assert.doesNotMatch(r1.reason, /^The audio file:/);
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(storedKeys.length, 1, 'audio probe registered one preview token');
+    assert.deepEqual(removedKeys, storedKeys, 'orphaned audio preview token must be revoked when video fails');
+
+    // 2. Both video (404) and audio (500) fail -> video error wins.
+    globalThis.fetch = async (url) => (
+      String(url).includes('audio')
+        ? new Response('boom', { status: 500, statusText: 'Server Error' })
+        : new Response('missing', { status: 404, statusText: 'Not Found' })
+    );
+    const r2 = await loadVideoParts(
+      'https://err-cdn.example/video-404.mp4',
+      'https://err-cdn.example/audio-500.mp4',
+      page,
+    );
+    assert.equal(r2.status, 'error');
+    assert.match(r2.reason, /404/);
+    assert.doesNotMatch(r2.reason, /^The audio file:/);
+  } finally {
+    globalThis.fetch = origFetch;
+    if (prevChrome === undefined) delete globalThis.chrome;
+    else globalThis.chrome = prevChrome;
+  }
+});
+
 test('sidepanel: tile template, shared reorder popover, CSS target sizes, and ACCESSIBILITY.md meet SC 2.5.7 / 2.5.8', () => {
   const html = readFileSync(new URL('../extension/sidepanel/sidepanel.html', import.meta.url), 'utf8');
   const css = readFileSync(new URL('../extension/sidepanel/sidepanel.css', import.meta.url), 'utf8');

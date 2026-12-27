@@ -149,10 +149,13 @@ export async function loadVideoParts(video, audio, page, options = {}) {
   if (audio != null && audio !== '' && !isAllowedCollectUrl(audio, page.url)) {
     return { status: 'error', reason: 'The audio file: Blocked URL: only allowed HTTP(S) media addresses can be collected.' };
   }
-  const picture = await loadImageUrl(video, page, 'video', options);
-  if (picture.status !== 'ready' || !audio) return picture;
-  const sound = await loadImageUrl(audio, page, 'video', options);
+  if (!audio) return loadImageUrl(video, page, 'video', options);
+  const [picture, sound] = await Promise.all([
+    loadImageUrl(video, page, 'video', options),
+    loadImageUrl(audio, page, 'video', options),
+  ]);
   if (sound.playUrl) void revokePreview(sound.playUrl);
+  if (picture.status !== 'ready') return picture;
   if (sound.status !== 'ready') {
     if (picture.playUrl) void revokePreview(picture.playUrl);
     return { status: 'error', reason: `The audio file: ${sound.reason}` };
