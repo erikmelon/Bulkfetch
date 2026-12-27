@@ -21,7 +21,7 @@
       <ul>
         <li>Select image or video tabs in the tab strip, <span class="alt-click">Alt+click</span> images and videos on any page, or use <strong>Pick from page</strong> to collect them with the keyboard. Do the same again to remove one.</li>
         <li>Collecting works in the active tab while this panel is open, and takes the largest size the page offers.</li>
-        <li>Drag tiles to change the save order, or focus a tile and press <span class="alt-key">Alt</span> + arrow keys.</li>
+        <li>Click an item’s number button, drag tiles, or focus a tile and press <span class="alt-key">Alt</span> + arrow keys to change the save order.</li>
         <li>Untick a tile to skip it, or press Space on it.</li>
       </ul>
     </div>
@@ -76,6 +76,20 @@
         <p>Or <span class="alt-click">Alt+click</span> images on any page, or use <strong>Pick from page</strong> above with your keyboard, to collect them here without opening them in tabs.</p>
       </div>
     </section>
+    <div class="menu reorder-menu" id="tile-reorder-menu" popover tabindex="-1" role="group" aria-labelledby="tile-reorder-title">
+      <h2 id="tile-reorder-title">Change save order</h2>
+      <p class="hint reorder-item" id="tile-reorder-item"></p>
+      <div class="reorder-actions">
+        <button type="button" class="secondary" id="reorder-earlier">Move earlier</button>
+        <button type="button" class="secondary" id="reorder-later">Move later</button>
+        <button type="button" class="secondary" id="reorder-first">Move to first</button>
+        <button type="button" class="secondary" id="reorder-last">Move to last</button>
+      </div>
+      <label class="field" for="reorder-position">
+        <span>Position</span>
+        <select id="reorder-position"></select>
+      </label>
+    </div>
   </main>
 
   <footer class="actions" id="actions">
@@ -167,7 +181,7 @@
         <span class="icon state-icon" aria-hidden="true"></span>
       </div>
       <div class="tile-row">
-        <span class="num"></span>
+        <button type="button" class="num-button" aria-haspopup="dialog" aria-controls="tile-reorder-menu" aria-expanded="false"><span class="num"></span><span class="icon reorder-icon" aria-hidden="true"></span></button>
         <span class="icon kind-icon" aria-hidden="true"></span>
         <button type="button" class="retry link" hidden>Retry</button>
         <label class="check">
