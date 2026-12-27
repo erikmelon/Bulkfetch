@@ -12,7 +12,7 @@ This page is about the extension: its side panel, and what it draws on a web pag
 |---|---|
 | Move between controls | Tab and Shift+Tab |
 | Tick or untick an item | Space on its tick box |
-| Move an item in the save order | Alt + arrow keys on its tick box or **Retry** button (Option on a Mac) |
+| Move an item in the save order | Open its number button, or press Alt + arrow keys on its tick box, number button, or **Retry** button (Option on a Mac) |
 | Scroll the grid | Page Up, Page Down, Home, End, or the up and down arrow keys, with the focus outside the grid |
 | Close a menu | Escape |
 
@@ -41,7 +41,6 @@ This page is about the extension: its side panel, and what it draws on a web pag
 ## Known limits
 
 - **Not tested with a screen reader.** We check the names, roles and messages that Chrome passes on, not how NVDA, JAWS, VoiceOver or Narrator read them. Reports are very welcome.
-- **Changing the order with a mouse needs dragging.** There are no buttons to move an item yet. The keyboard way is Alt + arrow keys.
 - **Reset order** disappears when you use it, and the focus isn't moved to another control. The next Tab goes to the button after it.
 - **Pick from page** shows at most 60 items at a time, those in view first. It leaves out images smaller than 16 × 16 pixels, and on very long pages it can miss background images.
 - **Tab by tab:** going past a long list in **Pick from page** takes one press for each item.

@@ -35,6 +35,7 @@
   --icon-not-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2'%3E%3Ccircle cx='12' cy='12' r='9'/%3E%3Cpath d='M5.6 5.6l12.8 12.8'/%3E%3C/svg%3E");
   --icon-warning: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 4L2.5 20h19zM12 10v4.5M12 17v.01'/%3E%3C/svg%3E");
   --icon-done: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='9'/%3E%3Cpath d='M8 12.5l3 3 5.5-6'/%3E%3C/svg%3E");
+  --icon-reorder: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M7 9l5-5 5 5M7 15l5 5 5-5'/%3E%3C/svg%3E");
 }
 
 @media (prefers-color-scheme: dark) {
@@ -154,6 +155,22 @@ button:disabled { cursor: default; }
 #help { top: 2.5rem; max-height: calc(100dvh - 3rem); }
 #help ul { margin: 0; padding-left: 1rem; display: grid; gap: 6px; font-size: 0.75rem; line-height: 1.333; }
 #numbering { bottom: calc(var(--bar-height) + 0.5rem); max-height: calc(100dvh - var(--bar-height) - 1rem); }
+.reorder-menu {
+  inset: auto;
+  max-height: calc(100dvh - 2 * var(--margin));
+}
+.reorder-item { overflow-wrap: anywhere; }
+.reorder-actions {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(7.25rem, 1fr));
+  gap: 6px;
+}
+.reorder-actions .secondary {
+  min-height: 2rem;
+  padding: 0.25rem 0.5rem;
+  font-size: 0.75rem;
+  line-height: 1.333;
+}
 
 /* Strips under the top bar, shown only when they apply */
 .strip {
@@ -365,13 +382,41 @@ button:disabled { cursor: default; }
 .thumb img:not([src]), .thumb video:not([src]) { display: none; }
 
 .tile-row { display: flex; align-items: center; gap: 6px; min-height: 1.5rem; padding: 4px 0 0 5px; }
-.num {
-  min-width: 1.25rem; padding: 0.0625rem 0.3125rem; border-radius: 4px;
-  background: var(--color-primary); color: var(--color-on-primary);
-  font-size: 0.75rem; line-height: 1.333; font-weight: 600; text-align: center;
+.num-button {
+  flex: none;
+  min-width: 1.5rem;
+  min-height: 1.5rem;
+  padding: 0 0.3125rem;
+  display: inline-grid;
+  place-items: center;
+  border: 1px solid var(--color-control-border);
+  border-radius: 6px;
+  background: var(--color-surface-container-high);
+  color: var(--color-on-surface-variant);
+  font-size: 0.75rem;
+  line-height: 1.333;
+  font-weight: 600;
+  text-align: center;
   font-variant-numeric: tabular-nums;
 }
-.num:empty { display: none; }
+.num-button:hover:not(:disabled) {
+  background: var(--color-surface-container-highest);
+  color: var(--color-on-surface);
+}
+.num-button.numbered {
+  border-color: transparent;
+  background: var(--color-primary);
+  color: var(--color-on-primary);
+}
+.num-button.numbered:hover:not(:disabled) {
+  background: var(--color-primary);
+  color: var(--color-on-primary);
+  opacity: 0.9;
+}
+.num-button:disabled { opacity: 0.45; }
+.num-button .num:empty { display: none; }
+.reorder-icon { --icon: var(--icon-reorder); width: 14px; height: 14px; }
+.num-button.numbered .reorder-icon { display: none; }
 .kind-icon { --icon: var(--icon-photo); width: 14px; height: 14px; color: var(--color-on-surface-variant); }
 .tile.video .kind-icon { --icon: var(--icon-video); }
 .check { position: relative; margin-left: auto; display: grid; place-items: center; width: 1.5rem; height: 1.5rem; cursor: pointer; }
@@ -562,6 +607,8 @@ dialog .secondary { background: var(--color-surface-container-highest); }
   .switch input:checked + .switch-track::after { background: HighlightText; }
   .page-picker-toggle[aria-expanded="true"],
   .picker-item-btn[aria-pressed="true"] .picker-check,
-  .picker-badge { forced-color-adjust: none; background: Highlight; color: HighlightText; border-color: Highlight; }
+  .picker-badge,
+  .num-button.numbered { forced-color-adjust: none; background: Highlight; color: HighlightText; border-color: Highlight; }
+  .num-button.numbered:focus-visible { outline-color: CanvasText; }
   .picker-item-btn[aria-pressed="true"] .picker-check::after { border-color: HighlightText; }
 }
