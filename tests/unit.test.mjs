@@ -5104,3 +5104,782 @@ test('collect DOM: mounts live regions inside closed shadow root, re-announces c
   assert.equal(h.shadowRoot().children.find((el) => el.getAttribute('data-tid-announcer') !== null), undefined);
 });
 
+test('collect protocol: scan-page prefers validated el.poster, defers posterless stills via toBlob without sync toDataURL, prioritizes viewport, and cancels stale batches', async () => {
+  const posted = [];
+  const msgListeners = [];
+  const discListeners = [];
+  let toDataURLCalls = 0;
+  let toBlobCalls = 0;
+  const drawnVideos = [];
+  let nextTimerId = 1;
+  const timers = new Map();
+
+  class MockClassList {
+    constructor() { this.set = new Set(); }
+    add(...c) { for (const x of c) this.set.add(x); }
+    remove(...c) { for (const x of c) this.set.delete(x); }
+    toggle(c, force) {
+      const next = force === undefined ? !this.set.has(c) : !!force;
+      if (next) this.set.add(c); else this.set.delete(c);
+      return next;
+    }
+    contains(c) { return this.set.has(c); }
+  }
+
+  class MockEl {
+    constructor(tag = 'DIV', rect = { left: 10, top: 10, width: 320, height: 180 }) {
+      this.tagName = tag;
+      this.isConnected = true;
+      this.hidden = false;
+      this.style = {};
+      this.classList = new MockClassList();
+      this._attrs = new Map();
+      this._rect = rect;
+      this.children = [];
+    }
+    set className(v) { this.classList = new MockClassList(); for (const c of String(v).split(/\s+/).filter(Boolean)) this.classList.add(c); }
+    get className() { return [...this.classList.set].join(' '); }
+    getAttribute(k) { return this._attrs.has(k) ? this._attrs.get(k) : null; }
+    setAttribute(k, v) { this._attrs.set(k, String(v)); }
+    getBoundingClientRect() { return { ...this._rect, right: this._rect.left + this._rect.width, bottom: this._rect.top + this._rect.height }; }
+    checkVisibility() { return true; }
+    querySelectorAll() { return []; }
+    closest() { return null; }
+    contains(other) { return other === this || this.children.includes(other); }
+    append(...nodes) { this.children.push(...nodes); }
+    remove() { this.isConnected = false; }
+    attachShadow() { this._shadow = new MockEl('SHADOW'); return this._shadow; }
+  }
+
+  class MockVideo extends MockEl {
+    constructor({ name, src, poster = '', rect, w = 640, h = 360, throwOnBlob = false, nullBlob = false }) {
+      super('VIDEO', rect);
+      this.name = name;
+      this.currentSrc = src;
+      this.poster = poster;
+      this.duration = 12;
+      this.videoWidth = w;
+      this.videoHeight = h;
+      this.throwOnBlob = throwOnBlob;
+      this.nullBlob = nullBlob;
+      this.setAttribute('aria-label', name);
+      if (poster) this.setAttribute('poster', poster);
+    }
+  }
+
+  class MockCanvas extends MockEl {
+    constructor() {
+      super('CANVAS');
+      this.width = 0;
+      this.height = 0;
+      this._video = null;
+    }
+    getContext() {
+      return {
+        drawImage: (video) => {
+          this._video = video;
+          drawnVideos.push(video.name);
+        },
+      };
+    }
+    toDataURL() {
+      toDataURLCalls++;
+      return `data:image/jpeg;base64,SYNC_${this._video?.name || 'unknown'}`;
+    }
+    toBlob(cb) {
+      toBlobCalls++;
+      const video = this._video;
+      if (video?.throwOnBlob) throw new Error('SecurityError: tainted canvas');
+      queueMicrotask(() => {
+        if (video?.nullBlob) cb(null);
+        else cb({ _dataUrl: `data:image/jpeg;base64,BLOB_${video?.name || 'unknown'}` });
+      });
+    }
+  }
+
+  class MockFileReader {
+    readAsDataURL(blob) {
+      queueMicrotask(() => {
+        this.result = blob._dataUrl;
+        this.onload?.();
+      });
+    }
+  }
+
+  const videoWithPoster = new MockVideo({
+    name: 'poster-vid',
+    src: 'https://cdn.example/v-poster.mp4',
+    poster: '/img/poster.jpg',
+    rect: { left: 10, top: 10, width: 320, height: 180 },
+  });
+  const videoDisallowedPoster = new MockVideo({
+    name: 'bad-poster-vid',
+    src: 'https://cdn.example/v-bad-poster.mp4',
+    poster: 'http://127.0.0.1/internal.jpg',
+    rect: { left: 10, top: 200, width: 320, height: 180 },
+  });
+  const offscreenFirst = new MockVideo({
+    name: 'offscreen-0',
+    src: 'https://cdn.example/v-off-0.mp4',
+    rect: { left: 10, top: 1500, width: 320, height: 180 },
+  });
+  const viewportPosterless = new MockVideo({
+    name: 'viewport-1',
+    src: 'https://cdn.example/v-vp-1.mp4',
+    rect: { left: 10, top: 400, width: 320, height: 180 },
+  });
+  const throwingVideo = new MockVideo({
+    name: 'tainted-vid',
+    src: 'https://cdn.example/v-tainted.mp4',
+    rect: { left: 10, top: 500, width: 320, height: 180 },
+    throwOnBlob: true,
+  });
+  const nullBlobVideo = new MockVideo({
+    name: 'null-blob-vid',
+    src: 'https://cdn.example/v-null.mp4',
+    rect: { left: 10, top: 600, width: 320, height: 180 },
+    nullBlob: true,
+  });
+  const extraOffscreen = Array.from({ length: 22 }, (_, i) => new MockVideo({
+    name: `offscreen-${i + 1}`,
+    src: `https://cdn.example/v-off-${i + 1}.mp4`,
+    rect: { left: 10, top: 1800 + i * 200, width: 320, height: 180 },
+  }));
+
+  const mediaDom = [
+    videoWithPoster,
+    offscreenFirst,
+    videoDisallowedPoster,
+    viewportPosterless,
+    throwingVideo,
+    nullBlobVideo,
+    ...extraOffscreen,
+  ];
+
+  const doc = {
+    title: 'Videos Page',
+    baseURI: 'https://site.example/feed',
+    hidden: false,
+    documentElement: { append() {} },
+    createElement(tag) {
+      return tag.toLowerCase() === 'canvas' ? new MockCanvas() : new MockEl(tag.toUpperCase());
+    },
+    elementsFromPoint() { return []; },
+    querySelectorAll(sel) { return sel === 'img, video, image' ? mediaDom : mediaDom; },
+    addEventListener() {},
+    removeEventListener() {},
+  };
+
+  const ctx = {
+    URL,
+    FileReader: MockFileReader,
+    CustomEvent: class { constructor(t, o) { this.type = t; this.detail = o?.detail; } },
+    innerWidth: 1000,
+    innerHeight: 800,
+    location: { href: 'https://site.example/feed' },
+    document: doc,
+    HTMLImageElement: class extends MockEl {},
+    HTMLVideoElement: MockVideo,
+    HTMLAnchorElement: class {},
+    Image: class {},
+    getComputedStyle() { return { display: 'block', visibility: 'visible', opacity: '1', backgroundImage: 'none' }; },
+    chrome: {
+      runtime: {
+        id: 'test-ext',
+        connect: () => ({
+          postMessage: (m) => posted.push(m),
+          onMessage: { addListener: (fn) => msgListeners.push(fn) },
+          onDisconnect: { addListener: (fn) => discListeners.push(fn) },
+        }),
+      },
+    },
+    addEventListener() {},
+    removeEventListener() {},
+    dispatchEvent() {},
+    setInterval() { return 1; },
+    clearInterval() {},
+    setTimeout(fn) {
+      const id = nextTimerId++;
+      timers.set(id, fn);
+      return id;
+    },
+    clearTimeout(id) { timers.delete(id); },
+    requestAnimationFrame(fn) { fn(0); return 1; },
+    cancelAnimationFrame() {},
+  };
+  ctx.window = ctx;
+  ctx.globalThis = ctx;
+
+  vm.runInNewContext(readFileSync(new URL('../extension/content/collect.js', import.meta.url), 'utf8'), ctx);
+  const send = (msg) => { for (const fn of msgListeners) fn(msg); };
+  const flushNextTimer = async () => {
+    const first = timers.entries().next();
+    if (first.done) return false;
+    const [id, fn] = first.value;
+    timers.delete(id);
+    fn();
+    for (let i = 0; i < 6; i++) await Promise.resolve();
+    return true;
+  };
+  const flushAllTimers = async () => {
+    let steps = 0;
+    while (steps < 100 && await flushNextTimer()) steps++;
+  };
+
+  // 1. Synchronous scan-page prefers validated poster, rejects disallowed poster, and skips synchronous canvas capture.
+  send({ type: 'scan-page', requestId: 1 });
+  const scan1 = posted.find((m) => m.type === 'scan-result' && m.requestId === 1);
+  assert.ok(scan1);
+  assert.equal(toDataURLCalls, 0, 'scan-page must never call synchronous toDataURL');
+  assert.equal(toBlobCalls, 0, 'scan-page must defer toBlob off the synchronous scan path');
+  const byName = new Map(scan1.items.map((it) => [it.name, it]));
+  assert.equal(byName.get('poster-vid').previewUrl, 'https://site.example/img/poster.jpg');
+  assert.equal(byName.get('bad-poster-vid').previewUrl, '');
+  assert.equal(byName.get('viewport-1').previewUrl, '');
+  assert.equal(byName.get('offscreen-0').previewUrl, '');
+
+  // 2. Async deferred stills prioritize viewport posterless videos, also send fallback stills for poster videos, survive errors/null blobs, and do not stop at 20 (cap is 60).
+  await flushAllTimers();
+  assert.equal(toDataURLCalls, 0, 'deferred stills should use toBlob rather than synchronous toDataURL');
+  assert.equal(toBlobCalls, 28, 'deferred still batch should process all 28 videos (up to 60) instead of stopping at 20');
+  assert.ok(drawnVideos.includes('poster-vid'), 'video with valid poster still gets a deferred fallback still in case its poster fails to load');
+  const previews1 = posted.filter((m) => m.type === 'scan-preview' && m.requestId === 1);
+  // 28 attempted minus tainted-vid and null-blob-vid = 26 posted previews
+  assert.equal(previews1.length, 26);
+  assert.equal(previews1[0].previewUrl, 'data:image/jpeg;base64,BLOB_bad-poster-vid');
+  assert.equal(previews1[1].previewUrl, 'data:image/jpeg;base64,BLOB_viewport-1');
+  assert.equal(previews1[2].previewUrl, 'data:image/jpeg;base64,BLOB_poster-vid');
+  assert.equal(previews1[3].previewUrl, 'data:image/jpeg;base64,BLOB_offscreen-0');
+
+  // 3. Newer scan-page cancels in-flight deferred still batch so stale requestId updates stop immediately.
+  posted.length = 0;
+  send({ type: 'scan-page', requestId: 2 });
+  await flushNextTimer();
+  const beforeCancel = posted.filter((m) => m.type === 'scan-preview' && m.requestId === 2).length;
+  assert.equal(beforeCancel, 1);
+  send({ type: 'scan-page', requestId: 3 });
+  await flushAllTimers();
+  const afterCancelReq2 = posted.filter((m) => m.type === 'scan-preview' && m.requestId === 2).length;
+  const req3Previews = posted.filter((m) => m.type === 'scan-preview' && m.requestId === 3).length;
+  assert.equal(afterCancelReq2, 1, 'stale batch must not post any previews after a newer scan-page arrives');
+  assert.equal(req3Previews, 26, 'newer scan-page batch completes normally');
+
+  // 4. Disconnecting the port aborts any pending deferred still batch.
+  posted.length = 0;
+  send({ type: 'scan-page', requestId: 4 });
+  for (const fn of discListeners) fn();
+  await flushAllTimers();
+  assert.equal(posted.filter((m) => m.type === 'scan-preview' && m.requestId === 4).length, 0);
+});
+
+async function withSidepanelPickerHarness(queryTag, fn) {
+  const savedGlobals = new Map();
+  const setGlobal = (key, value) => {
+    if (!savedGlobals.has(key)) savedGlobals.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
+    Object.defineProperty(globalThis, key, { value, configurable: true, writable: true });
+  };
+
+  class MockClassList {
+    constructor() { this.set = new Set(); }
+    add(...cls) { for (const c of cls) this.set.add(c); }
+    remove(...cls) { for (const c of cls) this.set.delete(c); }
+    toggle(c, force) {
+      const next = force === undefined ? !this.set.has(c) : !!force;
+      if (next) this.set.add(c); else this.set.delete(c);
+      return next;
+    }
+    contains(c) { return this.set.has(c); }
+  }
+
+  class MockEl {
+    constructor(tag, id = '') {
+      this.tagName = tag.toUpperCase();
+      this.id = id;
+      this.dataset = {};
+      this.style = { setProperty() {} };
+      this.classList = new MockClassList();
+      this.attrs = new Map();
+      this.listeners = new Map();
+      this.children = [];
+      this.parentNode = null;
+      this.isConnected = true;
+      this.hidden = false;
+      this.disabled = false;
+      this.checked = false;
+      this.textContent = '';
+      this.value = '';
+      this.offsetHeight = 80;
+    }
+    get src() { return this.attrs.get('src') || ''; }
+    set src(v) { this.attrs.set('src', String(v)); }
+    get firstElementChild() { return this.children[0] || null; }
+    get nextElementSibling() {
+      if (!this.parentNode) return null;
+      const i = this.parentNode.children.indexOf(this);
+      return i >= 0 ? this.parentNode.children[i + 1] || null : null;
+    }
+    setAttribute(k, v) { this.attrs.set(k, String(v)); }
+    getAttribute(k) { return this.attrs.has(k) ? this.attrs.get(k) : null; }
+    hasAttribute(k) { return this.attrs.has(k); }
+    removeAttribute(k) { this.attrs.delete(k); }
+    addEventListener(type, fn) {
+      if (!this.listeners.has(type)) this.listeners.set(type, []);
+      this.listeners.get(type).push(fn);
+    }
+    dispatchEvent(ev) {
+      for (const fn of this.listeners.get(ev.type) || []) fn(ev);
+    }
+    click() { this.dispatchEvent({ type: 'click', target: this, stopPropagation() {}, preventDefault() {} }); }
+    insertBefore(child, ref) {
+      if (child.parentNode) child.remove();
+      child.parentNode = this;
+      child.isConnected = true;
+      if (!ref) this.children.push(child);
+      else {
+        const idx = this.children.indexOf(ref);
+        if (idx >= 0) this.children.splice(idx, 0, child);
+        else this.children.push(child);
+      }
+      return child;
+    }
+    append(...nodes) {
+      for (const n of nodes) this.insertBefore(n, null);
+    }
+    remove() {
+      if (!this.parentNode) return;
+      this.parentNode.children = this.parentNode.children.filter((c) => c !== this);
+      this.parentNode = null;
+      this.isConnected = false;
+    }
+    replaceChildren(...nodes) {
+      for (const c of [...this.children]) c.remove();
+      for (const n of nodes) this.append(n);
+    }
+    contains(el) {
+      if (el === this) return true;
+      return this.children.some((c) => c.contains?.(el));
+    }
+    closest() { return null; }
+    matches() { return false; }
+    load() {}
+    querySelector(sel) { return this._parts?.[sel] || null; }
+    cloneNode() {
+      const li = new MockEl('li');
+      const btn = new MockEl('button');
+      const img = new MockEl('img');
+      const video = new MockEl('video');
+      const checkbox = new MockEl('input');
+      const info = new MockEl('span');
+      const retry = new MockEl('button');
+      const fname = new MockEl('span');
+      const num = new MockEl('span');
+      const nameEl = new MockEl('span');
+      const detailsEl = new MockEl('span');
+      const badgeEl = new MockEl('span');
+      li.append(btn);
+      btn.append(img, nameEl, detailsEl, badgeEl);
+      li._parts = {
+        '.picker-item-btn': btn,
+        img,
+        video,
+        'input[type=checkbox]': checkbox,
+        '.info': info,
+        '.retry': retry,
+        '.fname': fname,
+        '.num': num,
+        '.picker-name': nameEl,
+        '.picker-details': detailsEl,
+        '.picker-badge': badgeEl,
+      };
+      return li;
+    }
+  }
+
+  const byId = new Map();
+  const makeEl = (tag, id) => { const el = new MockEl(tag, id); byId.set(id, el); return el; };
+  for (const id of [
+    'counts', 'source', 'use-all', 'use-all-label', 'grid-section', 'grid', 'empty',
+    'toggle-all', 'reset-order', 'prefix', 'separator', 'name-preview', 'name-warning',
+    'folder-name', 'folder-hint', 'choose-folder', 'numbering-button', 'numbering',
+    'actions', 'download', 'progress', 'progress-bar', 'progress-fill', 'progress-text',
+    'conflict-dialog', 'conflict-text', 'conflict-list', 'conflict-continue',
+    'summary-dialog', 'summary-title', 'summary-text', 'summary-list',
+    'vsco', 'vsco-title', 'vsco-hint', 'vsco-collect', 'vsco-cancel', 'vsco-exit',
+    'vsco-status', 'vsco-note', 'picks', 'picks-clear',
+    'page-picker', 'page-picker-toggle', 'page-picker-refresh', 'page-picker-unavailable',
+    'page-picker-status', 'page-picker-panel', 'page-picker-list',
+  ]) makeEl('div', id);
+  const tileTemplate = makeEl('template', 'tile-template');
+  tileTemplate.content = { firstElementChild: new MockEl('li') };
+  const pickerItemTemplate = makeEl('template', 'picker-item-template');
+  pickerItemTemplate.content = { firstElementChild: new MockEl('li') };
+  const startRadios = [0, 1].map((v) => Object.assign(new MockEl('input'), { name: 'start', value: String(v), checked: v === 1 }));
+  const digitRadios = [1, 2, 3].map((v) => Object.assign(new MockEl('input'), { name: 'digits', value: String(v), checked: v === 2 }));
+
+  let currentTabs = [{ id: 10, windowId: 1, index: 0, highlighted: true, active: true, status: 'complete', url: 'https://site.example/feed', title: 'Feed' }];
+  let onUpdated = null;
+  let onActivated = null;
+  let onHighlighted = null;
+  let onConnect = null;
+
+  const sessionStore = new Map();
+  const removedSessionKeys = [];
+  let sessionSetGate = null;
+
+  try {
+    setGlobal('document', {
+      activeElement: null,
+      body: new MockEl('body'),
+      documentElement: new MockEl('html'),
+      getElementById: (id) => byId.get(id) || null,
+      querySelector: (sel) => {
+        const m1 = /^input\[name=(start|digits)\]\[value="(\d+)"\]$/.exec(sel);
+        if (m1) return (m1[1] === 'start' ? startRadios : digitRadios).find((r) => r.value === m1[2]) || null;
+        const m2 = /^input\[name=(start|digits)\]:checked$/.exec(sel);
+        if (m2) return (m2[1] === 'start' ? startRadios : digitRadios).find((r) => r.checked) || null;
+        return null;
+      },
+      querySelectorAll: (sel) => (sel.includes('input[name=start]') ? [...startRadios, ...digitRadios] : []),
+      addEventListener: () => {},
+      createElement: (tag) => new MockEl(tag),
+    });
+    setGlobal('Option', class Option extends MockEl {
+      constructor(label, value) { super('option'); this.label = label; this.value = value; }
+    });
+    setGlobal('ResizeObserver', class { observe() {} });
+    setGlobal('location', { search: '?windowId=1' });
+    setGlobal('window', globalThis);
+    setGlobal('addEventListener', () => {});
+    setGlobal('requestAnimationFrame', (cb) => { queueMicrotask(() => cb(0)); return 1; });
+    setGlobal('cancelAnimationFrame', () => {});
+    setGlobal('innerHeight', 700);
+    setGlobal('getComputedStyle', () => ({ fontSize: '16px' }));
+    setGlobal('indexedDB', {
+      open: () => {
+        const req = {};
+        queueMicrotask(() => req.onerror?.());
+        return req;
+      },
+    });
+    setGlobal('chrome', {
+      windows: { getCurrent: async () => ({ id: 1 }) },
+      storage: {
+        local: {
+          get: async () => ({ settings: { prefix: 'House', separator: '_', start: 1, digits: 2 } }),
+          set: async () => {},
+        },
+        session: {
+          get: async (key) => ({ [key]: sessionStore.get(key) }),
+          set: async (obj) => {
+            if (sessionSetGate) await sessionSetGate;
+            for (const [k, v] of Object.entries(obj)) sessionStore.set(k, v);
+          },
+          remove: async (keys) => {
+            for (const k of Array.isArray(keys) ? keys : [keys]) {
+              sessionStore.delete(k);
+              removedSessionKeys.push(k);
+            }
+          },
+        },
+      },
+      tabs: {
+        query: async () => currentTabs,
+        get: async (id) => currentTabs.find((t) => t.id === id),
+        onHighlighted: { addListener: (fn) => { onHighlighted = fn; } },
+        onActivated: { addListener: (fn) => { onActivated = fn; } },
+        onCreated: { addListener: () => {} },
+        onMoved: { addListener: () => {} },
+        onAttached: { addListener: () => {} },
+        onDetached: { addListener: () => {} },
+        onRemoved: { addListener: () => {} },
+        onUpdated: { addListener: (fn) => { onUpdated = fn; } },
+      },
+      scripting: {
+        executeScript: async () => [{ result: null }],
+        unregisterContentScripts: async () => {},
+        registerContentScripts: async () => {},
+      },
+      runtime: {
+        id: 'test-ext',
+        lastError: null,
+        getURL: (p) => `chrome-extension://test-ext/${p}`,
+        onConnect: { addListener: (fn) => { onConnect = fn; } },
+      },
+    });
+
+    await import(`../extension/sidepanel/sidepanel.js?${queryTag}`);
+    await sleepMs(60);
+
+    const portMessages = [];
+    const portListeners = [];
+    const discListeners = [];
+    const port = {
+      name: 'tid-collect',
+      sender: { tab: { id: 10, windowId: 1, url: 'https://site.example/feed' } },
+      postMessage: (m) => portMessages.push(m),
+      onMessage: { addListener: (fn) => portListeners.push(fn) },
+      onDisconnect: { addListener: (fn) => discListeners.push(fn) },
+      disconnect() {},
+    };
+    const emitPort = (msg) => { for (const fn of portListeners) fn(msg); };
+    onConnect(port);
+
+    await fn({
+      byId,
+      portMessages,
+      emitPort,
+      discListeners,
+      sessionStore,
+      removedSessionKeys,
+      setSessionSetGate: (promise) => { sessionSetGate = promise; },
+      setCurrentTabs: (tabs) => { currentTabs = tabs; },
+      onUpdated: (...args) => onUpdated(...args),
+      onActivated: (...args) => onActivated(...args),
+      onHighlighted: (...args) => onHighlighted(...args),
+    });
+
+    for (const fn of discListeners) fn();
+  } finally {
+    for (const [key, desc] of savedGlobals) {
+      if (desc) Object.defineProperty(globalThis, key, desc);
+      else delete globalThis[key];
+    }
+  }
+}
+
+test('sidepanel: scan-preview updates thumbnails in place, ignores stale/disconnected updates, and debounces same-document onUpdated rescans', async () => {
+  await withSidepanelPickerHarness('picker-preview-debounce', async ({
+    byId, portMessages, emitPort, removedSessionKeys, setCurrentTabs, onUpdated, onActivated, onHighlighted,
+  }) => {
+    const tokenKeyOf = (addr) => `preview-token:${new URL(addr, 'https://extension.invalid').searchParams.get('token')}`;
+
+    // 1. Open picker -> sends scan-page.
+    byId.get('page-picker-toggle').click();
+    await sleepMs(10);
+    const firstScan = portMessages.find((m) => m.type === 'scan-page');
+    assert.ok(firstScan, 'opening picker sends scan-page');
+
+    // Deliver scan-result with a posterless video and two poster videos (for fallback-before-error and fallback-after-error checks).
+    emitPort({
+      type: 'scan-result',
+      requestId: firstScan.requestId,
+      items: [
+        { id: 'page-item-1', kind: 'video', previewUrl: '', name: 'Clip 1', accessibleLabel: 'Clip 1', width: 640, height: 360, inViewport: true, picked: false, badge: '', pickedUrl: '', candidateUrls: ['https://cdn.example/c1.mp4'] },
+        { id: 'page-item-2', kind: 'video', previewUrl: 'https://cdn.example/poster-a.jpg', name: 'Clip 2', accessibleLabel: 'Clip 2', width: 640, height: 360, inViewport: true, picked: false, badge: '', pickedUrl: '', candidateUrls: ['https://cdn.example/c2.mp4'] },
+        { id: 'page-item-3', kind: 'video', previewUrl: 'https://cdn.example/poster-b.jpg', name: 'Clip 3', accessibleLabel: 'Clip 3', width: 640, height: 360, inViewport: true, picked: false, badge: '', pickedUrl: '', candidateUrls: ['https://cdn.example/c3.mp4'] },
+      ],
+      total: 3,
+      truncated: false,
+      scanLimitReached: false,
+    });
+    await sleepMs(10);
+    const listEl = byId.get('page-picker-list');
+    assert.equal(listEl.children.length, 3);
+    const liBefore = listEl.children[0];
+    const imgEl = liBefore.querySelector('img');
+    const posterImgA = listEl.children[1].querySelector('img');
+    const posterImgB = listEl.children[2].querySelector('img');
+    assert.equal(imgEl.hasAttribute('src'), false, 'posterless video starts without img src');
+    const initialPosterSrcA = posterImgA.src;
+    const initialPosterSrcB = posterImgB.src;
+    assert.ok(initialPosterSrcA && !/^data:/i.test(initialPosterSrcA), 'poster video starts with poster src');
+
+    // Stale requestId and non-data: URLs in scan-preview are ignored.
+    emitPort({ type: 'scan-preview', requestId: firstScan.requestId + 99, id: 'page-item-1', previewUrl: 'data:image/jpeg;base64,STALE' });
+    emitPort({ type: 'scan-preview', requestId: firstScan.requestId, id: 'page-item-1', previewUrl: 'https://cdn.example/not-allowed-in-scan-preview.jpg' });
+    assert.equal(imgEl.hasAttribute('src'), false, 'stale requestId and http(s) scan-preview must be ignored');
+
+    // Matching requestId updates img.src in place without re-rendering list.
+    emitPort({ type: 'scan-preview', requestId: firstScan.requestId, id: 'page-item-1', previewUrl: 'data:image/jpeg;base64,FRESH' });
+    assert.equal(listEl.children[0], liBefore, 'scan-preview updates img in place without replacing li');
+    assert.equal(imgEl.src, 'data:image/jpeg;base64,FRESH');
+
+    // Poster video Case A: poster fails BEFORE scan-preview arrives -> removes src, then applies fallback still and revokes replaced poster token.
+    posterImgA.dispatchEvent({ type: 'error' });
+    assert.equal(posterImgA.hasAttribute('src'), false, 'failed poster removes src before fallback arrives');
+    emitPort({ type: 'scan-preview', requestId: firstScan.requestId, id: 'page-item-2', previewUrl: 'data:image/jpeg;base64,FALLBACK_A' });
+    await sleepMs(10);
+    assert.equal(posterImgA.src, 'data:image/jpeg;base64,FALLBACK_A', 'fallback still applies when poster already failed');
+    assert.ok(removedSessionKeys.includes(tokenKeyOf(initialPosterSrcA)), 'replacing failed poster in handleScanPreview must revoke its preview token');
+
+    // Poster video Case B: scan-preview arrives BEFORE poster fails -> keeps poster until error, then switches to fallback still and revokes replaced poster token.
+    emitPort({ type: 'scan-preview', requestId: firstScan.requestId, id: 'page-item-3', previewUrl: 'data:image/jpeg;base64,FALLBACK_B' });
+    assert.equal(posterImgB.src, initialPosterSrcB, 'scan-preview must not overwrite a loading/loaded poster');
+    posterImgB.dispatchEvent({ type: 'error' });
+    await sleepMs(10);
+    assert.equal(posterImgB.src, 'data:image/jpeg;base64,FALLBACK_B', 'poster error switches to stored fallback still');
+    assert.ok(removedSessionKeys.includes(tokenKeyOf(initialPosterSrcB)), 'replacing failed poster in error handler must revoke its preview token');
+
+    // Disconnected img element is ignored.
+    imgEl.isConnected = false;
+    emitPort({ type: 'scan-preview', requestId: firstScan.requestId, id: 'page-item-1', previewUrl: 'data:image/jpeg;base64,DETACHED' });
+    assert.equal(imgEl.src, 'data:image/jpeg;base64,FRESH', 'disconnected img must not be updated');
+    imgEl.isConnected = true;
+
+    // 2. Rapid same-document onUpdated events coalesce into a single debounced scan-page.
+    portMessages.length = 0;
+    for (let i = 1; i <= 5; i++) {
+      onUpdated(10, { url: `https://site.example/feed#post-${i}` }, {
+        id: 10, windowId: 1, active: true, status: 'complete', url: `https://site.example/feed#post-${i}`,
+      });
+    }
+    assert.equal(portMessages.filter((m) => m.type === 'scan-page').length, 0, 'rapid same-document updates must be debounced');
+    await sleepMs(320);
+    const coalescedScans = portMessages.filter((m) => m.type === 'scan-page');
+    assert.equal(coalescedScans.length, 1, 'rapid same-document updates must coalesce into a single scan-page');
+    emitPort({
+      type: 'scan-result',
+      requestId: coalescedScans[0].requestId,
+      items: [
+        { id: 'page-item-1', kind: 'video', previewUrl: '', name: 'Clip 1', accessibleLabel: 'Clip 1', width: 640, height: 360, inViewport: true, picked: false, badge: '', pickedUrl: '', candidateUrls: ['https://cdn.example/c1.mp4'] },
+      ],
+      total: 1,
+      truncated: false,
+      scanLimitReached: false,
+    });
+    await sleepMs(10);
+
+    // 3. Manual Refresh list clears pending debounce timer.
+    portMessages.length = 0;
+    onUpdated(10, { url: 'https://site.example/feed#refresh-cancel' }, {
+      id: 10, windowId: 1, active: true, status: 'complete', url: 'https://site.example/feed#refresh-cancel',
+    });
+    byId.get('page-picker-refresh').click();
+    await sleepMs(10);
+    const refreshScansImmediate = portMessages.filter((m) => m.type === 'scan-page');
+    assert.equal(refreshScansImmediate.length, 1, 'Refresh list scans immediately');
+    emitPort({ type: 'scan-result', requestId: refreshScansImmediate[0].requestId, items: [], total: 0, truncated: false, scanLimitReached: false });
+    await sleepMs(320);
+    assert.equal(portMessages.filter((m) => m.type === 'scan-page').length, 1, 'pending debounce timer must not fire after Refresh list');
+
+    // 4. Closing picker clears pending debounce timer.
+    portMessages.length = 0;
+    onUpdated(10, { url: 'https://site.example/feed#close-cancel' }, {
+      id: 10, windowId: 1, active: true, status: 'complete', url: 'https://site.example/feed#close-cancel',
+    });
+    byId.get('page-picker-toggle').click(); // close
+    await sleepMs(320);
+    assert.equal(portMessages.filter((m) => m.type === 'scan-page').length, 0, 'closing picker must clear pending debounce timer');
+
+    // Reopen picker for next check.
+    byId.get('page-picker-toggle').click();
+    await sleepMs(10);
+    const reopenScan = portMessages.find((m) => m.type === 'scan-page');
+    emitPort({ type: 'scan-result', requestId: reopenScan.requestId, items: [], total: 0, truncated: false, scanLimitReached: false });
+    await sleepMs(10);
+
+    // 5. Cross-document navigation (status: loading) clears pending debounce timer.
+    portMessages.length = 0;
+    onUpdated(10, { url: 'https://site.example/feed#pre-nav' }, {
+      id: 10, windowId: 1, active: true, status: 'complete', url: 'https://site.example/feed#pre-nav',
+    });
+    onUpdated(10, { url: 'https://site.example/other', status: 'loading' }, {
+      id: 10, windowId: 1, active: true, status: 'loading', url: 'https://site.example/other',
+    });
+    await sleepMs(320);
+    assert.equal(portMessages.filter((m) => m.type === 'scan-page').length, 0, 'cross-document navigation must clear pending debounce timer');
+
+    // 6. Active tab change clears pending debounce timer.
+    portMessages.length = 0;
+    onUpdated(10, { url: 'https://site.example/feed#pre-switch' }, {
+      id: 10, windowId: 1, active: true, status: 'complete', url: 'https://site.example/feed#pre-switch',
+    });
+    setCurrentTabs([
+      { id: 10, windowId: 1, index: 0, highlighted: false, active: false, status: 'complete', url: 'https://site.example/feed', title: 'Feed' },
+      { id: 11, windowId: 1, index: 1, highlighted: true, active: true, status: 'complete', url: 'chrome://settings', title: 'Settings' },
+    ]);
+    onActivated({ tabId: 11, windowId: 1 });
+    onHighlighted({ windowId: 1 });
+    await sleepMs(320);
+    assert.equal(portMessages.filter((m) => m.type === 'scan-page').length, 0, 'switching active tab must clear pending debounce timer');
+  });
+});
+
+test('sidepanel: scan-preview arriving before list renders is queued and applied after renderPagePickerList', async () => {
+  await withSidepanelPickerHarness('picker-preview-before-list', async ({
+    byId, portMessages, emitPort, removedSessionKeys, setSessionSetGate,
+  }) => {
+    const tokenKeyOf = (addr) => `preview-token:${new URL(addr, 'https://extension.invalid').searchParams.get('token')}`;
+
+    // Open picker -> starts scan #1.
+    byId.get('page-picker-toggle').click();
+    await sleepMs(10);
+    const scan1 = portMessages.find((m) => m.type === 'scan-page');
+    assert.ok(scan1, 'opening picker sends scan-page');
+
+    // Hold pickerPreviewUrl() in handleScanResult() so scan-preview messages arrive before the list renders.
+    let releasePreviews;
+    setSessionSetGate(new Promise((resolve) => { releasePreviews = resolve; }));
+
+    emitPort({
+      type: 'scan-result',
+      requestId: scan1.requestId,
+      items: [
+        { id: 'page-item-1', kind: 'video', previewUrl: '', name: 'Clip 1', accessibleLabel: 'Clip 1', width: 640, height: 360, inViewport: true, picked: false, badge: '', pickedUrl: '', candidateUrls: ['https://cdn.example/c1.mp4'] },
+        { id: 'page-item-2', kind: 'video', previewUrl: 'https://cdn.example/poster-early.jpg', name: 'Clip 2', accessibleLabel: 'Clip 2', width: 640, height: 360, inViewport: true, picked: false, badge: '', pickedUrl: '', candidateUrls: ['https://cdn.example/c2.mp4'] },
+      ],
+      total: 2,
+      truncated: false,
+      scanLimitReached: false,
+    });
+
+    const listEl = byId.get('page-picker-list');
+    assert.equal(listEl.children.length, 0, 'list has not rendered yet while preview tokens are registering');
+
+    // Both stills arrive while handleScanResult() is still awaiting pickerPreviewUrl().
+    emitPort({ type: 'scan-preview', requestId: scan1.requestId, id: 'page-item-1', previewUrl: 'data:image/jpeg;base64,EARLY_1' });
+    emitPort({ type: 'scan-preview', requestId: scan1.requestId, id: 'page-item-2', previewUrl: 'data:image/jpeg;base64,EARLY_2' });
+
+    // Release preview token registration so handleScanResult() finishes and renders the list.
+    setSessionSetGate(null);
+    releasePreviews();
+    await sleepMs(20);
+
+    assert.equal(listEl.children.length, 2, 'list renders after preview addresses resolve');
+    const img1 = listEl.children[0].querySelector('img');
+    const img2 = listEl.children[1].querySelector('img');
+    assert.equal(img1.src, 'data:image/jpeg;base64,EARLY_1', 'queued still for posterless video is applied right after renderPagePickerList');
+    const posterSrc2 = img2.src;
+    assert.ok(posterSrc2 && !/^data:/i.test(posterSrc2), 'queued still for poster video does not overwrite poster before error');
+
+    // If the poster then fails, the queued fallback still is applied and the poster token is revoked.
+    img2.dispatchEvent({ type: 'error' });
+    await sleepMs(10);
+    assert.equal(img2.src, 'data:image/jpeg;base64,EARLY_2', 'poster error uses queued fallback still');
+    assert.ok(removedSessionKeys.includes(tokenKeyOf(posterSrc2)), 'poster error revokes replaced preview token');
+
+    // Starting a new scan clears any unapplied queued stills from an interrupted scan.
+    portMessages.length = 0;
+    let releaseScan2;
+    setSessionSetGate(new Promise((resolve) => { releaseScan2 = resolve; }));
+    byId.get('page-picker-refresh').click();
+    await sleepMs(10);
+    const scan2 = portMessages.find((m) => m.type === 'scan-page');
+    assert.ok(scan2, 'Refresh list sends a new scan-page');
+    emitPort({ type: 'scan-preview', requestId: scan2.requestId, id: 'page-item-1', previewUrl: 'data:image/jpeg;base64,STALE_QUEUED' });
+
+    // Close and reopen picker to start scan #3 before scan #2 completes.
+    byId.get('page-picker-toggle').click();
+    setSessionSetGate(null);
+    releaseScan2();
+    await sleepMs(10);
+    portMessages.length = 0;
+    byId.get('page-picker-toggle').click();
+    await sleepMs(10);
+    const scan3 = portMessages.find((m) => m.type === 'scan-page');
+    emitPort({
+      type: 'scan-result',
+      requestId: scan3.requestId,
+      items: [
+        { id: 'page-item-1', kind: 'video', previewUrl: '', name: 'Clip 1', accessibleLabel: 'Clip 1', width: 640, height: 360, inViewport: true, picked: false, badge: '', pickedUrl: '', candidateUrls: ['https://cdn.example/c1.mp4'] },
+      ],
+      total: 1,
+      truncated: false,
+      scanLimitReached: false,
+    });
+    await sleepMs(20);
+    assert.equal(listEl.children[0].querySelector('img').hasAttribute('src'), false, 'new scan must not apply queued stills from an earlier scan');
+  });
+});
+
+

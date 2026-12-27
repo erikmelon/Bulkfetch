@@ -29,6 +29,7 @@ const NO_PREVIEW_TYPES = new Set(['image/heic', 'image/heif', 'image/tiff', 'ima
 const COLLECT_SCRIPT = 'content/collect.js';
 const VIDEO_DATA_SCRIPT = 'content/videodata.js';
 const COLLECT_PORT = 'tid-collect';
+const PICKER_RESCAN_DEBOUNCE_MS = 250;
 
 const $ = (id) => document.getElementById(id);
 const els = {
@@ -170,11 +171,13 @@ const state = {
     scanLimitReached: false,
     highlightedId: null,
     pendingIds: new Set(),
+    pendingPreviews: new Map(),
     itemEls: new Map(),
     requestSeq: 0,
     scanRequestId: null,
     scanIsRefresh: false,
     scanIsAuto: false,
+    rescanTimer: null,
   },
 };
 
@@ -326,6 +329,7 @@ async function refresh() {
   renderPicks();
   renderPagePicker();
   if (state.pagePicker.open && prevActiveTabId !== state.activeTab?.id) {
+    clearPendingPickerRescan();
     clearPageHighlight(prevActiveTabId);
     if (state.activeTab && isScriptablePageUrl(state.activeTab.url)) {
       void scanActivePage();
@@ -1547,6 +1551,7 @@ function onCollectConnect(port) {
     void chrome.runtime.lastError;
     collectPorts.delete(port);
     if (tabId != null && state.pagePicker.tabId === tabId && !portForTab(tabId)) {
+      clearPendingPickerRescan();
       state.pagePicker.highlightedId = null;
       clearPendingPickerItems();
     }
@@ -1662,6 +1667,8 @@ function onCollectMessage(port, msg) {
     }
   } else if (msg?.type === 'scan-result') {
     handleScanResult(port, msg);
+  } else if (msg?.type === 'scan-preview') {
+    handleScanPreview(port, msg);
   } else if (msg?.type === 'picker-status') {
     if (msg.id) finishPendingPickerItem(msg.id);
     if (msg.text) announcePickerStatus(msg.text, { error: msg.status !== 'busy' });
@@ -1766,6 +1773,23 @@ function clearPageHighlight(tabId = state.pagePicker.tabId) {
   }
 }
 
+function clearPendingPickerRescan() {
+  if (state.pagePicker.rescanTimer !== null) {
+    clearTimeout(state.pagePicker.rescanTimer);
+    state.pagePicker.rescanTimer = null;
+  }
+}
+
+function scheduleSameDocumentRescan(tabId) {
+  clearPendingPickerRescan();
+  state.pagePicker.rescanTimer = setTimeout(() => {
+    state.pagePicker.rescanTimer = null;
+    if (state.busy || !state.pagePicker.open) return;
+    if (state.activeTab?.id !== tabId || !isScriptablePageUrl(state.activeTab.url)) return;
+    void scanActivePage({ auto: Boolean(portForTab(tabId)) });
+  }, PICKER_RESCAN_DEBOUNCE_MS);
+}
+
 function revokePickerPreviews(items = state.pagePicker.items) {
   const urls = items.map((item) => item.safePreviewUrl).filter(Boolean);
   if (urls.length) void revokePreview(urls);
@@ -1780,6 +1804,7 @@ function resetPagePickerItems() {
   state.pagePicker.scanLimitReached = false;
   state.pagePicker.itemEls.clear();
   state.pagePicker.pendingIds.clear();
+  state.pagePicker.pendingPreviews.clear();
   els.pagePickerList?.replaceChildren();
 }
 
@@ -1790,6 +1815,7 @@ function renderPagePicker() {
   if (hideForVsco) {
     if (state.pagePicker.open) {
       state.pagePicker.open = false;
+      clearPendingPickerRescan();
       clearPageHighlight();
       resetPagePickerItems();
     }
@@ -1799,6 +1825,7 @@ function renderPagePicker() {
   const scriptable = isScriptablePageUrl(url);
   if (!scriptable && state.pagePicker.open) {
     state.pagePicker.open = false;
+    clearPendingPickerRescan();
     clearPageHighlight();
     resetPagePickerItems();
     announcePickerStatus('');
@@ -1877,6 +1904,16 @@ function renderPagePickerList() {
     btn.dataset.itemId = item.id;
     btn.classList.toggle('video', item.kind !== 'image');
     img.addEventListener('error', () => {
+      if (item.fallbackPreviewUrl && !item.fallbackUsed) {
+        const prev = item.safePreviewUrl;
+        item.fallbackUsed = true;
+        item.posterFailed = true;
+        item.safePreviewUrl = item.fallbackPreviewUrl;
+        if (prev) void revokePreview(prev);
+        img.src = item.fallbackPreviewUrl;
+        return;
+      }
+      item.posterFailed = true;
       if (img.hasAttribute('src')) img.removeAttribute('src');
     });
     if (item.safePreviewUrl) {
@@ -1895,6 +1932,33 @@ function renderPagePickerList() {
   if (focusedId) {
     state.pagePicker.itemEls.get(focusedId)?.btn?.focus({ preventScroll: true });
   }
+}
+
+function applyScanPreview(id, previewUrl) {
+  const item = findPickerItem(id);
+  const refs = state.pagePicker.itemEls.get(id);
+  if (!item || !refs?.img || refs.img.isConnected === false) return;
+  item.fallbackPreviewUrl = previewUrl;
+  if (!item.safePreviewUrl || item.posterFailed) {
+    const prev = item.safePreviewUrl;
+    item.fallbackUsed = true;
+    item.safePreviewUrl = previewUrl;
+    if (prev) void revokePreview(prev);
+    refs.img.src = previewUrl;
+  }
+}
+
+function handleScanPreview(port, msg) {
+  if (!state.pagePicker.open || msg.requestId !== state.pagePicker.scanRequestId) return;
+  const senderTabId = port.sender?.tab?.id;
+  const expectedTabId = state.pagePicker.scanning ? state.activeTab?.id : state.pagePicker.tabId;
+  if (expectedTabId != null && senderTabId != null && senderTabId !== expectedTabId) return;
+  if (!msg.id || typeof msg.previewUrl !== 'string' || !/^data:image\//i.test(msg.previewUrl)) return;
+  if (state.pagePicker.scanning) {
+    state.pagePicker.pendingPreviews.set(msg.id, msg.previewUrl);
+    return;
+  }
+  applyScanPreview(msg.id, msg.previewUrl);
 }
 
 async function handleScanResult(port, msg) {
@@ -1927,6 +1991,11 @@ async function handleScanResult(port, msg) {
   state.pagePicker.scanLimitReached = Boolean(msg.scanLimitReached);
   state.pagePicker.pendingIds.clear();
   renderPagePickerList();
+  if (state.pagePicker.pendingPreviews.size) {
+    const pending = [...state.pagePicker.pendingPreviews.entries()];
+    state.pagePicker.pendingPreviews.clear();
+    for (const [id, previewUrl] of pending) applyScanPreview(id, previewUrl);
+  }
   renderPagePicker();
 
   const count = state.pagePicker.items.length;
@@ -1944,6 +2013,7 @@ async function handleScanResult(port, msg) {
 }
 
 async function scanActivePage({ refresh: isRefresh = false, auto = false } = {}) {
+  clearPendingPickerRescan();
   const tab = state.activeTab;
   if (!tab || !isScriptablePageUrl(tab.url)) {
     renderPagePicker();
@@ -1955,6 +2025,7 @@ async function scanActivePage({ refresh: isRefresh = false, auto = false } = {})
   state.pagePicker.scanIsRefresh = isRefresh || (supersedesManual && state.pagePicker.scanIsRefresh);
   state.pagePicker.scanIsAuto = auto && !supersedesManual;
   state.pagePicker.scanning = true;
+  state.pagePicker.pendingPreviews.clear();
   renderPagePicker();
   if (!auto) {
     announcePickerStatus(isRefresh ? 'Refreshing list…' : 'Scanning page for images and videos…');
@@ -1990,6 +2061,7 @@ function setupPagePicker() {
     if (state.pagePicker.open) {
       void scanActivePage();
     } else {
+      clearPendingPickerRescan();
       clearPageHighlight();
       resetPagePickerItems();
       announcePickerStatus('');
@@ -1997,6 +2069,7 @@ function setupPagePicker() {
   });
   els.pagePickerRefresh?.addEventListener('click', () => {
     if (state.busy || state.pagePicker.scanning || !state.pagePicker.open) return;
+    clearPendingPickerRescan();
     clearPageHighlight();
     void scanActivePage({ refresh: true });
   });
@@ -2046,6 +2119,7 @@ function listenToTabs() {
   chrome.tabs.onHighlighted.addListener(({ windowId }) => inWindow(windowId) && scheduleRefresh());
   chrome.tabs.onActivated.addListener(({ tabId, windowId }) => {
     if (!inWindow(windowId)) return;
+    if (state.activeTab?.id !== tabId) clearPendingPickerRescan();
     injectCollector(tabId);
     scheduleRefresh();
   });
@@ -2068,18 +2142,27 @@ function listenToTabs() {
       state.activeTab = { id: tabId, url: tab.pendingUrl || tab.url || '' };
       const sameDocument = Boolean(portForTab(tabId));
       if (!sameDocument) {
+        clearPendingPickerRescan();
         clearPageHighlight(tabId);
         resetPagePickerItems();
       }
       renderPagePicker();
       if (!state.busy && state.pagePicker.open && isScriptablePageUrl(state.activeTab.url)) {
         if (change.status === 'complete' || tab.status === 'complete') {
-          void scanActivePage({ auto: sameDocument });
-        } else if (!sameDocument) {
-          state.pagePicker.scanRequestId = ++state.pagePicker.requestSeq;
-          state.pagePicker.scanning = true;
-          renderPagePicker();
-          announcePickerStatus('Loading page…');
+          if (sameDocument) {
+            scheduleSameDocumentRescan(tabId);
+          } else {
+            clearPendingPickerRescan();
+            void scanActivePage({ auto: false });
+          }
+        } else {
+          clearPendingPickerRescan();
+          if (!sameDocument) {
+            state.pagePicker.scanRequestId = ++state.pagePicker.requestSeq;
+            state.pagePicker.scanning = true;
+            renderPagePicker();
+            announcePickerStatus('Loading page…');
+          }
         }
       }
     }
