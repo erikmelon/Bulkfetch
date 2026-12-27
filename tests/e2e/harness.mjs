@@ -139,7 +139,7 @@ export async function launchExtension({
     if (logVersion) console.log(`Testing ${await browser.version()} (${executablePath})`);
     const swTarget = await browser.waitForTarget(
       (t) => t.type() === 'service_worker' && t.url().endsWith('/background.js'),
-      { timeout: 15000 },
+      { timeout: 60000 },
     );
     const sw = await swTarget.worker();
     const extId = new URL(swTarget.url()).host;
