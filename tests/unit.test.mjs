@@ -3271,8 +3271,8 @@ test('collect DOM: reuses decoded naturalWidth/naturalHeight and probes only the
   h.setElementsAtPoint(() => [single]);
   const pick1 = await h.pickElement(single);
   assert.equal(pick1.url, 'https://cdn.test/only.jpg');
-  assert.equal(pick1.width, 1200);
-  assert.equal(pick1.height, 900);
+  assert.equal('width' in pick1, false);
+  assert.equal('height' in pick1, false);
   assert.deepEqual(loadedUrls, []);
 
   // 6-width srcset with density-scaled DOM naturalWidth (e.g. 400 on 2x screen):
@@ -3285,8 +3285,6 @@ test('collect DOM: reuses decoded naturalWidth/naturalHeight and probes only the
   h.setElementsAtPoint(() => [resp]);
   const pick2 = await h.pickElement(resp);
   assert.equal(pick2.url, 'https://cdn.test/p-2048.jpg');
-  assert.equal(pick2.width, 2048);
-  assert.equal(pick2.height, 1536);
   assert.deepEqual(loadedUrls, ['https://cdn.test/p-2048.jpg']);
 
   // srcset image already showing the largest file (2048w) with density-scaled naturalWidth=400:
@@ -3300,8 +3298,6 @@ test('collect DOM: reuses decoded naturalWidth/naturalHeight and probes only the
   h.setElementsAtPoint(() => [hidpi]);
   const pick3 = await h.pickElement(hidpi);
   assert.equal(pick3.url, 'https://cdn.test/p-2048.jpg');
-  assert.equal(pick3.width, 2048);
-  assert.equal(pick3.height, 1536);
   assert.deepEqual(loadedUrls, ['https://cdn.test/p-2048.jpg']);
 
   // Slow image whose naturalWidth/naturalHeight appear before onload resolves early via polling.
@@ -3339,8 +3335,6 @@ test('collect DOM: reuses decoded naturalWidth/naturalHeight and probes only the
   assert.equal(h.posted.length, prevPosted + 1);
   const pick4 = h.posted.at(-1);
   assert.equal(pick4.url, 'https://cdn.test/slow.jpg');
-  assert.equal(pick4.width, 2000);
-  assert.equal(pick4.height, 1500);
   assert.equal(abortedIncomplete, true);
 });
 

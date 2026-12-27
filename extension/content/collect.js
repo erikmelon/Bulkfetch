@@ -1340,8 +1340,6 @@
       kind: hit.streamed ? 'streamed' : hit.video ? 'video' : 'image',
       audio: best.audio ?? null,
       url: best.url,
-      width: best.width,
-      height: best.height,
       // For a tile that can't play the file itself.
       shown: isVideo ? {
         still, duration: hit.el.duration, width: best.width || hit.el.videoWidth, height: best.height || hit.el.videoHeight,
