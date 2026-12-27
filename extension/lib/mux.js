@@ -37,6 +37,8 @@ export function joinTracks({ video, audio, fetchVideo, fetchAudio, signal }) {
     // moov at the end: the least memory (the file is written front to back).
     const output = new Output({ format: new Mp4OutputFormat({ fastStart: false }), target: new StreamTarget(writable) });
     try {
+      // Reads the start of both files at once. The conversions are still set up in turn, so the picture stays the first track.
+      await Promise.all([videoIn.getTracks(), audioIn.getTracks()]);
       const pictures = await Conversion.init({ input: videoIn, output, audio: { discard: true }, composable: true, showWarnings: false });
       const sound = await Conversion.init({ input: audioIn, output, video: { discard: true }, composable: true, showWarnings: false });
       if (!pictures.utilizedTracks.some((t) => t.isVideoTrack())) throw new Error('The video file has no picture');
