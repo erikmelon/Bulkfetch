@@ -200,7 +200,7 @@ try {
 
     const { clip } = await recordClips(browser, `${SITE}/page`, {
       clip: ['video/mp4;codecs=avc1.42E01E', 'video/webm;codecs=vp9', 'video/webm'],
-    }, { durationMs: 600 });
+    });
     playableVideo = { type: clip.mimeType.split(';')[0], body: clip.buffer };
     for (const k of Object.keys(asked)) delete asked[k];
     cookiesSeen.length = 0;
