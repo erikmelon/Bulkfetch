@@ -4,7 +4,7 @@ import {
 } from '../lib/naming.js';
 import { loadTabImage, loadImageUrl, loadVideoParts } from '../lib/loader.js';
 import { isAllowedCollectUrl, isScriptablePageUrl } from '../lib/collect-url.js';
-import { previewAddress } from '../lib/preview.js';
+import { pickerPreviewUrl } from '../lib/preview.js';
 import { joinTracks } from '../lib/mux.js';
 import { extensionFor, resolveType } from '../lib/imagetype.js';
 import * as folder from '../lib/folder.js';
@@ -166,6 +166,7 @@ const state = {
     open: false,
     scanning: false,
     tabId: null,
+    tabUrl: '',
     items: [],
     total: 0,
     truncated: false,
@@ -1767,6 +1768,7 @@ function clearPageHighlight(tabId = state.pagePicker.tabId) {
 }
 
 function resetPagePickerItems() {
+  state.pagePicker.tabUrl = '';
   state.pagePicker.items = [];
   state.pagePicker.total = 0;
   state.pagePicker.truncated = false;
@@ -1872,10 +1874,8 @@ function renderPagePickerList() {
     img.addEventListener('error', () => {
       if (img.hasAttribute('src')) img.removeAttribute('src');
     });
-    if (item.previewUrl) {
-      img.src = /^https?:\/\//i.test(item.previewUrl)
-        ? previewAddress(item.previewUrl, false)
-        : item.previewUrl;
+    if (item.safePreviewUrl) {
+      img.src = item.safePreviewUrl;
     } else {
       img.removeAttribute('src');
     }
@@ -1892,13 +1892,25 @@ function renderPagePickerList() {
   }
 }
 
-function handleScanResult(port, msg) {
+async function handleScanResult(port, msg) {
   if (msg.requestId !== state.pagePicker.scanRequestId || !state.pagePicker.open) return;
+  const requestId = msg.requestId;
+  const tabId = port.sender?.tab?.id ?? state.activeTab?.id ?? null;
+  const tabUrl = port.sender?.tab?.url || state.activeTab?.url || '';
+  const rawItems = Array.isArray(msg.items) ? msg.items : [];
+  const safePreviewUrls = await Promise.all(
+    rawItems.map((item) => pickerPreviewUrl(item.previewUrl, tabUrl)),
+  );
+  if (requestId !== state.pagePicker.scanRequestId || !state.pagePicker.open) return;
   const prevCount = state.pagePicker.items.length;
   const prevTotal = state.pagePicker.total;
   state.pagePicker.scanning = false;
-  state.pagePicker.tabId = port.sender?.tab?.id ?? state.activeTab?.id ?? null;
-  state.pagePicker.items = Array.isArray(msg.items) ? msg.items : [];
+  state.pagePicker.tabId = tabId;
+  state.pagePicker.tabUrl = tabUrl;
+  state.pagePicker.items = rawItems.map((item, i) => ({
+    ...item,
+    safePreviewUrl: safePreviewUrls[i],
+  }));
   state.pagePicker.total = Number(msg.total) || state.pagePicker.items.length;
   state.pagePicker.truncated = Boolean(msg.truncated);
   state.pagePicker.scanLimitReached = Boolean(msg.scanLimitReached);
