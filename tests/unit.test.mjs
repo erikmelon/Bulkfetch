@@ -6054,6 +6054,13 @@ test('sidepanel: scan-preview updates thumbnails in place, ignores stale/disconn
   });
 });
 
+test('sidepanel: Pick from page starts disabled, so a click before the panel is ready is not lost', () => {
+  const html = readFileSync(new URL('../extension/sidepanel/sidepanel.html', import.meta.url), 'utf8');
+  const button = /<button[^>]*\bid="page-picker-toggle"[^>]*>/.exec(html)?.[0];
+  assert.ok(button, 'the Pick from page button is in sidepanel.html');
+  assert.match(button, /\sdisabled(?=[\s>])/);
+});
+
 test('sidepanel: scan-preview arriving before list renders is queued and applied after renderPagePickerList', async () => {
   await withSidepanelPickerHarness('picker-preview-before-list', async ({
     byId, portMessages, emitPort, removedSessionKeys, setSessionSetGate,
