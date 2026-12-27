@@ -36,7 +36,7 @@ node tools/check-guardrails.mjs
 
 ## Changelog
 
-- **Leave `CHANGELOG.md` alone unless you are making a release.** Open pull requests that each add an entry conflict with one another. If users will notice your change, write the entry under **Changelog entry** in the pull request description instead.
+- **Leave `CHANGELOG.md` alone unless you are making a release.** Open pull requests that each add an entry conflict with one another. If users will notice your change, or it makes the extension safer, write the entry under **Changelog entry** in the pull request description instead. For a security fix, say in plain words what is safer now, without steps for exploiting the old behavior.
 - Do not change `version` in `extension/manifest.json` unless you are making a release.
 - **When making a release,** collect the entries from the pull requests merged since the last version, together with anything under `## Unreleased`.
 - When `version` in `extension/manifest.json` is bumped, add a matching heading at the top of `CHANGELOG.md` in the same commit using the format `## X.Y.Z — YYYY-MM-DD`. A unit test verifies this.
