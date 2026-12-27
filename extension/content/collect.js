@@ -1026,7 +1026,7 @@
           const poster = absUrl(rawPoster, base);
           if (isAllowedCollectUrl(poster, pageUrl)) previewUrl = poster;
         }
-        if (!previewUrl) pendingStills.push({ id, el, inViewport });
+        pendingStills.push({ id, el, inViewport, hasPoster: Boolean(previewUrl) });
       }
       const width = el instanceof HTMLImageElement
         ? (el.naturalWidth || Math.round(r.width))
@@ -1164,7 +1164,7 @@
   }
 
   const STILL_SIZE = 320;
-  const STILL_DEFER_MAX = 20;
+  const STILL_DEFER_MAX = SCAN_MAX_ITEMS;
   let stillBatchSeq = 0;
   let cancelStillWait = null;
 
@@ -1248,13 +1248,15 @@
     }
   }
 
-  /** Captures fallback stills one at a time off the synchronous scan path, prioritizing viewport videos. */
+  /** Captures fallback stills one at a time off the synchronous scan path, prioritizing viewport and posterless videos. */
   async function captureDeferredStills(entries, requestId) {
     if (!entries.length) return;
     const batchId = ++stillBatchSeq;
     const prioritized = [
-      ...entries.filter((entry) => entry.inViewport),
-      ...entries.filter((entry) => !entry.inViewport),
+      ...entries.filter((entry) => entry.inViewport && !entry.hasPoster),
+      ...entries.filter((entry) => entry.inViewport && entry.hasPoster),
+      ...entries.filter((entry) => !entry.inViewport && !entry.hasPoster),
+      ...entries.filter((entry) => !entry.inViewport && entry.hasPoster),
     ].slice(0, STILL_DEFER_MAX);
 
     for (const { id, el } of prioritized) {

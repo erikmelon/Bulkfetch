@@ -4903,17 +4903,18 @@ test('collect protocol: scan-page prefers validated el.poster, defers posterless
   assert.equal(byName.get('viewport-1').previewUrl, '');
   assert.equal(byName.get('offscreen-0').previewUrl, '');
 
-  // 2. Async deferred stills prioritize inViewport videos, skip poster videos, survive errors/null blobs, and respect cap (20).
+  // 2. Async deferred stills prioritize viewport posterless videos, also send fallback stills for poster videos, survive errors/null blobs, and do not stop at 20 (cap is 60).
   await flushAllTimers();
   assert.equal(toDataURLCalls, 0, 'deferred stills should use toBlob rather than synchronous toDataURL');
-  assert.equal(toBlobCalls, 20, 'deferred still batch should be capped to 20 posterless videos');
-  assert.ok(!drawnVideos.includes('poster-vid'), 'video with valid poster must skip canvas capture');
+  assert.equal(toBlobCalls, 28, 'deferred still batch should process all 28 videos (up to 60) instead of stopping at 20');
+  assert.ok(drawnVideos.includes('poster-vid'), 'video with valid poster still gets a deferred fallback still in case its poster fails to load');
   const previews1 = posted.filter((m) => m.type === 'scan-preview' && m.requestId === 1);
-  // 20 attempted minus tainted-vid and null-blob-vid = 18 posted previews
-  assert.equal(previews1.length, 18);
+  // 28 attempted minus tainted-vid and null-blob-vid = 26 posted previews
+  assert.equal(previews1.length, 26);
   assert.equal(previews1[0].previewUrl, 'data:image/jpeg;base64,BLOB_bad-poster-vid');
   assert.equal(previews1[1].previewUrl, 'data:image/jpeg;base64,BLOB_viewport-1');
-  assert.equal(previews1[2].previewUrl, 'data:image/jpeg;base64,BLOB_offscreen-0');
+  assert.equal(previews1[2].previewUrl, 'data:image/jpeg;base64,BLOB_poster-vid');
+  assert.equal(previews1[3].previewUrl, 'data:image/jpeg;base64,BLOB_offscreen-0');
 
   // 3. Newer scan-page cancels in-flight deferred still batch so stale requestId updates stop immediately.
   posted.length = 0;
@@ -4926,7 +4927,7 @@ test('collect protocol: scan-page prefers validated el.poster, defers posterless
   const afterCancelReq2 = posted.filter((m) => m.type === 'scan-preview' && m.requestId === 2).length;
   const req3Previews = posted.filter((m) => m.type === 'scan-preview' && m.requestId === 3).length;
   assert.equal(afterCancelReq2, 1, 'stale batch must not post any previews after a newer scan-page arrives');
-  assert.equal(req3Previews, 18, 'newer scan-page batch completes normally');
+  assert.equal(req3Previews, 26, 'newer scan-page batch completes normally');
 
   // 4. Disconnecting the port aborts any pending deferred still batch.
   posted.length = 0;
@@ -5178,31 +5179,52 @@ test('sidepanel: scan-preview updates thumbnails in place, ignores stale/disconn
     const firstScan = portMessages.find((m) => m.type === 'scan-page');
     assert.ok(firstScan, 'opening picker sends scan-page');
 
-    // Deliver scan-result with one posterless video.
+    // Deliver scan-result with a posterless video and two poster videos (for fallback-before-error and fallback-after-error checks).
     emitPort({
       type: 'scan-result',
       requestId: firstScan.requestId,
       items: [
         { id: 'page-item-1', kind: 'video', previewUrl: '', name: 'Clip 1', accessibleLabel: 'Clip 1', width: 640, height: 360, inViewport: true, picked: false, badge: '', pickedUrl: '', candidateUrls: ['https://cdn.example/c1.mp4'] },
+        { id: 'page-item-2', kind: 'video', previewUrl: 'https://cdn.example/poster-a.jpg', name: 'Clip 2', accessibleLabel: 'Clip 2', width: 640, height: 360, inViewport: true, picked: false, badge: '', pickedUrl: '', candidateUrls: ['https://cdn.example/c2.mp4'] },
+        { id: 'page-item-3', kind: 'video', previewUrl: 'https://cdn.example/poster-b.jpg', name: 'Clip 3', accessibleLabel: 'Clip 3', width: 640, height: 360, inViewport: true, picked: false, badge: '', pickedUrl: '', candidateUrls: ['https://cdn.example/c3.mp4'] },
       ],
-      total: 1,
+      total: 3,
       truncated: false,
       scanLimitReached: false,
     });
+    await sleepMs(10);
     const listEl = byId.get('page-picker-list');
-    assert.equal(listEl.children.length, 1);
+    assert.equal(listEl.children.length, 3);
     const liBefore = listEl.children[0];
     const imgEl = liBefore.querySelector('img');
+    const posterImgA = listEl.children[1].querySelector('img');
+    const posterImgB = listEl.children[2].querySelector('img');
     assert.equal(imgEl.hasAttribute('src'), false, 'posterless video starts without img src');
+    const initialPosterSrcA = posterImgA.src;
+    const initialPosterSrcB = posterImgB.src;
+    assert.ok(initialPosterSrcA && !/^data:/i.test(initialPosterSrcA), 'poster video starts with poster src');
 
-    // Stale requestId preview update is ignored.
+    // Stale requestId and non-data: URLs in scan-preview are ignored.
     emitPort({ type: 'scan-preview', requestId: firstScan.requestId + 99, id: 'page-item-1', previewUrl: 'data:image/jpeg;base64,STALE' });
-    assert.equal(imgEl.hasAttribute('src'), false, 'stale requestId scan-preview must be ignored');
+    emitPort({ type: 'scan-preview', requestId: firstScan.requestId, id: 'page-item-1', previewUrl: 'https://cdn.example/not-allowed-in-scan-preview.jpg' });
+    assert.equal(imgEl.hasAttribute('src'), false, 'stale requestId and http(s) scan-preview must be ignored');
 
     // Matching requestId updates img.src in place without re-rendering list.
     emitPort({ type: 'scan-preview', requestId: firstScan.requestId, id: 'page-item-1', previewUrl: 'data:image/jpeg;base64,FRESH' });
     assert.equal(listEl.children[0], liBefore, 'scan-preview updates img in place without replacing li');
     assert.equal(imgEl.src, 'data:image/jpeg;base64,FRESH');
+
+    // Poster video Case A: poster fails BEFORE scan-preview arrives -> removes src, then applies fallback still when it arrives.
+    posterImgA.dispatchEvent({ type: 'error' });
+    assert.equal(posterImgA.hasAttribute('src'), false, 'failed poster removes src before fallback arrives');
+    emitPort({ type: 'scan-preview', requestId: firstScan.requestId, id: 'page-item-2', previewUrl: 'data:image/jpeg;base64,FALLBACK_A' });
+    assert.equal(posterImgA.src, 'data:image/jpeg;base64,FALLBACK_A', 'fallback still applies when poster already failed');
+
+    // Poster video Case B: scan-preview arrives BEFORE poster fails -> keeps poster until error, then switches to fallback still.
+    emitPort({ type: 'scan-preview', requestId: firstScan.requestId, id: 'page-item-3', previewUrl: 'data:image/jpeg;base64,FALLBACK_B' });
+    assert.equal(posterImgB.src, initialPosterSrcB, 'scan-preview must not overwrite a loading/loaded poster');
+    posterImgB.dispatchEvent({ type: 'error' });
+    assert.equal(posterImgB.src, 'data:image/jpeg;base64,FALLBACK_B', 'poster error switches to stored fallback still');
 
     // Disconnected img element is ignored.
     imgEl.isConnected = false;

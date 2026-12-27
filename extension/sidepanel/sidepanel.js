@@ -1895,6 +1895,14 @@ function renderPagePickerList() {
     btn.classList.toggle('video', item.kind !== 'image');
     btn.setAttribute('aria-label', item.accessibleLabel || item.name);
     img.addEventListener('error', () => {
+      if (item.fallbackPreviewUrl && !item.fallbackUsed) {
+        item.fallbackUsed = true;
+        item.posterFailed = true;
+        item.previewUrl = item.fallbackPreviewUrl;
+        img.src = item.fallbackPreviewUrl;
+        return;
+      }
+      item.posterFailed = true;
       if (img.hasAttribute('src')) img.removeAttribute('src');
     });
     if (item.previewUrl) {
@@ -1921,16 +1929,16 @@ function handleScanPreview(port, msg) {
   if (!state.pagePicker.open || msg.requestId !== state.pagePicker.scanRequestId) return;
   const senderTabId = port.sender?.tab?.id;
   if (state.pagePicker.tabId != null && senderTabId != null && senderTabId !== state.pagePicker.tabId) return;
-  if (!msg.id || typeof msg.previewUrl !== 'string' || !msg.previewUrl) return;
-  const isDataImage = /^data:image\//i.test(msg.previewUrl);
-  const isHttp = /^https?:\/\//i.test(msg.previewUrl);
-  if (!isDataImage && !isHttp) return;
-  if (isHttp && !isAllowedCollectUrl(msg.previewUrl, port.sender?.tab?.url || state.activeTab?.url)) return;
+  if (!msg.id || typeof msg.previewUrl !== 'string' || !/^data:image\//i.test(msg.previewUrl)) return;
   const item = findPickerItem(msg.id);
   const refs = state.pagePicker.itemEls.get(msg.id);
   if (!item || !refs?.img || refs.img.isConnected === false) return;
-  item.previewUrl = msg.previewUrl;
-  refs.img.src = isHttp ? previewAddress(msg.previewUrl, false) : msg.previewUrl;
+  item.fallbackPreviewUrl = msg.previewUrl;
+  if (!item.previewUrl || item.posterFailed) {
+    item.fallbackUsed = true;
+    item.previewUrl = msg.previewUrl;
+    refs.img.src = msg.previewUrl;
+  }
 }
 
 function handleScanResult(port, msg) {

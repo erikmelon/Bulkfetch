@@ -96,6 +96,7 @@ const videoPreviewsHtml = () => `<!doctype html><html lang="en"><head><title>Vid
   video { width: 320px; height: 180px; background: #111; display: block; }
 </style></head><body>
   <video id="poster-video" aria-label="Poster clip" poster="${IMG}/img/bg.png" muted playsinline></video>
+  <video id="missing-poster-video" aria-label="Missing poster clip" poster="${IMG}/img/missing-404.png" muted playsinline></video>
   <video id="posterless-video" aria-label="Posterless clip" muted playsinline></video>
 <script>
   function makeStream(color) {
@@ -111,9 +112,33 @@ const videoPreviewsHtml = () => `<!doctype html><html lang="en"><head><title>Vid
   const v1 = document.getElementById('poster-video');
   v1.srcObject = makeStream('#8e44ad');
   v1.play().catch(() => {});
-  const v2 = document.getElementById('posterless-video');
-  v2.srcObject = makeStream('#e67e22');
+  const v2 = document.getElementById('missing-poster-video');
+  v2.srcObject = makeStream('#16a085');
   v2.play().catch(() => {});
+  const v3 = document.getElementById('posterless-video');
+  v3.srcObject = makeStream('#e67e22');
+  v3.play().catch(() => {});
+</script>
+</body></html>`;
+
+const manyVideosHtml = () => `<!doctype html><html lang="en"><head><title>Many Videos Page</title><style>
+  body { margin: 0; padding: 16px; display: grid; grid-template-columns: repeat(5, 120px); gap: 8px; }
+  video { width: 120px; height: 68px; background: #111; display: block; }
+</style></head><body>
+  ${Array.from({ length: 25 }, (_, i) => `<video id="clip-${i + 1}" aria-label="Many clip ${i + 1}" muted playsinline></video>`).join('\n  ')}
+<script>
+  const c = document.createElement('canvas');
+  c.width = 120; c.height = 68;
+  const g = c.getContext('2d');
+  g.fillStyle = '#2980b9';
+  g.fillRect(0, 0, 120, 68);
+  g.fillStyle = '#fff';
+  g.fillRect(30, 14, 60, 40);
+  const stream = c.captureStream(5);
+  for (const v of document.querySelectorAll('video')) {
+    v.srcObject = stream;
+    v.play().catch(() => {});
+  }
 </script>
 </body></html>`;
 
@@ -154,6 +179,10 @@ const server = http.createServer((req, res) => {
   if (u.pathname === '/videos-page') {
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
     return res.end(videoPreviewsHtml());
+  }
+  if (u.pathname === '/many-videos-page') {
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+    return res.end(manyVideosHtml());
   }
   res.writeHead(404, { 'content-type': 'text/plain' });
   res.end('not found');
@@ -480,32 +509,70 @@ try {
     statusChangesDuringScroll.length === 0,
     JSON.stringify(statusChangesDuringScroll));
 
-  // Video poster preference and asynchronous deferred still capture for posterless videos.
+  // Video poster preference, fallback still on missing (404) poster, and deferred still capture for posterless videos.
   await site.goto(`${SITE}/videos-page`, { waitUntil: 'load' });
   await site.waitForFunction(() => {
     const v1 = document.getElementById('poster-video');
-    const v2 = document.getElementById('posterless-video');
-    return v1?.videoWidth > 0 && v2?.videoWidth > 0;
+    const v2 = document.getElementById('missing-poster-video');
+    const v3 = document.getElementById('posterless-video');
+    return v1?.videoWidth > 0 && v2?.videoWidth > 0 && v3?.videoWidth > 0;
   }, { timeout: 10000 });
   await panel.waitForFunction(() => {
     const btns = [...document.querySelectorAll('#page-picker-list .picker-item-btn')];
-    if (btns.length !== 2) return false;
-    const posterImg = btns[0].querySelector('img');
-    const deferredImg = btns[1].querySelector('img');
-    return Boolean(posterImg?.getAttribute('src')) && /^data:image\/jpeg;base64,/i.test(deferredImg?.getAttribute('src') || '');
+    if (btns.length !== 3) return false;
+    const imgs = btns.map((b) => b.querySelector('img'));
+    return imgs[0]?.complete && imgs[0]?.naturalWidth > 0
+      && /^data:image\/jpeg;base64,/i.test(imgs[1]?.getAttribute('src') || '') && imgs[1]?.complete && imgs[1]?.naturalWidth > 0
+      && /^data:image\/jpeg;base64,/i.test(imgs[2]?.getAttribute('src') || '') && imgs[2]?.complete && imgs[2]?.naturalWidth > 0;
   }, { timeout: 10000 }).catch(() => {});
-  const videoPreviewItems = await panel.$$eval('#page-picker-list .picker-item-btn', (els) => els.map((e) => ({
-    name: e.querySelector('.picker-name')?.textContent || '',
-    src: e.querySelector('img')?.getAttribute('src') || '',
-  })));
-  check('video with poster uses poster URL while posterless video receives deferred JPEG still preview',
-    videoPreviewItems.length === 2
+  const videoPreviewItems = await panel.$$eval('#page-picker-list .picker-item-btn', (els) => els.map((e) => {
+    const img = e.querySelector('img');
+    return {
+      name: e.querySelector('.picker-name')?.textContent || '',
+      src: img?.getAttribute('src') || '',
+      loaded: Boolean(img?.complete && img?.naturalWidth > 0),
+    };
+  }));
+  check('video with poster loads poster thumbnail while posterless video receives deferred JPEG still preview',
+    videoPreviewItems.length === 3
       && videoPreviewItems[0].name === 'Poster clip'
-      && /bg\.png/.test(decodeURIComponent(videoPreviewItems[0].src))
+      && videoPreviewItems[0].loaded
       && !/^data:/i.test(videoPreviewItems[0].src)
-      && videoPreviewItems[1].name === 'Posterless clip'
-      && /^data:image\/jpeg;base64,/i.test(videoPreviewItems[1].src),
+      && videoPreviewItems[2].name === 'Posterless clip'
+      && videoPreviewItems[2].loaded
+      && /^data:image\/jpeg;base64,/i.test(videoPreviewItems[2].src),
     JSON.stringify(videoPreviewItems));
+  check('video whose poster returns 404 falls back to a deferred JPEG still thumbnail',
+    videoPreviewItems.length === 3
+      && videoPreviewItems[1].name === 'Missing poster clip'
+      && videoPreviewItems[1].loaded
+      && /^data:image\/jpeg;base64,/i.test(videoPreviewItems[1].src),
+    JSON.stringify(videoPreviewItems[1]));
+
+  // More than 20 videos without a poster all receive deferred JPEG still thumbnails.
+  await site.goto(`${SITE}/many-videos-page`, { waitUntil: 'load' });
+  await site.waitForFunction(() => {
+    const vids = [...document.querySelectorAll('video')];
+    return vids.length === 25 && vids.every((v) => v.videoWidth > 0);
+  }, { timeout: 10000 });
+  await panel.waitForFunction(() => {
+    const btns = [...document.querySelectorAll('#page-picker-list .picker-item-btn')];
+    return btns.length === 25 && btns.every((b) => {
+      const img = b.querySelector('img');
+      return /^data:image\/jpeg;base64,/i.test(img?.getAttribute('src') || '') && img?.complete && img?.naturalWidth > 0;
+    });
+  }, { timeout: 15000 }).catch(() => {});
+  const manyVideoThumbs = await panel.$$eval('#page-picker-list .picker-item-btn', (els) => els.map((e) => {
+    const img = e.querySelector('img');
+    return {
+      isDataJpeg: /^data:image\/jpeg;base64,/i.test(img?.getAttribute('src') || ''),
+      loaded: Boolean(img?.complete && img?.naturalWidth > 0),
+    };
+  }));
+  const loadedManyCount = manyVideoThumbs.filter((x) => x.isDataJpeg && x.loaded).length;
+  check('more than 20 posterless videos all receive deferred JPEG still thumbnails',
+    manyVideoThumbs.length === 25 && loadedManyCount === 25,
+    `total=${manyVideoThumbs.length} loaded=${loadedManyCount}`);
 
   // Unscriptable page (chrome://version) disables Pick from page and explains why in plain text.
   await sw.evaluate(async (winId) => {
