@@ -2,11 +2,11 @@
 
 ## Supported versions
 
-Security fixes are applied to the latest release on the `main` branch.
+Security fixes are applied to the [latest release](https://github.com/erikmelon/Bulkfetch/releases/latest).
 
 | Version | Supported |
 | ------- | --------- |
-| Latest release (`main`) | Yes |
+| Latest release | Yes |
 | Older releases | No |
 
 ## Reporting a vulnerability

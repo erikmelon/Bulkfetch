@@ -1,0 +1,30 @@
+name: Shared files
+
+# Shows when an older open pull request changes the same code files (see CONTRIBUTING.md).
+# Merging the older one doesn't start this again: run it again from the pull request's checks.
+on: pull_request
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: shared-files-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  shared-files:
+    name: No shared code files
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          NUMBER: ${{ github.event.pull_request.number }}
+        run: node tools/check-shared-files.mjs "$NUMBER"
