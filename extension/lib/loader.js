@@ -11,7 +11,7 @@
 
 import { extensionFor, isImageMime, isVideoMime, normalizeMime, resolveType } from './imagetype.js';
 import { peekBytes, bodySize } from './stream.js';
-import { tabFetch } from './tabfetch.js';
+import { isUsableTab, originOf, tabFetch } from './tabfetch.js';
 import { isAllowedCollectUrl, isLocalPage } from './collect-url.js';
 import { previewAddress, revokePreview } from './preview.js';
 
@@ -289,15 +289,6 @@ async function decodeTabDataUrl(dataUrl, fallbackMime) {
   return notImage(type.mime);
 }
 
-function originOf(url) {
-  try {
-    const origin = new URL(url).origin;
-    return origin && origin !== 'null' ? origin : '';
-  } catch {
-    return '';
-  }
-}
-
 /**
  * Runs inside the tab. Must be self-contained: it is serialized and injected.
  * Verifies the tab is still on `expectedOrigin` (or `expectedUrl` for opaque-origin
@@ -346,11 +337,10 @@ async function runInTab(tabId, { url = null, expectedOrigin = '', expectedUrl = 
   if (url != null ? !expectedOrigin : (!expectedOrigin && !expectedUrl)) return null;
   try {
     const tab = await chrome.tabs.get(tabId);
-    if (!tab || tab.discarded || tab.frozen) return null;
     if (expectedOrigin) {
-      if (originOf(tab.url) !== expectedOrigin) return null;
-      if (tab.pendingUrl && originOf(tab.pendingUrl) !== expectedOrigin) return null;
+      if (!isUsableTab(tab, expectedOrigin)) return null;
     } else {
+      if (!tab || tab.discarded || tab.frozen) return null;
       if (tab.url !== expectedUrl) return null;
       if (tab.pendingUrl && tab.pendingUrl !== expectedUrl) return null;
     }
