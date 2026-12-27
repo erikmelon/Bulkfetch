@@ -176,6 +176,20 @@ const onePage = () => `<!doctype html><html><head><title>One reel</title>${STYLE
 </script></body></html>`;
 // Wraps fetch itself after the hook, as error-reporting scripts do.
 const streamsPage = () => '<!doctype html><title>Streams</title><script>const f = window.fetch; window.fetch = (...a) => f(...a);</script>';
+// Its own security policy blocks its requests to other sites, and asks for a report of each one.
+const strictPage = () => `<!doctype html><title>Strict</title><script>
+  let told = 0;
+  document.addEventListener('securitypolicyviolation', () => { told++; });
+  window.sendBlocked = (n) => new Promise((resolve) => {
+    told = 0;
+    const x = new XMLHttpRequest();
+    x.open('POST', '${MED}/elsewhere?n=' + n);
+    x.onloadend = () => setTimeout(() => resolve(told), 100);
+    x.send('hello');
+  });
+</script>`;
+/** Requests the strict page's policy blocked, as Chrome reported them to the site. */
+const policyReports = [];
 function handle(req, res) {
   const u = new URL(req.url, 'http://x');
   const send = (status, type, body) => { res.writeHead(status, { 'content-type': type, 'access-control-allow-origin': '*' }); res.end(body); };
@@ -198,6 +212,16 @@ function handle(req, res) {
   if (u.pathname === '/api/stream') return endless(req, res, 'text/plain');
   if (u.pathname === '/api/events') return endless(req, res, 'text/event-stream');
   if (u.pathname === '/streams') return send(200, 'text/html; charset=utf-8', streamsPage());
+  if (u.pathname === '/strict') {
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'content-security-policy': "default-src 'self' 'unsafe-inline'; report-uri /policy-report" });
+    return res.end(strictPage());
+  }
+  if (u.pathname === '/policy-report') {
+    let body = '';
+    req.on('data', (c) => { body += c; });
+    req.on('end', () => { policyReports.push(JSON.parse(body)['csp-report']['blocked-uri']); send(200, 'text/plain', 'ok'); });
+    return;
+  }
   if (u.pathname === '/late') return send(200, 'text/html; charset=utf-8', latePage());
   // With another reel of the same length that isn't on the page.
   if (u.pathname === '/api/late') return send(200, 'application/json', igData(igMedia('ReelLLL9', 'L', { w: 640, h: 360 }), igMedia('ReelVVV7', 'V', { w: 640, h: 360 })));
@@ -576,10 +600,27 @@ try {
     await chrome.tabs.update(tab.id, { active: true });
   }, windowId);
   await collectorOn(site);
+  // Chrome tells a page nothing about a request its policy blocked when an extension's code sent it.
+  const strictTab = await (async () => {
+    await sw.evaluate((w, u) => chrome.tabs.create({ windowId: w, url: u, active: false }), windowId, `${SITE}/strict`);
+    return (await browser.waitForTarget((t) => t.url() === `${SITE}/strict`)).page();
+  })();
+  await strictTab.waitForFunction(() => !!window.sendBlocked, { polling: 50 });
+  const toldOfBlock = async (n) => {
+    const told = await strictTab.evaluate((x) => window.sendBlocked(x), n);
+    for (let i = 0; i < 30 && !policyReports.some((r) => r.endsWith(`?n=${n}`)); i++) await sleep(100);
+    const reported = policyReports.filter((r) => r.endsWith(`?n=${n}`)).length;
+    return { ok: told === 1 && reported === 1, detail: `${told} event(s), ${reported} report(s)` };
+  };
+  const hooked = await strictTab.evaluate(() => !!window[Symbol.for('tid-video-data')]);
+  const whileOpen = await toldOfBlock(1);
+  check('a page with the hook, and its site, are still told when the page\'s own policy blocks a request', hooked && whileOpen.ok, `hook ${hooked}, ${whileOpen.detail}`);
   await sleep(500);
   await panel.close();
   await sleep(1000);
-  check('closing the panel restores the page\'s own response reading', await plainTab.evaluate(() => String(Response.prototype.text).includes('[native code]') && String(XMLHttpRequest.prototype.send).includes('[native code]')));
+  check('closing the panel restores the page\'s own response reading', await plainTab.evaluate(() => String(Response.prototype.text).includes('[native code]') && ['open', 'send'].every((name) => String(XMLHttpRequest.prototype[name]).includes('[native code]'))));
+  const afterClose = await toldOfBlock(2);
+  check('… and so is a background tab that was open when the panel closed', afterClose.ok, afterClose.detail);
   await site.evaluate(async () => {
     const r = await fetch('/api/stream?id=wrapped');
     const reader = r.body.getReader();
