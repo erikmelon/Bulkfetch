@@ -1083,6 +1083,216 @@ test('video data: damaged bitrateInfo entries are skipped without losing the goo
   assert.equal(l.reps.length, 0);
 });
 
+const VIDEODATA_SRC = readFileSync(new URL('../extension/content/videodata.js', import.meta.url), 'utf8');
+function createVideoDataPageHarness() {
+  const listeners = new Map();
+  let lastAnswer = null;
+  let stringifyCalls = 0;
+  class FakeEvent {
+    constructor(type, init = {}) { this.type = type; this.detail = init.detail; }
+  }
+  class FakeResponse {
+    constructor(url, { text = '', json = null } = {}) { this.url = url; this._text = text; this._json = json; }
+  }
+  FakeResponse.prototype.text = async function text() { return this._text; };
+  FakeResponse.prototype.json = async function json() { return this._json; };
+  class FakeXHR {
+    constructor() { this._load = []; this.responseType = ''; this.responseText = ''; this.response = null; this.responseURL = ''; }
+    addEventListener(type, fn) { if (type === 'load') this._load.push(fn); }
+    send() {}
+    fireLoad() { for (const fn of this._load) fn.call(this); }
+  }
+  const trackedJson = {
+    parse: JSON.parse,
+    stringify(...args) {
+      stringifyCalls++;
+      return JSON.stringify(...args);
+    },
+  };
+  const win = {
+    URL,
+    URLSearchParams,
+    JSON: trackedJson,
+    performance: { now: () => 1000, getEntriesByType: () => [] },
+    Response: FakeResponse,
+    XMLHttpRequest: FakeXHR,
+    CustomEvent: FakeEvent,
+    document: { scripts: [], baseURI: 'https://site.test/' },
+    addEventListener(type, fn) {
+      if (!listeners.has(type)) listeners.set(type, new Set());
+      listeners.get(type).add(fn);
+    },
+    removeEventListener(type, fn) { listeners.get(type)?.delete(fn); },
+    dispatchEvent(ev) {
+      if (ev.type === 'tid-video-answer') lastAnswer = JSON.parse(ev.detail);
+      for (const fn of listeners.get(ev.type) ?? []) fn(ev);
+    },
+  };
+  win.window = win;
+  vm.runInNewContext(VIDEODATA_SRC, win);
+  return {
+    FakeResponse,
+    FakeXHR,
+    getStringifyCalls: () => stringifyCalls,
+    resetStringifyCalls: () => { stringifyCalls = 0; },
+    query(q) {
+      lastAnswer = null;
+      win.dispatchEvent(new FakeEvent('tid-video-query', { detail: JSON.stringify(q) }));
+      return lastAnswer;
+    },
+    stop() { win.dispatchEvent(new FakeEvent('tid-video-stop')); },
+  };
+}
+
+test('video data: XHR responseType=json walks parsed objects directly without JSON.stringify and matches listsFromText', () => {
+  const h = createVideoDataPageHarness();
+  const payload = {
+    data: {
+      connection: {
+        edges: [{ node: { media: igMedia('ReelXHR1', 11.113, 'x1') } }],
+      },
+      alt: {
+        code: 'PostXHR2',
+        video_duration: 9.5,
+        items: [
+          { base_url: `${CDN}/x2_v.mp4`, width: 1440, height: 2560, bandwidth: 3000000, mime_type: 'video/mp4' },
+          { base_url: `${CDN}/x2_a.mp4`, bandwidth: 96000, mime_type: 'audio/mp4' },
+        ],
+      },
+      tt: { itemList: [ttPost(POST_ID, [ttFile('xhrtt', 576, 1024, 5000)])] },
+    },
+  };
+
+  h.resetStringifyCalls();
+  const xhr = new h.FakeXHR();
+  xhr.responseType = 'json';
+  xhr.responseURL = 'https://site.test/api/feed';
+  xhr.response = payload;
+  xhr.send();
+  xhr.fireLoad();
+  assert.equal(h.getStringifyCalls(), 0, 'onXhrLoad must not call JSON.stringify on responseType=json');
+
+  const expectedLists = plain(listsFromText(JSON.stringify(payload), 'https://site.test/api/feed'));
+  const expectedMpd = plain(bestParts(matchVideo(expectedLists, { duration: 11.113, own: ['ReelXHR1'] })));
+  const expectedBaseUrl = plain(bestParts(matchVideo(expectedLists, { duration: 9.5, own: ['PostXHR2'] })));
+  const expectedTt = plain(bestParts(matchVideo(expectedLists, { duration: 62.9, player: [POST_ID] })));
+
+  assert.deepEqual(h.query({ id: 1, duration: 11.113, own: ['ReelXHR1'] }).parts, expectedMpd);
+  assert.deepEqual(h.query({ id: 2, duration: 9.5, own: ['PostXHR2'] }).parts, expectedBaseUrl);
+  assert.deepEqual(h.query({ id: 3, duration: 62.9, player: [POST_ID] }).parts, expectedTt);
+
+  // Non-matching JSON XHR also avoids JSON.stringify and records nothing.
+  h.resetStringifyCalls();
+  const nonMatch = new h.FakeXHR();
+  nonMatch.responseType = 'json';
+  nonMatch.responseURL = 'https://site.test/api/other';
+  nonMatch.response = { items: Array.from({ length: 50 }, (_, i) => ({ id: `i_${i}`, title: `Item ${i}` })) };
+  nonMatch.send();
+  nonMatch.fireLoad();
+  assert.equal(h.getStringifyCalls(), 0);
+  assert.equal(h.query({ id: 4, duration: 42.0 }).parts, null);
+
+  // Text XHR responses continue to use responseText scanning.
+  const textXhr = new h.FakeXHR();
+  textXhr.responseType = 'text';
+  textXhr.responseURL = 'https://site.test/api/text';
+  textXhr.responseText = igResponse(igMedia('ReelTXT1', 18.25, 't1'));
+  textXhr.send();
+  textXhr.fireLoad();
+  assert.equal(h.query({ id: 5, duration: 18.25, own: ['ReelTXT1'] }).parts.video, `${CDN}/t1_v1080.mp4?oh=s2`);
+
+  h.stop();
+});
+
+test('video data: XHR json and fetch json handle null, primitives, cycles, and hostile getters safely', async () => {
+  const h = createVideoDataPageHarness();
+
+  // Null and primitive responses return early without throwing or stringifying.
+  for (const val of [null, undefined, '', 'plain string', 42, true]) {
+    h.resetStringifyCalls();
+    const xhr = new h.FakeXHR();
+    xhr.responseType = 'json';
+    xhr.responseURL = 'https://site.test/api/prim';
+    xhr.response = val;
+    xhr.send();
+    xhr.fireLoad();
+    assert.equal(h.getStringifyCalls(), 0);
+  }
+
+  // Cyclic object stops at depth > 80 without stack overflow.
+  const cyclic = { label: 'root' };
+  cyclic.self = cyclic;
+  h.resetStringifyCalls();
+  const cycXhr = new h.FakeXHR();
+  cycXhr.responseType = 'json';
+  cycXhr.responseURL = 'https://site.test/api/cycle';
+  cycXhr.response = cyclic;
+  cycXhr.send();
+  cycXhr.fireLoad();
+  assert.equal(h.getStringifyCalls(), 0);
+
+  // Hostile getter throws during walk; both XHR and fetch hooks catch it cleanly.
+  const hostile = {};
+  Object.defineProperty(hostile, 'boom', {
+    enumerable: true,
+    get() { throw new Error('hostile getter'); },
+  });
+  const badXhr = new h.FakeXHR();
+  badXhr.responseType = 'json';
+  badXhr.responseURL = 'https://site.test/api/hostile';
+  badXhr.response = hostile;
+  badXhr.send();
+  assert.doesNotThrow(() => badXhr.fireLoad());
+
+  const badResp = new h.FakeResponse('https://site.test/api/hostile-fetch', { json: hostile });
+  assert.equal(await badResp.json(), hostile);
+
+  // Valid fetch Response.prototype.json still extracts via shared scanObject without JSON.stringify.
+  h.resetStringifyCalls();
+  const goodResp = new h.FakeResponse('https://site.test/api/fetch-json', {
+    json: { media: igMedia('ReelFTC1', 13.75, 'f1') },
+  });
+  await goodResp.json();
+  assert.equal(h.getStringifyCalls(), 0);
+  assert.equal(h.query({ id: 6, duration: 13.75, own: ['ReelFTC1'] }).parts.video, `${CDN}/f1_v1080.mp4?oh=s2`);
+
+  h.stop();
+});
+
+test('video data: walk preserves 5-level closest-first ancestor order, leading whitespace MPDs, and output order', () => {
+  // 6 levels of objects: level0 (outermost) -> ... -> level5 (innermost with manifest).
+  // Only levels 5, 4, 3, 2, 1 (5 levels) should be in metaOf; level0 must be excluded.
+  const nested = {
+    id: 'lvl0_excluded',
+    a: {
+      id: 'lvl1_kept',
+      b: {
+        id: 'lvl2_kept',
+        c: {
+          id: 'lvl3_kept',
+          d: {
+            id: 'lvl4_kept',
+            e: {
+              id: 'lvl5_kept',
+              // Leading whitespace (including non-ASCII NBSP) before <?xml / <MPD
+              manifest: ` \n\t${mpd(14.5, 'ws1')}`,
+              child: {
+                id: 'child_kept',
+                manifest: `\u00A0<MPD mediaPresentationDuration="PT7.5S"><Period><AdaptationSet mimeType="video/mp4"><Representation width="640" height="360"><BaseURL>${CDN}/ws2.mp4</BaseURL></Representation></AdaptationSet></Period></MPD>`,
+              },
+            },
+          },
+        },
+      },
+    },
+  };
+  const lists = plain(listsFromText(JSON.stringify(nested)));
+  assert.equal(lists.length, 2);
+  // Own manifest is emitted before child manifest, and ids are closest-first up to 5 ancestors.
+  assert.deepEqual(lists[0].ids, ['lvl5_kept', 'lvl4_kept', 'lvl3_kept', 'lvl2_kept', 'lvl1_kept']);
+  assert.deepEqual(lists[1].ids, ['child_kept', 'lvl5_kept', 'lvl4_kept', 'lvl3_kept', 'lvl2_kept']);
+});
+
 // ------------------------------------------------------------ streamed saves
 import { writeFile } from '../extension/lib/folder.js';
 import { peekBytes, idleAbort } from '../extension/lib/stream.js';

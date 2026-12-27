@@ -65,6 +65,13 @@
     return reps;
   }
   const MPD_START = /^\s*(<\?xml|<MPD)/;
+  function isMpdStart(s) {
+    if (s.length < 4) return false;
+    const c = s.charCodeAt(0);
+    if (c === 60) return s.startsWith('<MPD') || s.startsWith('<?xml');
+    if (c <= 32 || c >= 160) return MPD_START.test(s);
+    return false;
+  }
   // Text that may hold a quality list. Plain "MPD", because JSON often escapes the "<" (as \u003C).
   const LIST_HINT = /MPD|base_url|bitrateInfo/;
   const mpdDuration = (xml) => {
@@ -132,38 +139,71 @@
     return { reps, singles, durations: [], ids: [], post: String(video.id || item?.id || '') };
   }
 
-  function walk(node, out, base, depth = 0, chain = []) {
+  function isBaseUrlList(v) {
+    if (!v.length || !v[0] || typeof v[0].base_url !== 'string') return false;
+    for (let i = 1; i < v.length; i++) {
+      if (!v[i] || typeof v[i].base_url !== 'string') return false;
+    }
+    return true;
+  }
+
+  function pushList(out, reps, xmlDuration, node, parent, stack) {
+    const names = new Set(reps.map((r) => r.name));
+    const singles = [...singleFiles(node), ...singleFiles(parent)].filter((f) => !names.has(fileName(f.url)));
+    const ancestors = [];
+    for (let i = stack.length - 1, end = Math.max(0, stack.length - 5); i >= end; i--) ancestors.push(stack[i]);
+    const meta = metaOf(ancestors);
+    if (xmlDuration) meta.durations.push(xmlDuration);
+    out.push({ reps, singles, ...meta });
+  }
+
+  function walk(node, out, base, depth = 0, stack = []) {
     if (!node || typeof node !== 'object' || depth > 80) return;
     if (Array.isArray(node)) {
-      for (const x of node) walk(x, out, base, depth + 1, chain);
+      const nextDepth = depth + 1;
+      for (let i = 0; i < node.length; i++) {
+        const x = node[i];
+        if (x && typeof x === 'object') walk(x, out, base, nextDepth, stack);
+      }
       return;
     }
-    const ancestors = [node, ...chain].slice(0, 5);
-    if (Array.isArray(node.bitrateInfo)) out.push(bitrateList(node, chain[0]));
-    for (const v of Object.values(node)) {
-      let reps = null;
-      let xmlDuration = 0;
-      if (typeof v === 'string' && MPD_START.test(v)) {
-        reps = parseMpd(v, base);
-        xmlDuration = mpdDuration(v);
-      } else if (Array.isArray(v) && v.length && v.every((x) => x && typeof x.base_url === 'string')) {
-        reps = v.map((x) => {
-          const w = Number(x.width) || 0;
-          return {
-            kind: kindOf(x.mime_type || x.mimeType || x.content_type || '', w), w, h: Number(x.height) || 0,
-            bw: Number(x.bandwidth || x.bitrate) || 0, url: x.base_url, name: fileName(x.base_url),
-          };
-        });
-      }
-      if (reps?.length) {
-        const names = new Set(reps.map((r) => r.name));
-        const singles = [...singleFiles(node), ...singleFiles(chain[0])].filter((f) => !names.has(fileName(f.url)));
-        const meta = metaOf(ancestors);
-        if (xmlDuration) meta.durations.push(xmlDuration);
-        out.push({ reps, singles, ...meta });
+    const parent = stack.length ? stack[stack.length - 1] : undefined;
+    stack.push(node);
+    if (Array.isArray(node.bitrateInfo)) out.push(bitrateList(node, parent));
+    let hasObj = false;
+    for (const k in node) {
+      if (!Object.hasOwn(node, k)) continue;
+      const v = node[k];
+      if (!v) continue;
+      const t = typeof v;
+      if (t === 'string') {
+        if (isMpdStart(v)) {
+          const reps = parseMpd(v, base);
+          if (reps.length) pushList(out, reps, mpdDuration(v), node, parent, stack);
+        }
+      } else if (t === 'object') {
+        hasObj = true;
+        if (Array.isArray(v) && isBaseUrlList(v)) {
+          const reps = v.map((x) => {
+            const w = Number(x.width) || 0;
+            return {
+              kind: kindOf(x.mime_type || x.mimeType || x.content_type || '', w), w, h: Number(x.height) || 0,
+              bw: Number(x.bandwidth || x.bitrate) || 0, url: x.base_url, name: fileName(x.base_url),
+            };
+          });
+          if (reps.length) pushList(out, reps, 0, node, parent, stack);
+        }
       }
     }
-    for (const v of Object.values(node)) if (v && typeof v === 'object') walk(v, out, base, depth + 1, ancestors);
+    if (hasObj) {
+      const nextDepth = depth + 1;
+      for (const k in node) {
+        if (!Object.hasOwn(node, k)) continue;
+        const v = node[k];
+        if (v && typeof v === 'object') walk(v, out, base, nextDepth, stack);
+      }
+    }
+    stack.pop();
   }
 
   /**
@@ -434,6 +474,12 @@
     if (typeof text !== 'string' || text.length < 64 || text.length > SCAN_MAX_CHARS || !LIST_HINT.test(text)) return;
     remember(listsFromText(text, base));
   }
+  function scanObject(value, base) {
+    if (!value || typeof value !== 'object') return;
+    const out = [];
+    walk(value, out, base);
+    if (out.length) remember(out);
+  }
   // Data the page was built with (inline JSON or scripts), scanned when asked
   // so that scripts added after this hook started count too.
   function scanScripts() {
@@ -453,7 +499,7 @@
   };
   const hookedJson = async function json() {
     const value = await pageJson.call(this);
-    if (reading()) try { const out = []; walk(value, out, this.url); remember(out); } catch { /* never the page's problem */ }
+    if (reading()) try { scanObject(value, this.url); } catch { /* never the page's problem */ }
     return value;
   };
   Response.prototype.text = hookedText;
@@ -462,7 +508,7 @@
   function onXhrLoad() {
     try {
       if (this.responseType === '' || this.responseType === 'text') scan(this.responseText, this.responseURL);
-      else if (this.responseType === 'json' && this.response) scan(JSON.stringify(this.response), this.responseURL);
+      else if (this.responseType === 'json' && this.response) scanObject(this.response, this.responseURL);
     } catch { /* not readable */ }
   }
   const hookedSend = function send(...args) {
