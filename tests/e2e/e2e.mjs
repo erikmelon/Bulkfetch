@@ -5,11 +5,13 @@
 import http from 'node:http';
 import fs from 'node:fs/promises';
 import crypto from 'node:crypto';
+import os from 'node:os';
 import path from 'node:path';
-import { DEFAULT_EXTENSION_DIR, E2E_DIR, createRunner, launchExtension, nextFrame, openPanel, readOpfsHashes, requireChrome, seedOpfsFolder, sleep } from './harness.mjs';
+import { DEFAULT_EXTENSION_DIR, E2E_DIR, createRunner, launchExtension, nextFrame, openPanel, readOpfsHashes, removeProfile, requireChrome, seedOpfsFolder, sleep } from './harness.mjs';
 
 const EXT = process.argv[2] || DEFAULT_EXTENSION_DIR;
-const PROFILE = path.join(E2E_DIR, 'profile');
+// Used by both launches, so it isn't one launchExtension() makes and removes itself.
+const PROFILE = await fs.mkdtemp(path.join(os.tmpdir(), 'bulkfetch-e2e-'));
 const SHOTS = path.join(E2E_DIR, 'shots');
 const CHROME = await requireChrome('CHROME_PATH="/Applications/Google Chrome Beta.app/Contents/MacOS/Google Chrome Beta" node e2e.mjs');
 const sha = (buf) => crypto.createHash('sha256').update(buf).digest('hex');
@@ -46,12 +48,11 @@ const BASE = `http://127.0.0.1:${server.address().port}`;
 const ig = (i) => `${BASE}/v/t51.2885-15/${i}_n.jpg?stp=dst-jpg_e35_p1080x1080&_nc_ht=scontent&_nc_cat=1&oh=00_AYB${i}x&oe=6AD90C99`;
 
 // ------------------------------------------------------------ browser
-const launch = (cleanProfile) => launchExtension({
+const launch = (logVersion) => launchExtension({
   chrome: CHROME,
   extensionDir: EXT,
   profileDir: PROFILE,
-  cleanProfile,
-  logVersion: cleanProfile,
+  logVersion,
 });
 
 async function waitTabsLoaded(sw, windowId) {
@@ -273,6 +274,7 @@ try {
 } finally {
   await browser.close();
   server.close();
+  await removeProfile(PROFILE);
 }
 
 runner.finish();

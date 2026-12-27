@@ -99,12 +99,15 @@ export function createRunner() {
   };
 }
 
+/** Chrome can hold on to its files for a moment after it closes. */
+export const removeProfile = (dir) => fs.rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).catch(() => {});
+
+/** Each launch gets a profile of its own, removed by close(). Pass profileDir to keep one between launches. */
 export async function launchExtension({
   chrome,
   extensionDir = DEFAULT_EXTENSION_DIR,
   profileDir,
   tempPrefix = 'bulkfetch-e2e-',
-  cleanProfile = true,
   headless = true,
   extraArgs = [],
   logVersion = true,
@@ -114,9 +117,6 @@ export async function launchExtension({
   const userDataDir = isTemp
     ? await fs.mkdtemp(path.join(os.tmpdir(), tempPrefix))
     : profileDir;
-  if (!isTemp && cleanProfile) {
-    await fs.rm(userDataDir, { recursive: true, force: true });
-  }
   const browser = await puppeteer.launch({
     executablePath,
     headless,
@@ -128,9 +128,7 @@ export async function launchExtension({
   });
   const close = async () => {
     await browser.close();
-    if (isTemp) {
-      await fs.rm(userDataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).catch(() => {});
-    }
+    if (isTemp) await removeProfile(userDataDir);
   };
   try {
     if (logVersion) console.log(`Testing ${await browser.version()} (${executablePath})`);
@@ -258,8 +256,21 @@ export function mp4Tracks(buf) {
   return out;
 }
 
+/** On a busy computer Chrome can give empty recordings. Record once more, then say what went wrong. */
+async function retryEmpty(record) {
+  for (let attempt = 1; ; attempt++) {
+    const { empty, value } = await record();
+    if (!empty.length) return value;
+    const what = `Chrome gave an empty recording for ${empty.join(', ')}`;
+    if (attempt === 2) throw new Error(`${what}, twice. The computer is probably too busy: run fewer suites at once.`);
+    console.log(`  ${what}; recording again`);
+  }
+}
+
 /** Record canvas clips in Chrome via MediaRecorder and return { [name]: { mimeType, buffer } }. */
-export async function recordClips(browser, url, specs, { durationMs = 2500, width = 320, height = 240 } = {}) {
+export const recordClips = (...args) => retryEmpty(() => recordClipsOnce(...args));
+
+async function recordClipsOnce(browser, url, specs, { durationMs = 2500, width = 320, height = 240 } = {}) {
   const rec = await browser.newPage();
   try {
     await rec.goto(url);
@@ -289,9 +300,12 @@ export async function recordClips(browser, url, specs, { durationMs = 2500, widt
       for (const [name, types] of entries) out[name] = await record(types);
       return out;
     }, Object.entries(specs), durationMs, width, height);
-    return Object.fromEntries(
-      Object.entries(clips).map(([k, { mimeType, b64 }]) => [k, { mimeType, buffer: Buffer.from(b64, 'base64') }]),
-    );
+    return {
+      empty: Object.keys(clips).filter((k) => !clips[k].b64),
+      value: Object.fromEntries(
+        Object.entries(clips).map(([k, { mimeType, b64 }]) => [k, { mimeType, buffer: Buffer.from(b64, 'base64') }]),
+      ),
+    };
   } finally {
     await rec.close();
   }
@@ -301,7 +315,9 @@ export async function recordClips(browser, url, specs, { durationMs = 2500, widt
  * Record multiple video, audio, or combined A/V streams in parallel via MediaRecorder,
  * POST each blob to `${uploadBase}/upload/${name}`, and optionally measure MediaSource duration.
  */
-export async function recordMediaTracks(browser, url, specs, {
+export const recordMediaTracks = (...args) => retryEmpty(() => recordMediaTracksOnce(...args));
+
+async function recordMediaTracksOnce(browser, url, specs, {
   uploadBase = '',
   durationMs = 2500,
   hueStep = 9,
@@ -348,10 +364,12 @@ export async function recordMediaTracks(browser, url, specs, {
       for (const id of timers) clearInterval(id);
       if (ac) await ac.close().catch(() => {});
       const byName = Object.fromEntries(tracks.map((tr, i) => [tr.name, blobs[i]]));
+      const empty = tracks.filter((tr, i) => !blobs[i].size).map((tr) => tr.name);
+      if (empty.length) return { empty };
       for (const [name, blob] of Object.entries(byName)) {
         await fetch(`${base}/upload/${name}`, { method: 'POST', body: blob });
       }
-      if (!measureSpec) return undefined;
+      if (!measureSpec) return { empty };
       const ms = new MediaSource();
       const v = document.createElement('video');
       v.src = URL.createObjectURL(ms);
@@ -362,7 +380,7 @@ export async function recordMediaTracks(browser, url, specs, {
         await new Promise((r) => sbs[i].addEventListener('updateend', r, { once: true }));
       }
       ms.endOfStream();
-      return ms.duration;
+      return { empty, value: ms.duration };
     }, specs, uploadBase, durationMs, hueStep, measure);
   } finally {
     await rec.close();
