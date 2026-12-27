@@ -51,7 +51,7 @@ export async function loadTabImage(tab) {
 
   const probe = isHttp && !expectedOrigin
     ? null
-    : await probeInTab(tab.id, { expectedOrigin, expectedUrl: url, noRedirect: Boolean(direct.publicRejected) });
+    : await runInTab(tab.id, { expectedOrigin, expectedUrl: url, noRedirect: Boolean(direct.publicRejected) });
   if (probe) {
     if (probe.redirected) return { status: 'error', reason: TAB_REDIRECT_BLOCKED_REASON };
     if (probe.error) return { status: 'error', reason: describeFailure(url, direct, probe) };
@@ -70,10 +70,8 @@ export async function loadTabImage(tab) {
     }
     if (isImageMime(probe.contentType)) {
       if (probe.dataUrl) {
-        const blob = await (await fetch(probe.dataUrl)).blob();
-        const head = new Uint8Array(await blob.slice(0, 1024).arrayBuffer());
-        const type = resolveType(head, probe.mime || probe.contentType);
-        if (type.isImage) return ready(blob, type.mime, 'tab');
+        const decoded = await decodeTabDataUrl(probe.dataUrl, probe.mime || probe.contentType);
+        if (decoded.status === 'ready') return decoded;
       }
       return { status: 'error', reason: describeFailure(url, direct, probe) };
     }
@@ -129,15 +127,9 @@ export async function loadImageUrl(url, page, kind, { allowLocalProxyFallback = 
     if (noRedirect) return { status: 'error', reason: second.reason };
     return { status: 'error', reason: `${second.reason}. Downloading it through the page failed too: ${throughPage.reason}` };
   }
-  const inTab = await fetchInTab(page.id, url, originOf(page?.url), { noRedirect });
+  const inTab = await runInTab(page.id, { url, expectedOrigin: originOf(page?.url), noRedirect });
   if (inTab?.redirected) return { status: 'error', reason: REDIRECT_BLOCKED_REASON };
-  if (inTab?.dataUrl) {
-    const blob = await (await fetch(inTab.dataUrl)).blob();
-    const head = new Uint8Array(await blob.slice(0, 1024).arrayBuffer());
-    const type = resolveType(head, inTab.mime);
-    if (type.isImage) return ready(blob, type.mime, 'tab');
-    return notImage(type.mime);
-  }
+  if (inTab?.dataUrl) return decodeTabDataUrl(inTab.dataUrl, inTab.mime);
   if (direct.status === 'not-image') return notImage(direct.mime);
   return { status: 'error', reason: describeFailure(url, noRedirect ? second : direct, inTab) };
 }
@@ -289,25 +281,35 @@ async function fetchDirect(url, fetchFile = withoutCookies) {
   return ready(blob, type.mime, 'direct');
 }
 
+async function decodeTabDataUrl(dataUrl, fallbackMime) {
+  const blob = await (await fetch(dataUrl)).blob();
+  const head = new Uint8Array(await blob.slice(0, 1024).arrayBuffer());
+  const type = resolveType(head, fallbackMime);
+  if (type.isImage) return ready(blob, type.mime, 'tab');
+  return notImage(type.mime);
+}
+
 /**
  * Runs inside the tab. Must be self-contained: it is serialized and injected.
- * Returns the document's content type and, for an image, its bytes as a data URL.
+ * Verifies the tab is still on `expectedOrigin` (or `expectedUrl` for opaque-origin
+ * probes). When `url` is null/omitted, probes the tab's document and fetches
+ * `location.href` for image documents; otherwise fetches `url`.
  */
-async function tabSideProbe(expectedOrigin, expectedUrl, noRedirect = false) {
+async function tabSideFetch(url = null, expectedOrigin = '', expectedUrl = '', noRedirect = false) {
   if (expectedOrigin) {
     if (expectedOrigin === 'null' || location.origin !== expectedOrigin) {
       return { error: 'Origin mismatch: the tab navigated away from the expected site' };
     }
-  } else if (!expectedUrl || location.href !== expectedUrl) {
+  } else if (url != null || !expectedUrl || location.href !== expectedUrl) {
     return { error: 'Origin mismatch: the tab navigated away from the expected site' };
   }
-  const out = { contentType: document.contentType || '' };
-  if (!/^image\//i.test(out.contentType)) return out;
+  const out = url == null ? { contentType: document.contentType || '' } : {};
+  if (url == null && !/^image\//i.test(out.contentType)) return out;
   try {
     // force-cache: reuse the bytes the tab already shows, even if the link has since expired.
     const init = { credentials: 'include', cache: 'force-cache' };
     if (noRedirect) init.redirect = 'manual';
-    const res = await fetch(location.href, init);
+    const res = await fetch(url ?? location.href, init);
     if (res.type === 'opaqueredirect') {
       out.redirected = true;
       return out;
@@ -329,56 +331,10 @@ async function tabSideProbe(expectedOrigin, expectedUrl, noRedirect = false) {
   return out;
 }
 
-/** Runs inside the page an image was collected from. Must be self-contained. */
-async function tabSideFetch(url, expectedOrigin, noRedirect = false) {
-  if (!expectedOrigin || expectedOrigin === 'null' || location.origin !== expectedOrigin) {
-    return { error: 'Origin mismatch: the tab navigated away from the originating site' };
-  }
-  const out = {};
-  try {
-    const init = { credentials: 'include', cache: 'force-cache' };
-    if (noRedirect) init.redirect = 'manual';
-    const res = await fetch(url, init);
-    if (res.type === 'opaqueredirect') {
-      out.redirected = true;
-      return out;
-    }
-    out.httpStatus = res.status;
-    out.mime = res.headers.get('content-type') || '';
-    if (res.ok) {
-      const blob = await res.blob();
-      out.dataUrl = await new Promise((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(reader.result);
-        reader.onerror = () => reject(reader.error);
-        reader.readAsDataURL(blob);
-      });
-    }
-  } catch (err) {
-    out.error = String((err && err.message) || err);
-  }
-  return out;
-}
-
-async function fetchInTab(tabId, url, expectedOrigin, { noRedirect = false } = {}) {
-  if (typeof tabId !== 'number' || !expectedOrigin) return null;
-  try {
-    const tab = await chrome.tabs.get(tabId);
-    if (!isUsableTab(tab, expectedOrigin)) return null;
-    const [injection] = await withTimeout(
-      chrome.scripting.executeScript({ target: { tabId }, func: tabSideFetch, args: [url, expectedOrigin, noRedirect] }),
-      PROBE_TIMEOUT_MS,
-    );
-    return injection?.result ?? null;
-  } catch {
-    // The tab was closed, navigated to a page extensions may not script, or is frozen.
-    return null;
-  }
-}
-
-async function probeInTab(tabId, { expectedOrigin = '', expectedUrl = '', noRedirect = false } = {}) {
+async function runInTab(tabId, { url = null, expectedOrigin = '', expectedUrl = '', noRedirect = false } = {}) {
   if (typeof tabId !== 'number') return null;
-  if ((!expectedOrigin && !expectedUrl) || expectedOrigin === 'null') return null;
+  if (expectedOrigin === 'null') return null;
+  if (url != null ? !expectedOrigin : (!expectedOrigin && !expectedUrl)) return null;
   try {
     const tab = await chrome.tabs.get(tabId);
     if (expectedOrigin) {
@@ -394,14 +350,14 @@ async function probeInTab(tabId, { expectedOrigin = '', expectedUrl = '', noRedi
     const [injection] = await withTimeout(
       chrome.scripting.executeScript({
         target: { tabId },
-        func: tabSideProbe,
-        args: [expectedOrigin, expectedUrl, noRedirect],
+        func: tabSideFetch,
+        args: [url, expectedOrigin, expectedUrl, noRedirect],
       }),
       PROBE_TIMEOUT_MS,
     );
     return injection?.result ?? null;
   } catch {
-    // Discarded, frozen or not-yet-loaded tab, an error page, or a page extensions may not script.
+    // Discarded, frozen or not-yet-loaded tab, navigated away, an error page, or a page extensions may not script.
     return null;
   }
 }
