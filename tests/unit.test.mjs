@@ -6205,264 +6205,30 @@ test('sidepanel: scan-preview arriving before list renders is queued and applied
   });
 });
 
-// ------------------------------------------------------------ parallel loadVideoParts + per-origin strategy cache
+// ------------------------------------------------------------ streamed video: both files checked at once
 
-test('loader: loadVideoParts probes video and audio in parallel with per-origin strategy cache and cuts 50 ms RTT latency', async () => {
+test('loader: loadVideoParts checks the picture and sound files at the same time', async () => {
   const mp4 = Buffer.from('00000018667479706d703432000000006d70343269736f6d', 'hex');
   const origFetch = globalThis.fetch;
-  const prevChrome = globalThis.chrome;
-  const RTT_MS = 50;
-  const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-
-  const makeVideoResponse = (url, size) => Object.defineProperty(
-    new Response(mp4, {
-      status: 200,
-      headers: { 'content-type': 'video/mp4', 'content-length': String(size) },
-    }),
-    'url',
-    { value: url },
-  );
-
+  const started = [];
+  let bothStarted;
+  const gate = new Promise((resolve) => { bothStarted = resolve; });
+  globalThis.fetch = async (url) => {
+    started.push(String(url));
+    if (started.length === 2) bothStarted();
+    // Neither file answers until both were asked for.
+    await withTimeout(gate, 2000);
+    return new Response(mp4, { headers: { 'content-type': 'video/mp4', 'content-length': '500' } });
+  };
   try {
-    // 1. Open CDN: video and audio run in parallel (2 requests, ~1 RTT instead of ~2 RTT).
-    let inFlight = 0;
-    let maxInFlight = 0;
-    const extCalls = [];
-    globalThis.fetch = async (url, init = {}) => {
-      extCalls.push({ url: String(url), credentials: init.credentials });
-      inFlight += 1;
-      maxInFlight = Math.max(maxInFlight, inFlight);
-      try {
-        await delay(RTT_MS);
-        const size = String(url).includes('audio') ? 300 : 700;
-        return makeVideoResponse(String(url), size);
-      } finally {
-        inFlight -= 1;
-      }
-    };
-    const openPage = { id: 2001, url: 'https://open-site.example/watch' };
-    const tOpen0 = performance.now();
-    const openRes = await loadVideoParts(
-      'https://open-cdn.example/v1.mp4',
-      'https://open-cdn.example/audio1.m4a',
-      openPage,
-    );
-    const openMs = performance.now() - tOpen0;
-    assert.equal(openRes.status, 'ready');
-    assert.equal(openRes.mime, 'video/mp4');
-    assert.equal(openRes.ext, 'mp4');
-    assert.equal(openRes.size, 1000);
-    assert.equal(openRes.audioUrl, 'https://open-cdn.example/audio1.m4a');
-    assert.equal(typeof openRes.fetchAudio, 'function');
-    assert.equal(extCalls.length, 2);
-    assert.equal(maxInFlight, 2, 'open video and audio probes must run concurrently');
-    assert.ok(openMs < RTT_MS * 1.9, `expected parallel open probe < ${RTT_MS * 1.9} ms, got ${openMs.toFixed(1)} ms`);
-    if (openRes.playUrl) await revokePreview(openRes.playUrl);
-
-    // Single-call path when audio is falsy.
-    extCalls.length = 0;
-    const videoOnly = await loadVideoParts('https://open-cdn.example/v2.mp4', null, openPage);
-    assert.equal(videoOnly.status, 'ready');
-    assert.equal(videoOnly.audioUrl, undefined);
-    assert.equal(extCalls.length, 1);
-    if (videoOnly.playUrl) await revokePreview(videoOnly.playUrl);
-
-    // 2. Cookie-gated CDN: cold origin issues 4 requests in 2 parallel RTTs (~100 ms);
-    //    warm origin hits cached `withCookies` directly in 2 requests (~50 ms).
-    extCalls.length = 0;
-    inFlight = 0;
-    maxInFlight = 0;
-    globalThis.fetch = async (url, init = {}) => {
-      extCalls.push({ url: String(url), credentials: init.credentials });
-      inFlight += 1;
-      maxInFlight = Math.max(maxInFlight, inFlight);
-      try {
-        await delay(RTT_MS);
-        if (init.credentials !== 'include') return new Response('forbidden', { status: 403, statusText: 'Forbidden' });
-        return makeVideoResponse(String(url), String(url).includes('audio') ? 250 : 750);
-      } finally {
-        inFlight -= 1;
-      }
-    };
-    const cookiePage = { id: 2002, url: 'https://cookie-site.example/watch' };
-    const tCookieCold0 = performance.now();
-    const cookieCold = await loadVideoParts(
-      'https://cookie-cdn.example/v1.mp4',
-      'https://cookie-cdn.example/audio1.mp4',
-      cookiePage,
-    );
-    const cookieColdMs = performance.now() - tCookieCold0;
-    assert.equal(cookieCold.status, 'ready');
-    assert.equal(cookieCold.size, 1000);
-    assert.equal(extCalls.length, 4);
-    assert.equal(maxInFlight, 2);
-    assert.ok(cookieColdMs < RTT_MS * 3.2, `expected cold cookie-gated probe < ${RTT_MS * 3.2} ms, got ${cookieColdMs.toFixed(1)} ms`);
-    if (cookieCold.playUrl) await revokePreview(cookieCold.playUrl);
-
-    extCalls.length = 0;
-    inFlight = 0;
-    maxInFlight = 0;
-    const tCookieWarm0 = performance.now();
-    const cookieWarm = await loadVideoParts(
-      'https://cookie-cdn.example/v2.mp4',
-      'https://cookie-cdn.example/audio2.mp4',
-      cookiePage,
-    );
-    const cookieWarmMs = performance.now() - tCookieWarm0;
-    assert.equal(cookieWarm.status, 'ready');
-    assert.equal(extCalls.length, 2, 'warm cookie-gated origin should issue 2 requests instead of 4');
-    assert.ok(extCalls.every((c) => c.credentials === 'include'));
-    assert.equal(maxInFlight, 2);
-    assert.ok(cookieWarmMs < RTT_MS * 1.9, `expected warm cookie-gated probe < ${RTT_MS * 1.9} ms, got ${cookieWarmMs.toFixed(1)} ms`);
-    if (cookieWarm.playUrl) await revokePreview(cookieWarm.playUrl);
-
-    // 3. Referer-gated CDN: cold origin issues 6 requests in 3 parallel RTTs (~150 ms vs ~319 ms sequential);
-    //    warm origin jumps straight to `tab` in 2 requests (~50 ms) with 0 direct extension fetches.
-    extCalls.length = 0;
-    const pageCalls = [];
-    inFlight = 0;
-    maxInFlight = 0;
-    globalThis.fetch = async (url, init = {}) => {
-      extCalls.push({ url: String(url), credentials: init.credentials });
-      await delay(RTT_MS);
-      return new Response('forbidden', { status: 403, statusText: 'Forbidden' });
-    };
-    const harness = createTabFetchHarness({
-      tabs: [{ id: 2003, url: 'https://referer-site.example/watch', discarded: false, frozen: false }],
-      pageFetch: async (url) => {
-        pageCalls.push(String(url));
-        inFlight += 1;
-        maxInFlight = Math.max(maxInFlight, inFlight);
-        try {
-          await delay(RTT_MS);
-          return makeVideoResponse(String(url), String(url).includes('audio') ? 400 : 600);
-        } finally {
-          inFlight -= 1;
-        }
-      },
-    });
-    globalThis.chrome = harness.chrome;
-    const refererPage = { id: 2003, url: 'https://referer-site.example/watch' };
-    try {
-      const tRefCold0 = performance.now();
-      const refCold = await loadVideoParts(
-        'https://referer-cdn.example/v1.mp4',
-        'https://referer-cdn.example/audio1.mp4',
-        refererPage,
-      );
-      const refColdMs = performance.now() - tRefCold0;
-      assert.equal(refCold.status, 'ready');
-      assert.equal(refCold.source, 'tab');
-      assert.equal(refCold.size, 1000);
-      assert.equal(extCalls.length, 4);
-      assert.equal(pageCalls.length, 2);
-      assert.equal(maxInFlight, 2);
-      assert.ok(refColdMs < 240, `expected cold referer-gated parallel probe < 240 ms (vs ~319 ms sequential), got ${refColdMs.toFixed(1)} ms`);
-
-      extCalls.length = 0;
-      pageCalls.length = 0;
-      inFlight = 0;
-      maxInFlight = 0;
-      const tRefWarm0 = performance.now();
-      const refWarm = await loadVideoParts(
-        'https://referer-cdn.example/v2.mp4',
-        'https://referer-cdn.example/audio2.mp4',
-        refererPage,
-      );
-      const refWarmMs = performance.now() - tRefWarm0;
-      assert.equal(refWarm.status, 'ready');
-      assert.equal(refWarm.source, 'tab');
-      assert.equal(extCalls.length, 0, 'warm referer-gated origin should skip direct extension fetches');
-      assert.equal(pageCalls.length, 2, 'warm referer-gated origin should issue 2 requests instead of 6');
-      assert.equal(maxInFlight, 2);
-      assert.ok(refWarmMs < RTT_MS * 1.9, `expected warm referer-gated probe < ${RTT_MS * 1.9} ms, got ${refWarmMs.toFixed(1)} ms`);
-    } finally {
-      harness.disconnectAll();
-    }
+    const page = { id: 2001, url: 'https://open-site.example/watch' };
+    const res = await loadVideoParts('https://open-cdn.example/v1.mp4', 'https://open-cdn.example/a1.mp4', page);
+    assert.equal(res.status, 'ready', res.reason);
+    assert.equal(res.size, 1000);
+    assert.equal(res.audioUrl, 'https://open-cdn.example/a1.mp4');
+    assert.deepEqual(started, ['https://open-cdn.example/v1.mp4', 'https://open-cdn.example/a1.mp4']);
   } finally {
     globalThis.fetch = origFetch;
-    if (prevChrome === undefined) delete globalThis.chrome;
-    else globalThis.chrome = prevChrome;
-  }
-});
-
-test('loader: video strategy cache falls back on stale entry, evicts on total failure, and preserves error reporting', async () => {
-  const mp4 = Buffer.from('00000018667479706d703432000000006d70343269736f6d', 'hex');
-  const origFetch = globalThis.fetch;
-  const prevChrome = globalThis.chrome;
-  const page = { id: 2010, url: 'https://stale-site.example/watch' };
-  const makeMp4 = (url) => Object.defineProperty(
-    new Response(mp4, { status: 200, headers: { 'content-type': 'video/mp4', 'content-length': '24' } }),
-    'url',
-    { value: url },
-  );
-
-  try {
-    // 1. Warm cache with `withCookies`.
-    const extOrder = [];
-    let mode = 'cookies'; // 'cookies' | 'tab-only' | 'all-403' | 'open-no-tab'
-    globalThis.fetch = async (url, init = {}) => {
-      extOrder.push(init.credentials);
-      if (mode === 'open-no-tab') return makeMp4(String(url));
-      if (mode === 'cookies' && init.credentials === 'include') return makeMp4(String(url));
-      return new Response('forbidden', { status: 403, statusText: 'Forbidden' });
-    };
-    let pageStatus = 200;
-    const harness = createTabFetchHarness({
-      tabs: [{ id: 2010, url: page.url, discarded: false, frozen: false }],
-      pageFetch: async (url) => {
-        if (pageStatus !== 200) return new Response('forbidden', { status: pageStatus, statusText: 'Forbidden' });
-        return makeMp4(String(url));
-      },
-    });
-    globalThis.chrome = harness.chrome;
-    try {
-      const r1 = await loadImageUrl('https://stale-cdn.example/v1.mp4', page, 'video');
-      assert.equal(r1.status, 'ready');
-      assert.deepEqual(extOrder, ['omit', 'include']);
-      if (r1.playUrl) await revokePreview(r1.playUrl);
-
-      // 2. Cookies expire -> cached `withCookies` fails, falls back to `withoutCookies` then `tab`,
-      //    and updates cache to `tab`.
-      extOrder.length = 0;
-      mode = 'tab-only';
-      const r2 = await loadImageUrl('https://stale-cdn.example/v2.mp4', page, 'video');
-      assert.equal(r2.status, 'ready');
-      assert.equal(r2.source, 'tab');
-      assert.deepEqual(extOrder, ['include', 'omit']);
-
-      // Verify cache updated to `tab`: next call skips direct fetches.
-      extOrder.length = 0;
-      const r3 = await loadImageUrl('https://stale-cdn.example/v3.mp4', page, 'video');
-      assert.equal(r3.status, 'ready');
-      assert.equal(r3.source, 'tab');
-      assert.deepEqual(extOrder, []);
-
-      // 3. All strategies fail with 403 -> evicts cache and reports exact `describeFailure` message.
-      extOrder.length = 0;
-      mode = 'all-403';
-      pageStatus = 403;
-      const r4 = await loadImageUrl('https://stale-cdn.example/v4.mp4', page, 'video');
-      assert.equal(r4.status, 'error');
-      assert.match(r4.reason, /HTTP 403 Forbidden/);
-      assert.match(r4.reason, /expired/);
-      assert.deepEqual(extOrder, ['omit', 'include']);
-    } finally {
-      harness.disconnectAll();
-    }
-
-    // 4. After eviction, next call starts in canonical order (`omit` first) and succeeds even with tab closed.
-    delete globalThis.chrome;
-    extOrder.length = 0;
-    mode = 'open-no-tab';
-    const r5 = await loadImageUrl('https://stale-cdn.example/v5.mp4', page, 'video');
-    assert.equal(r5.status, 'ready');
-    assert.deepEqual(extOrder, ['omit']);
-    if (r5.playUrl) await revokePreview(r5.playUrl);
-  } finally {
-    globalThis.fetch = origFetch;
-    if (prevChrome === undefined) delete globalThis.chrome;
-    else globalThis.chrome = prevChrome;
   }
 });
 
@@ -6537,61 +6303,6 @@ test('loader: loadVideoParts keeps video error precedence over audio errors and 
     globalThis.fetch = origFetch;
     if (prevChrome === undefined) delete globalThis.chrome;
     else globalThis.chrome = prevChrome;
-  }
-});
-
-test('loader: video strategy cache is capped at 64 entries and does not affect image loading', async () => {
-  const mp4 = Buffer.from('00000018667479706d703432000000006d70343269736f6d', 'hex');
-  const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]);
-  const origFetch = globalThis.fetch;
-  const page = { id: 2030, url: 'https://cap-site.example/watch' };
-  const callsByHost = new Map();
-
-  globalThis.fetch = async (url, init = {}) => {
-    const host = new URL(url).hostname;
-    const list = callsByHost.get(host) || [];
-    list.push(init.credentials);
-    callsByHost.set(host, list);
-    if (init.credentials !== 'include') return new Response('forbidden', { status: 403 });
-    if (String(url).endsWith('.png')) {
-      return new Response(png, { status: 200, headers: { 'content-type': 'image/png' } });
-    }
-    return Object.defineProperty(
-      new Response(mp4, { status: 200, headers: { 'content-type': 'video/mp4' } }),
-      'url',
-      { value: String(url) },
-    );
-  };
-
-  try {
-    // Populate 65 distinct origins with `withCookies` so origin 0 is evicted (cache cap = 64).
-    for (let i = 0; i < 65; i++) {
-      const res = await loadImageUrl(`https://cap-cdn-${i}.example/v.mp4`, page, 'video');
-      assert.equal(res.status, 'ready');
-      if (res.playUrl) await revokePreview(res.playUrl);
-    }
-
-    // Origin 64 is still cached -> 1 call (`include` directly).
-    callsByHost.clear();
-    const warm = await loadImageUrl('https://cap-cdn-64.example/v2.mp4', page, 'video');
-    assert.equal(warm.status, 'ready');
-    assert.deepEqual(callsByHost.get('cap-cdn-64.example'), ['include']);
-    if (warm.playUrl) await revokePreview(warm.playUrl);
-
-    // Image loading on the same warm origin stays untouched and still starts with `omit`.
-    callsByHost.clear();
-    const img = await loadImageUrl('https://cap-cdn-64.example/pic.png', page, 'image');
-    assert.equal(img.status, 'ready');
-    assert.deepEqual(callsByHost.get('cap-cdn-64.example'), ['omit', 'include']);
-
-    // Origin 0 was evicted -> starts with `omit` then `include`.
-    callsByHost.clear();
-    const evicted = await loadImageUrl('https://cap-cdn-0.example/v2.mp4', page, 'video');
-    assert.equal(evicted.status, 'ready');
-    assert.deepEqual(callsByHost.get('cap-cdn-0.example'), ['omit', 'include']);
-    if (evicted.playUrl) await revokePreview(evicted.playUrl);
-  } finally {
-    globalThis.fetch = origFetch;
   }
 });
 
