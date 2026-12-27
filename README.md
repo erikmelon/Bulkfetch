@@ -130,6 +130,7 @@ ACCESSIBILITY.md         keyboard use, screen readers, known limits and how to r
 tools/icons/             the icon drawings: one for 48 and 128 px, one each for 32 and 16 px
 tools/make_icons.mjs     renders them to extension/icons (needs Chrome)
 tools/release-notes.mjs  prints the changelog entry for the current version, for its release
+tools/check-shared-files.mjs  names older open pull requests that change the same code files (needs gh)
 tools/collect-probe.js   console script: lists every size a page offers for an Alt+clicked image
 tools/video-probe.js     console script: inspects video elements, fetched media files, and page-data quality lists
 CHANGELOG.md             release history
@@ -138,6 +139,7 @@ LICENSE                  GNU General Public License v3.0
 package.json             marks the repo as ES modules for Node tests
 .github/workflows/test.yml  CI workflow: runs the unit tests and the offline browser tests on pull requests and pushes to main
 .github/workflows/release.yml  publishes a release when the version in manifest.json changes on main
+.github/workflows/shared-files.yml  fails when an older open pull request changes the same code files
 ```
 
 ## Tests

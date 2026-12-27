@@ -7,6 +7,7 @@ import {
 } from '../extension/lib/naming.js';
 import { sniffImageType, extensionFor, resolveType } from '../extension/lib/imagetype.js';
 import { releaseNotes } from '../tools/release-notes.mjs';
+import { sharedFiles } from '../tools/check-shared-files.mjs';
 import { signedLinkExpiry, withTimeout } from '../extension/lib/loader.js';
 
 const S = normalizeSettings({ prefix: 'House', separator: '_', start: 1, digits: 2 });
@@ -360,6 +361,22 @@ test('release notes: the version\'s own changelog entry, with links to files at 
   );
   assert.equal(releaseNotes(changelog, '1.1.0'), '- Old.');
   assert.throws(() => releaseNotes(changelog, '1.2'), /no entry for 1\.2$/);
+});
+
+test('shared files: only older pull requests that change the same extension file are named', () => {
+  const changed = new Map([
+    [14, ['extension/lib/naming.js']],
+    [12, ['extension/sidepanel/sidepanel.js', 'extension/lib/folder.js', 'extension/lib/folder.js', 'README.md']],
+    [11, ['tests/unit.test.mjs', 'README.md']],
+    [10, ['extension/lib/naming.js']],
+    [13, ['extension/lib/naming.js', 'extension/lib/folder.js', 'tests/unit.test.mjs', 'README.md']],
+  ]);
+  assert.deepEqual(sharedFiles(13, changed), [
+    { number: 10, files: ['extension/lib/naming.js'] },
+    { number: 12, files: ['extension/lib/folder.js'] },
+  ]);
+  assert.deepEqual(sharedFiles(11, changed), [], 'tests and docs may be shared');
+  assert.deepEqual(sharedFiles(10, changed), [], 'the oldest one may go first');
 });
 
 test('download links: give the ZIP that the release workflow publishes, never the main branch', () => {
