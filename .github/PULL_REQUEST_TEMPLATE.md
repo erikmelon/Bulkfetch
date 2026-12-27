@@ -4,7 +4,7 @@
 
 ## Changelog entry
 
-<!-- What users will notice, written as it should appear in CHANGELOG.md, without naming specific collect-mode sites. Write "None" if they won't notice anything. Don't edit CHANGELOG.md itself: the entry is added at the next release. -->
+<!-- What users will notice or what is safer now, written as it should appear in CHANGELOG.md, without naming specific collect-mode sites. For a security fix, use plain words and leave out how the old behavior could be exploited. Write "None" only if users won't notice anything and nothing is safer. Don't edit CHANGELOG.md itself: the entry is added at the next release. -->
 
 ## Tests run
 

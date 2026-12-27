@@ -6,6 +6,8 @@ import {
   resolvePlan, highestNumber,
 } from '../extension/lib/naming.js';
 import { sniffImageType, extensionFor, resolveType } from '../extension/lib/imagetype.js';
+import { releaseNotes } from '../tools/release-notes.mjs';
+import { sharedFiles } from '../tools/check-shared-files.mjs';
 import { signedLinkExpiry, withTimeout } from '../extension/lib/loader.js';
 
 const S = normalizeSettings({ prefix: 'House', separator: '_', start: 1, digits: 2 });
@@ -349,6 +351,42 @@ test('changelog: the newest version is the manifest\'s, with a date and text', (
   assert.match(heading, /^\d+(\.\d+)+ — \d{4}-\d{2}-\d{2}$/);
   assert.equal(heading.split(' ')[0], version, `CHANGELOG.md has no entry for ${version} at the top`);
   assert.ok(body.join('').trim(), `the entry for ${version} is empty`);
+});
+
+test('release notes: the version\'s own changelog entry, with links to files at its tag', () => {
+  const changelog = '# Changelog\r\n\r\n## Unreleased\r\n\r\n- Later.\r\n\r\n## 1.2.0 — 2026-01-02\r\n\r\n- **New:** a [page](PAGE.md) and a [site](https://example.com/).\r\n\r\n## 1.1.0 — 2026-01-01\r\n\r\n- Old.\r\n';
+  assert.equal(
+    releaseNotes(changelog, '1.2.0'),
+    '- **New:** a [page](https://github.com/erikmelon/Bulkfetch/blob/v1.2.0/PAGE.md) and a [site](https://example.com/).',
+  );
+  assert.equal(releaseNotes(changelog, '1.1.0'), '- Old.');
+  assert.throws(() => releaseNotes(changelog, '1.2'), /no entry for 1\.2$/);
+});
+
+test('shared files: only older pull requests that change the same extension file are named', () => {
+  const changed = new Map([
+    [14, ['extension/lib/naming.js']],
+    [12, ['extension/sidepanel/sidepanel.js', 'extension/lib/folder.js', 'extension/lib/folder.js', 'README.md']],
+    [11, ['tests/unit.test.mjs', 'README.md']],
+    [10, ['extension/lib/naming.js']],
+    [13, ['extension/lib/naming.js', 'extension/lib/folder.js', 'tests/unit.test.mjs', 'README.md']],
+  ]);
+  assert.deepEqual(sharedFiles(13, changed), [
+    { number: 10, files: ['extension/lib/naming.js'] },
+    { number: 12, files: ['extension/lib/folder.js'] },
+  ]);
+  assert.deepEqual(sharedFiles(11, changed), [], 'tests and docs may be shared');
+  assert.deepEqual(sharedFiles(10, changed), [], 'the oldest one may go first');
+});
+
+test('download links: give the ZIP that the release workflow publishes, never the main branch', () => {
+  const read = (file) => readFileSync(new URL(`../${file}`, import.meta.url), 'utf8');
+  assert.match(read('.github/workflows/release.yml'), /gh release create "\$tag" Bulkfetch\.zip /);
+  for (const file of ['README.md', 'docs/index.html']) {
+    const links = read(file).match(/https:[^\s"')]+\.zip/g) ?? [];
+    assert.ok(links.length, `${file} has a download link`);
+    for (const link of links) assert.equal(link, 'https://github.com/erikmelon/Bulkfetch/releases/latest/download/Bulkfetch.zip', file);
+  }
 });
 
 // ------------------------------------------------------------ collect mode (content/collect.js)
@@ -6059,6 +6097,25 @@ test('sidepanel: Pick from page starts disabled, so a click before the panel is 
   const button = /<button[^>]*\bid="page-picker-toggle"[^>]*>/.exec(html)?.[0];
   assert.ok(button, 'the Pick from page button is in sidepanel.html');
   assert.match(button, /\sdisabled(?=[\s>])/);
+});
+
+test('sidepanel: expanded Pick from page toggle keeps primary hover contrast and forced-colors styling', () => {
+  const css = readFileSync(new URL('../extension/sidepanel/sidepanel.css', import.meta.url), 'utf8');
+  const hoverRule = /\.page-picker-toggle\[aria-expanded="true"\]:hover:not\(:disabled\)\s*\{([^}]*)\}/.exec(css);
+  assert.ok(hoverRule, 'expanded hover rule exists in sidepanel.css');
+  assert.match(hoverRule[1], /background:\s*var\(--color-primary\)/);
+  assert.match(hoverRule[1], /color:\s*var\(--color-on-primary\)/);
+  assert.match(hoverRule[1], /opacity:\s*0\.9\b/);
+
+  const forcedColorsIdx = css.indexOf('@media (forced-colors: active)');
+  assert.ok(forcedColorsIdx >= 0, 'forced-colors media query exists');
+  const forcedColorsBlock = css.slice(forcedColorsIdx);
+  const forcedHoverRule = /\.page-picker-toggle\[aria-expanded="true"\]:hover:not\(:disabled\)\s*\{([^}]*)\}/.exec(forcedColorsBlock);
+  assert.ok(forcedHoverRule, 'expanded hover rule is also covered under forced-colors: active');
+  assert.match(forcedHoverRule[1], /background:\s*Highlight\b/);
+  assert.match(forcedHoverRule[1], /color:\s*HighlightText\b/);
+  assert.match(forcedHoverRule[1], /border-color:\s*Highlight\b/);
+  assert.match(forcedHoverRule[1], /opacity:\s*1\b/);
 });
 
 test('sidepanel: scan-preview arriving before list renders is queued and applied after renderPagePickerList', async () => {

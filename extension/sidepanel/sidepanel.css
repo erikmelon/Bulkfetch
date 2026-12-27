@@ -170,6 +170,11 @@ button:disabled { cursor: default; }
   color: var(--color-on-primary);
   border-color: transparent;
 }
+.page-picker-toggle[aria-expanded="true"]:hover:not(:disabled) {
+  background: var(--color-primary);
+  color: var(--color-on-primary);
+  opacity: 0.9;
+}
 .page-picker-unavailable { margin: 0; }
 .page-picker-status {
   margin: 0;
@@ -563,5 +568,8 @@ dialog .secondary { background: var(--color-surface-container-highest); }
   .page-picker-toggle[aria-expanded="true"],
   .picker-item-btn[aria-pressed="true"] .picker-check,
   .picker-badge { forced-color-adjust: none; background: Highlight; color: HighlightText; border-color: Highlight; }
+  .page-picker-toggle[aria-expanded="true"]:hover:not(:disabled) {
+    forced-color-adjust: none; background: Highlight; color: HighlightText; border-color: Highlight; opacity: 1;
+  }
   .picker-item-btn[aria-pressed="true"] .picker-check::after { border-color: HighlightText; }
 }

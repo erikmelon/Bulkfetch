@@ -8,10 +8,10 @@ Website: https://erikmelon.github.io/Bulkfetch/
 
 Needs Chrome 116 or later on a computer.
 
-1. [Download the ZIP](https://github.com/erikmelon/Bulkfetch/archive/refs/heads/main.zip) and unzip it somewhere you'll keep it (or clone the repo). Chrome runs the extension from that folder.
+1. [Download the ZIP](https://github.com/erikmelon/Bulkfetch/releases/latest/download/Bulkfetch.zip) and unzip it somewhere you'll keep it (or clone the repo). Chrome runs the extension from that folder. The ZIP is the latest version on the [Releases](https://github.com/erikmelon/Bulkfetch/releases) page.
 2. Open `chrome://extensions` in Chrome.
 3. Turn on **Developer mode** (top right).
-4. Click **Load unpacked** and choose the `extension` folder in this project.
+4. Click **Load unpacked** and choose the `extension` folder inside the unzipped one.
 5. Optional: pin the extension from the puzzle-piece menu so its icon stays in the toolbar.
 
 No build step is needed, and there is nothing else to install: the one library it uses, [Mediabunny](extension/vendor/mediabunny/README.md), is included.
@@ -43,7 +43,7 @@ While the panel is open, **Alt+click** (⌥-click on a Mac) an image on a page t
 - **Pick from page:** opens a list of the visible images and videos on the active page inside the side panel. Moving focus through the list scrolls each item into view and draws a highlight ring around it on the page; pressing Space or Enter adds or removes it. The list updates when you switch tabs or follow a link, and **Refresh list** scans again after the page adds more items. Thumbnails load through the extension without cookies and without following redirects.
 
 - **Which image:** the one under the pointer, even when the site covers it with an invisible layer, or when it is a CSS background.
-- **Which size:** the largest the page offers. The collector loads every size listed in `srcset` and `<picture>` and measures it. Where an image host serves its original when the URL's size parameter is removed, it tries that too. The URL is otherwise kept exactly as the page gave it, so signed links keep working. `tools/collect-probe.js` shows every size a page offers, to check a site by hand.
+- **Which size:** the largest the page offers. The collector checks the largest claimed size in `srcset` and `<picture>` first, and falls back to the other sizes only if it fails, stalls, or turns out smaller than claimed. Where an image host serves its original when the URL's size parameter is removed, it tries that too. The URL is otherwise kept exactly as the page gave it, so signed links keep working. `tools/collect-probe.js` shows every size a page offers, to check a site by hand.
 - **Videos:** Alt+click a video to collect it. Its tile and name work as for a video tab (a streamed one whose picture and sound are joined is saved as `.mp4`), and nothing is downloaded until you press **Download**.
   - A video that plays a file (an MP4, WebM or other video file) is collected as that file.
   - Most players on large sites **stream** instead: they build the video from separate picture and sound files that the page's own data lists in several qualities. The panel finds the clicked video in that data (by its length, the post's link and the page address, or by the post id on the player when the data gives no exact length), takes the largest picture file and the sound file, and joins them into one MP4 while saving, copying them without re-encoding. When the data offers no separate sound file, or a single file with sound is larger, that single file is saved instead.
@@ -107,10 +107,12 @@ extension/               ← load this folder in chrome://extensions
   background.js          opens the side panel when the icon is clicked, and answers the tiles' requests for video previews
   sidepanel/             the UI (HTML, CSS, JS)
   lib/announce.js        screen reader announcements (ARIA live regions)
+  lib/announce-core.js   shared classic script for ARIA live regions
   lib/naming.js          file names, conflicts, "continue numbering"
   lib/imagetype.js       detects the real image and video type from the file's bytes
   lib/loader.js          fetches images and videos for tab mode and collect mode
   lib/collect-url.js     collect mode: validates URLs and blocks local or private-network hosts from public pages
+  lib/collect-url-core.js  shared classic script for collect mode URL checks
   lib/preview.js         plays a collected video in its tile without following redirects
   lib/tabfetch.js        downloads a file through a page of its site, for files only given to that site's own pages
   lib/mux.js             joins a streamed video's picture and sound files into one MP4
@@ -129,13 +131,18 @@ PRIVACY.md               privacy policy, permissions, local storage and network 
 ACCESSIBILITY.md         keyboard use, screen readers, known limits and how to report a problem
 tools/icons/             the icon drawings: one for 48 and 128 px, one each for 32 and 16 px
 tools/make_icons.mjs     renders them to extension/icons (needs Chrome)
+tools/release-notes.mjs  prints the changelog entry for the current version, for its release
+tools/check-shared-files.mjs  names older open pull requests that change the same code files (needs gh)
 tools/collect-probe.js   console script: lists every size a page offers for an Alt+clicked image
 tools/video-probe.js     console script: inspects video elements, fetched media files, and page-data quality lists
+tools/check-guardrails.mjs  checks privacy, secrets, and CHANGELOG.md rules
 CHANGELOG.md             release history
 GLOSSARY.md              terms used for what the side panel shows and saves
 LICENSE                  GNU General Public License v3.0
 package.json             marks the repo as ES modules for Node tests
 .github/workflows/test.yml  CI workflow: runs the unit tests and the offline browser tests on pull requests and pushes to main
+.github/workflows/release.yml  publishes a release when the version in manifest.json changes on main
+.github/workflows/shared-files.yml  fails when an older open pull request changes the same code files
 ```
 
 ## Tests
