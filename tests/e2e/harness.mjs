@@ -164,13 +164,12 @@ export async function openPanel(browser, sw, extId, windowId, {
   if (logPageError) {
     page.on('pageerror', (e) => console.log('  [panel error]', e.message));
   }
+  // Chrome reports the new window's address before the panel has replaced the blank page.
+  await page.waitForFunction((u) => location.href === u && document.readyState === 'complete', { polling: 50 }, url);
   return page;
 }
 
 export async function seedOpfsFolder(panel, folderName, settings, { clear = false, reload = true } = {}) {
-  if (settings) {
-    await panel.waitForFunction(() => globalThis.chrome?.storage, { polling: 50 });
-  }
   await panel.evaluate(async (name, cfg, shouldClear) => {
     if (cfg) await chrome.storage.local.set({ settings: cfg });
     const root = await navigator.storage.getDirectory();

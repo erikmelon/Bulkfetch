@@ -115,7 +115,6 @@ try {
   await highlight(TWELVE);
 
   const panel = await openPanel(browser, sw, extId, windowId, { height: 800, viewport: null });
-  await panel.waitForFunction(() => globalThis.chrome?.storage, { polling: 50 }); // the page may still be loading
   await panel.evaluate(() => chrome.storage.local.set({ settings: { prefix: 'House', separator: '_', start: 1, digits: 2 } }));
   await panel.reload();
 
