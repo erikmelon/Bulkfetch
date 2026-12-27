@@ -13,7 +13,7 @@ import { extensionFor, isImageMime, isVideoMime, normalizeMime, resolveType } fr
 import { peekBytes, bodySize } from './stream.js';
 import { tabFetch } from './tabfetch.js';
 import { isAllowedCollectUrl, isLocalPage } from './collect-url.js';
-import { previewAddress } from './preview.js';
+import { previewAddress, revokePreview } from './preview.js';
 
 const FETCH_TIMEOUT_MS = 30_000;
 const PROBE_TIMEOUT_MS = FETCH_TIMEOUT_MS; // the in-tab fetch may be just as slow
@@ -45,7 +45,7 @@ export async function loadTabImage(tab) {
   const isHttp = scheme === 'http:' || scheme === 'https:';
   const guardOpts = { publicFailedReason: TAB_PUBLIC_FETCH_FAILED_REASON };
   const direct = await fetchDirect(url, isHttp ? notPrivate(withoutCookies, { url }, guardOpts) : withoutCookies);
-  if (direct.status === 'ready') return isHttp ? playable(direct, false) : direct;
+  if (direct.status === 'ready') return isHttp ? playable(direct, false, { allowPrivate: isLocalPage(url) }) : direct;
   if (direct.blocked || direct.redirected) return { status: 'error', reason: direct.reason };
 
   const probe = await probeInTab(tab.id, { noRedirect: Boolean(direct.publicRejected) });
@@ -60,7 +60,7 @@ export async function loadTabImage(tab) {
       }
       // A video tab whose file needs the site's cookies.
       const second = await fetchDirect(url, isHttp ? notPrivate(withCookies, { url }, guardOpts) : withCookies);
-      if (second.status === 'ready') return isHttp ? playable(second, true) : second;
+      if (second.status === 'ready') return isHttp ? playable(second, true, { allowPrivate: isLocalPage(url) }) : second;
       if (second.blocked || second.redirected) return { status: 'error', reason: second.reason };
       return { status: 'error', reason: describeFailure(url, second, probe) };
     }
@@ -103,12 +103,14 @@ export async function loadImageUrl(url, page, kind, { allowLocalProxyFallback = 
     return { status: 'error', reason: 'Blocked URL: only allowed HTTP(S) media addresses can be collected.' };
   }
   const guardOpts = { allowLocalProxyFallback: allowLocalProxyFallback === true };
+  const allowPrivate = isLocalPage(page.url);
+  const previewOpts = { allowPrivate, allowLocalProxyFallback: guardOpts.allowLocalProxyFallback };
   const direct = await fetchDirect(url, notPrivate(withoutCookies, page, guardOpts));
-  if (direct.status === 'ready' || direct.blocked) return playable(direct, false);
+  if (direct.status === 'ready' || direct.blocked) return playable(direct, false, previewOpts);
   const second = direct.publicRejected
     ? direct
     : await fetchDirect(url, notPrivate(withCookies, page, guardOpts));
-  if (second.status === 'ready' || second.blocked) return playable(second, true);
+  if (second.status === 'ready' || second.blocked) return playable(second, true, previewOpts);
   // The page would follow the redirect that was refused here.
   if (second.redirected) return { status: 'error', reason: second.reason };
   const noRedirect = Boolean(direct.publicRejected || second.publicRejected);
@@ -154,16 +156,22 @@ export async function loadVideoParts(video, audio, page, options = {}) {
   const picture = await loadImageUrl(video, page, 'video', options);
   if (picture.status !== 'ready' || !audio) return picture;
   const sound = await loadImageUrl(audio, page, 'video', options);
-  if (sound.status !== 'ready') return { status: 'error', reason: `The audio file: ${sound.reason}` };
+  if (sound.playUrl) void revokePreview(sound.playUrl);
+  if (sound.status !== 'ready') {
+    if (picture.playUrl) void revokePreview(picture.playUrl);
+    return { status: 'error', reason: `The audio file: ${sound.reason}` };
+  }
   return {
     ...picture, mime: 'video/mp4', ext: 'mp4', size: picture.size + sound.size,
     audioUrl: audio, fetchAudio: sound.fetchFile,
   };
 }
 
-/** Lets the panel play a collected video without following redirects. */
-function playable(result, cookies) {
-  return result.kind === 'video' ? { ...result, playUrl: previewAddress(result.finalUrl, cookies) } : result;
+/** Lets the panel play a video without following redirects, bound to its locality policy. */
+async function playable(result, cookies, { allowPrivate = false, allowLocalProxyFallback = false } = {}) {
+  if (result.kind !== 'video') return result;
+  const playUrl = await previewAddress(result.finalUrl, cookies, { allowPrivate, allowLocalProxyFallback });
+  return { ...result, playUrl };
 }
 
 function ready(blob, mime, source) {

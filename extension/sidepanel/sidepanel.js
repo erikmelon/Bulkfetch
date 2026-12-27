@@ -4,7 +4,7 @@ import {
 } from '../lib/naming.js';
 import { loadTabImage, loadImageUrl, loadVideoParts } from '../lib/loader.js';
 import { isAllowedCollectUrl, isScriptablePageUrl } from '../lib/collect-url.js';
-import { previewAddress } from '../lib/preview.js';
+import { pickerPreviewUrl, revokePreview } from '../lib/preview.js';
 import { joinTracks } from '../lib/mux.js';
 import { extensionFor, resolveType } from '../lib/imagetype.js';
 import * as folder from '../lib/folder.js';
@@ -94,8 +94,6 @@ let lastVscoNote = '';
 
 /**
  * @typedef {object} Entry
- * @property {string} key 'tab:<id>' for a tab, 'vsco:<mediaId>' for a VSCO photo, 'pick:<url>' for a collected image
- * @property {number} [tabId] the tab (tabs mode only)
  * @property {string} [previewUrl] thumbnail shown when there is no blob yet (VSCO)
  * @property {string} [remoteUrl] file fetched only when saving (VSCO originals, videos)
  * @property {string} [playUrl] what the tile plays, when not remoteUrl itself (collected videos, see lib/preview.js)
@@ -114,7 +112,6 @@ let lastVscoNote = '';
  * @property {'loading'|'ready'|'not-image'|'error'} status
  * @property {boolean} included
  * @property {Blob} [blob]
- * @property {string} [mime]
  * @property {string} [ext]
  * @property {number} [width]
  * @property {number} [height]
@@ -167,12 +164,14 @@ const state = {
     open: false,
     scanning: false,
     tabId: null,
+    tabUrl: '',
     items: [],
     total: 0,
     truncated: false,
     scanLimitReached: false,
     highlightedId: null,
     pendingIds: new Set(),
+    pendingPreviews: new Map(),
     itemEls: new Map(),
     requestSeq: 0,
     scanRequestId: null,
@@ -213,10 +212,11 @@ function pumpQueue() {
 
 function clearImage(entry) {
   if (entry.objectUrl) URL.revokeObjectURL(entry.objectUrl);
+  if (entry.playUrl) void revokePreview(entry.playUrl);
   if (entry.kind === 'video') entry.remoteUrl = '';
   Object.assign(entry, {
     playUrl: '', audioUrl: '', fetchAudio: null,
-    blob: null, mime: '', ext: '', width: 0, height: 0, objectUrl: '', reason: '',
+    blob: null, ext: '', width: 0, height: 0, objectUrl: '', reason: '',
     kind: 'image', fetchFile: null, size: 0, duration: 0, noPreview: false,
   });
 }
@@ -235,7 +235,10 @@ function startLoad(entry, load) {
     } catch (err) {
       result = { status: 'error', reason: err?.message || String(err) };
     }
-    if (!result || entry.loadToken !== token) return;
+    if (!result || entry.loadToken !== token) {
+      if (result?.playUrl) void revokePreview(result.playUrl);
+      return;
+    }
     await applyResult(entry, result);
     if (entry.loadToken === token) {
       updateTile(entry);
@@ -247,7 +250,6 @@ function startLoad(entry, load) {
 async function applyResult(entry, result) {
   if (result.status !== 'ready') {
     entry.status = result.status;
-    entry.mime = result.mime || '';
     entry.reason = result.reason;
     return;
   }
@@ -255,7 +257,7 @@ async function applyResult(entry, result) {
     // Nothing is downloaded yet. The tile's <video> shows the first frame and
     // reads the size and duration (see createEntry); saving streams the file.
     Object.assign(entry, {
-      status: 'ready', kind: 'video', mime: result.mime, ext: result.ext, size: result.size,
+      status: 'ready', kind: 'video', ext: result.ext, size: result.size,
       remoteUrl: result.remoteUrl, playUrl: result.playUrl || '', fetchFile: result.fetchFile,
       audioUrl: result.audioUrl || '', fetchAudio: result.fetchAudio || null,
     });
@@ -284,7 +286,7 @@ async function applyResult(entry, result) {
     }
     URL.revokeObjectURL(objectUrl);
   }
-  Object.assign(entry, { status: 'ready', blob: result.blob, mime: result.mime, ext: result.ext });
+  Object.assign(entry, { status: 'ready', blob: result.blob, ext: result.ext });
 }
 
 // ---------------------------------------------------------------- tab selection
@@ -415,7 +417,7 @@ function createEntry(key, tabId) {
   const num = el.querySelector('.num');
   /** @type {Entry} */
   const entry = {
-    key, tabId, url: '', title: '', status: 'loading', included: true,
+    url: '', title: '', status: 'loading', included: true,
     el, img, video, checkbox, info, retry, fname, num,
   };
   video.addEventListener('loadedmetadata', () => {
@@ -641,7 +643,7 @@ function updateDerived() {
       const name = names[itemIdx++];
       numText = String(number);
       fnameText = name;
-      if (nameOf) nameOf.set(entry, { name, number });
+      if (nameOf) nameOf.set(entry, number);
     } else if (entry.status === 'loading') {
       fnameText = entry.included ? 'Waiting…' : 'Skipped';
     } else if (entry.status === 'ready') {
@@ -1341,7 +1343,6 @@ function addVscoItems(v, items) {
       title: `@${v.username} · ${item.fileName}`,
       status: 'ready',
       ext: item.ext,
-      mime: '',
       width: item.width,
       height: item.height,
       previewUrl: item.thumbUrl,
@@ -1595,12 +1596,12 @@ function currentLabels(nameOf = null) {
   if (state.mode !== 'picks') return labels;
   if (!nameOf) {
     const items = saveItems();
-    nameOf = new Map(items.map((e, i) => [e, { number: state.settings.start + i }]));
+    nameOf = new Map(items.map((e, i) => [e, state.settings.start + i]));
   }
   for (const key of state.picks) {
     const entry = state.entries.get(key);
     const planned = nameOf.get(entry);
-    labels[entry.url] = planned ? String(planned.number)
+    labels[entry.url] = planned !== undefined ? String(planned)
       : entry.status === 'loading' ? '…'
         : entry.status === 'ready' ? '–' : '!';
   }
@@ -1789,13 +1790,21 @@ function scheduleSameDocumentRescan(tabId) {
   }, PICKER_RESCAN_DEBOUNCE_MS);
 }
 
+function revokePickerPreviews(items = state.pagePicker.items) {
+  const urls = items.map((item) => item.safePreviewUrl).filter(Boolean);
+  if (urls.length) void revokePreview(urls);
+}
+
 function resetPagePickerItems() {
+  revokePickerPreviews();
+  state.pagePicker.tabUrl = '';
   state.pagePicker.items = [];
   state.pagePicker.total = 0;
   state.pagePicker.truncated = false;
   state.pagePicker.scanLimitReached = false;
   state.pagePicker.itemEls.clear();
   state.pagePicker.pendingIds.clear();
+  state.pagePicker.pendingPreviews.clear();
   els.pagePickerList?.replaceChildren();
 }
 
@@ -1808,6 +1817,7 @@ function renderPagePicker() {
       state.pagePicker.open = false;
       clearPendingPickerRescan();
       clearPageHighlight();
+      resetPagePickerItems();
     }
     return;
   }
@@ -1893,26 +1903,25 @@ function renderPagePickerList() {
 
     btn.dataset.itemId = item.id;
     btn.classList.toggle('video', item.kind !== 'image');
-    btn.setAttribute('aria-label', item.accessibleLabel || item.name);
     img.addEventListener('error', () => {
       if (item.fallbackPreviewUrl && !item.fallbackUsed) {
+        const prev = item.safePreviewUrl;
         item.fallbackUsed = true;
         item.posterFailed = true;
-        item.previewUrl = item.fallbackPreviewUrl;
+        item.safePreviewUrl = item.fallbackPreviewUrl;
+        if (prev) void revokePreview(prev);
         img.src = item.fallbackPreviewUrl;
         return;
       }
       item.posterFailed = true;
       if (img.hasAttribute('src')) img.removeAttribute('src');
     });
-    if (item.previewUrl) {
-      img.src = /^https?:\/\//i.test(item.previewUrl)
-        ? previewAddress(item.previewUrl, false)
-        : item.previewUrl;
+    if (item.safePreviewUrl) {
+      img.src = item.safePreviewUrl;
     } else {
       img.removeAttribute('src');
     }
-    nameEl.textContent = item.name;
+    nameEl.textContent = item.name || (item.kind === 'video' ? 'Video' : 'Image');
     detailsEl.textContent = pickerItemDetails(item);
 
     state.pagePicker.itemEls.set(item.id, { li, btn, img, badge: badgeEl });
@@ -1925,34 +1934,68 @@ function renderPagePickerList() {
   }
 }
 
-function handleScanPreview(port, msg) {
-  if (!state.pagePicker.open || msg.requestId !== state.pagePicker.scanRequestId) return;
-  const senderTabId = port.sender?.tab?.id;
-  if (state.pagePicker.tabId != null && senderTabId != null && senderTabId !== state.pagePicker.tabId) return;
-  if (!msg.id || typeof msg.previewUrl !== 'string' || !/^data:image\//i.test(msg.previewUrl)) return;
-  const item = findPickerItem(msg.id);
-  const refs = state.pagePicker.itemEls.get(msg.id);
+function applyScanPreview(id, previewUrl) {
+  const item = findPickerItem(id);
+  const refs = state.pagePicker.itemEls.get(id);
   if (!item || !refs?.img || refs.img.isConnected === false) return;
-  item.fallbackPreviewUrl = msg.previewUrl;
-  if (!item.previewUrl || item.posterFailed) {
+  item.fallbackPreviewUrl = previewUrl;
+  if (!item.safePreviewUrl || item.posterFailed) {
+    const prev = item.safePreviewUrl;
     item.fallbackUsed = true;
-    item.previewUrl = msg.previewUrl;
-    refs.img.src = msg.previewUrl;
+    item.safePreviewUrl = previewUrl;
+    if (prev) void revokePreview(prev);
+    refs.img.src = previewUrl;
   }
 }
 
-function handleScanResult(port, msg) {
+function handleScanPreview(port, msg) {
+  if (!state.pagePicker.open || msg.requestId !== state.pagePicker.scanRequestId) return;
+  const senderTabId = port.sender?.tab?.id;
+  const expectedTabId = state.pagePicker.scanning ? state.activeTab?.id : state.pagePicker.tabId;
+  if (expectedTabId != null && senderTabId != null && senderTabId !== expectedTabId) return;
+  if (!msg.id || typeof msg.previewUrl !== 'string' || !/^data:image\//i.test(msg.previewUrl)) return;
+  if (state.pagePicker.scanning) {
+    state.pagePicker.pendingPreviews.set(msg.id, msg.previewUrl);
+    return;
+  }
+  applyScanPreview(msg.id, msg.previewUrl);
+}
+
+async function handleScanResult(port, msg) {
   if (msg.requestId !== state.pagePicker.scanRequestId || !state.pagePicker.open) return;
+  const requestId = msg.requestId;
+  const tabId = port.sender?.tab?.id ?? state.activeTab?.id ?? null;
+  const tabUrl = port.sender?.tab?.url || state.activeTab?.url || '';
+  const rawItems = Array.isArray(msg.items) ? msg.items : [];
+  const safePreviewUrls = await Promise.all(
+    rawItems.map((item) => pickerPreviewUrl(item.previewUrl, tabUrl, {
+      allowLocalProxyFallback: state.allowLocalProxyFallback,
+    })),
+  );
+  if (requestId !== state.pagePicker.scanRequestId || !state.pagePicker.open) {
+    void revokePreview(safePreviewUrls);
+    return;
+  }
+  revokePickerPreviews();
   const prevCount = state.pagePicker.items.length;
   const prevTotal = state.pagePicker.total;
   state.pagePicker.scanning = false;
-  state.pagePicker.tabId = port.sender?.tab?.id ?? state.activeTab?.id ?? null;
-  state.pagePicker.items = Array.isArray(msg.items) ? msg.items : [];
+  state.pagePicker.tabId = tabId;
+  state.pagePicker.tabUrl = tabUrl;
+  state.pagePicker.items = rawItems.map((item, i) => ({
+    ...item,
+    safePreviewUrl: safePreviewUrls[i],
+  }));
   state.pagePicker.total = Number(msg.total) || state.pagePicker.items.length;
   state.pagePicker.truncated = Boolean(msg.truncated);
   state.pagePicker.scanLimitReached = Boolean(msg.scanLimitReached);
   state.pagePicker.pendingIds.clear();
   renderPagePickerList();
+  if (state.pagePicker.pendingPreviews.size) {
+    const pending = [...state.pagePicker.pendingPreviews.entries()];
+    state.pagePicker.pendingPreviews.clear();
+    for (const [id, previewUrl] of pending) applyScanPreview(id, previewUrl);
+  }
   renderPagePicker();
 
   const count = state.pagePicker.items.length;
@@ -1982,6 +2025,7 @@ async function scanActivePage({ refresh: isRefresh = false, auto = false } = {})
   state.pagePicker.scanIsRefresh = isRefresh || (supersedesManual && state.pagePicker.scanIsRefresh);
   state.pagePicker.scanIsAuto = auto && !supersedesManual;
   state.pagePicker.scanning = true;
+  state.pagePicker.pendingPreviews.clear();
   renderPagePicker();
   if (!auto) {
     announcePickerStatus(isRefresh ? 'Refreshing list…' : 'Scanning page for images and videos…');
@@ -2019,6 +2063,7 @@ function setupPagePicker() {
     } else {
       clearPendingPickerRescan();
       clearPageHighlight();
+      resetPagePickerItems();
       announcePickerStatus('');
     }
   });
@@ -2182,6 +2227,11 @@ async function init() {
   addEventListener('pagehide', () => {
     flushSettingsSave();
     stopVideoData();
+    const previewUrls = [
+      ...[...state.entries.values()].map((e) => e.playUrl),
+      ...state.pagePicker.items.map((item) => item.safePreviewUrl),
+    ].filter(Boolean);
+    if (previewUrls.length) void revokePreview(previewUrls);
   });
   await refresh();
   const [active] = await chrome.tabs.query({ windowId: state.windowId, active: true });

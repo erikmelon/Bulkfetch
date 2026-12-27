@@ -3,7 +3,6 @@
 // flows in Chrome without using a pointer for page collection.
 // Setup: npm install   Run: node collect-keyboard-offline.mjs
 import http from 'node:http';
-import fs from 'node:fs/promises';
 import path from 'node:path';
 import {
   E2E_DIR,
@@ -17,7 +16,6 @@ import {
   sleep,
 } from './harness.mjs';
 
-const PROFILE = path.join(E2E_DIR, 'profile-collect-keyboard');
 const CHROME = await requireChrome();
 const runner = createRunner();
 const { check } = runner;
@@ -217,7 +215,7 @@ async function readFocusRing(page) {
   }
 }
 
-const { browser, sw, extId, close } = await launchExtension({ chrome: CHROME, profileDir: PROFILE });
+const { browser, sw, extId, close } = await launchExtension({ chrome: CHROME });
 
 try {
   const painter = await browser.newPage();
@@ -290,12 +288,20 @@ try {
 
   const items = await panel.$$eval('#page-picker-list .picker-item-btn', (els) => els.map((e) => ({
     id: e.dataset.itemId,
-    label: e.getAttribute('aria-label'),
+    hasAriaLabel: e.hasAttribute('aria-label'),
     pressed: e.getAttribute('aria-pressed'),
     name: e.querySelector('.picker-name').textContent,
+    details: e.querySelector('.picker-details').textContent,
   })));
   check('Enter opens Pick from page and lists 3 page items in document order',
     items.length === 3 && items[0].name === 'Red studio sample' && items[1].name === 'Green backdrop',
+    JSON.stringify(items));
+  check('picker item buttons use native visible name and details without an aria-label override',
+    items.length === 3
+      && items.every((it) => !it.hasAriaLabel && it.name.length > 0 && it.details.length > 0)
+      && /^Image · \d+ × \d+$/.test(items[0].details)
+      && /^Image · \d+ × \d+$/.test(items[1].details)
+      && /^Video(?: · \d+ × \d+)?$/.test(items[2].details),
     JSON.stringify(items));
   check('1x1 pixel, 12x12 icon, and image in a transparent parent are left out of the list',
     !items.some((it) => /Tracker pixel|Tiny icon|Transparent parent/.test(it.name)),
@@ -591,7 +597,6 @@ try {
 } finally {
   await close();
   server.close();
-  await fs.rm(PROFILE, { recursive: true, force: true }).catch(() => {});
 }
 
 runner.finish();

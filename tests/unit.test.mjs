@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   normalizeSettings, sanitizePrefix, fileNameFor, planNames, findConflicts,
-  resolvePlan, highestNumber, numberInName,
+  resolvePlan, highestNumber,
 } from '../extension/lib/naming.js';
 import { sniffImageType, extensionFor, resolveType } from '../extension/lib/imagetype.js';
 import { signedLinkExpiry, withTimeout } from '../extension/lib/loader.js';
@@ -35,20 +35,15 @@ test('an image whose type may change conflicts with every image of that name', (
 
 test('existing numbers are found across extensions and case', () => {
   const names = ['House_01.jpg', 'house_14.WEBP', 'House_x.jpg', 'Other_99.jpg', 'House_007.png', '.DS_Store'];
-  assert.equal(numberInName('House_14.webp', S), 14);
   assert.equal(highestNumber(names, S), 14);
   assert.equal(highestNumber(['a.txt'], S), null);
 
   // Regex metacharacters in prefix and dot separator match literally.
   const meta = normalizeSettings({ prefix: 'My.House (1)+[a]', separator: '.', start: 1, digits: 2 });
-  assert.equal(numberInName('My.House (1)+[a].05.jpg', meta), 5);
-  assert.equal(numberInName('MyXHouse (1)+[a]X05.jpg', meta), null);
   assert.equal(highestNumber(['MyXHouse (1)+[a].99.jpg', 'my.house (1)+[a].03.PNG', 'My.House (1)+[a]X50.jpg', 'My.House (1)+[a].12.webp'], meta), 12);
 
   // Empty prefix matches bare numbered files only.
   const bare = normalizeSettings({ prefix: '', separator: '_', start: 1, digits: 2 });
-  assert.equal(numberInName('07.jpg', bare), 7);
-  assert.equal(numberInName('House_99.jpg', bare), null);
   assert.equal(highestNumber(['House_99.jpg', '02.png', '15.JPG', '_20.jpg'], bare), 15);
 });
 
@@ -87,6 +82,7 @@ test('image types come from bytes, not from the URL or a wrong header', () => {
   assert.equal(sniffImageType(b(0, 0, 0, 0x1c, ...str('ftypavif'), 0, 0, 0, 0, ...str('avifmif1'))), 'image/avif');
   assert.equal(sniffImageType(b(0, 0, 0, 0x18, ...str('ftypheic'), 0, 0, 0, 0, ...str('mif1heic'))), 'image/heic');
   assert.equal(sniffImageType(str('<?xml version="1.0"?>\n<svg xmlns="http://www.w3.org/2000/svg">')), 'image/svg+xml');
+  assert.equal(sniffImageType(b(0xef, 0xbb, 0xbf, ...str('<svg xmlns="http://www.w3.org/2000/svg">'))), 'image/svg+xml');
   assert.equal(sniffImageType(str('<!doctype html><html>')), null);
   // A WebP served as image/jpeg is saved as .webp.
   const t = resolveType(str('RIFF\0\0\0\0WEBPVP8 '), 'image/jpeg');
@@ -2999,6 +2995,7 @@ test('loader: loadTabImage routes HTTP(S) video previews through /video-preview 
   let landsOn = 'https://cdn2.example/clip.mp4';
   let needsCookies = false;
 
+  const previewCalls = [];
   try {
     globalThis.chrome = {
       scripting: {
@@ -3006,16 +3003,27 @@ test('loader: loadTabImage routes HTTP(S) video previews through /video-preview 
       },
     };
     globalThis.fetch = async (url, init = {}) => {
+      previewCalls.push({ url: String(url), init: { ...init } });
       if (needsCookies && init.credentials !== 'include') return new Response('forbidden', { status: 403 });
       return Object.defineProperty(new Response(mp4, { headers: { 'content-type': 'video/mp4' } }), 'url', { value: landsOn });
     };
 
-    const played = (result) => Object.fromEntries(new URL(result.playUrl, 'chrome-extension://x').searchParams);
+    const own = 'https://extension.test';
+    const tokenParams = (result) => Object.fromEntries(new URL(result.playUrl, own).searchParams);
 
     const directVid = await loadTabImage({ id: 10, url: 'https://public.example/v.mp4' });
     assert.equal(directVid.status, 'ready');
     assert.equal(directVid.kind, 'video');
-    assert.deepEqual(played(directVid), { cookies: '0', url: 'https://cdn2.example/clip.mp4' });
+    const directParams = tokenParams(directVid);
+    assert.ok(directParams.token && !('url' in directParams) && !('cookies' in directParams));
+    previewCalls.length = 0;
+    const directPreview = await answerPreview(new Request(own + directVid.playUrl, { headers: { range: 'bytes=0-15' } }), own);
+    assert.equal(directPreview.status, 200);
+    assert.equal(previewCalls.at(-1).url, 'https://cdn2.example/clip.mp4');
+    assert.equal(previewCalls.at(-1).init.credentials, 'omit');
+    assert.equal(previewCalls.at(-1).init.redirect, 'error');
+    assert.equal(previewCalls.at(-1).init.targetAddressSpace, 'public');
+    assert.deepEqual(previewCalls.at(-1).init.headers, { range: 'bytes=0-15' });
     landsOn = 'http://127.0.0.1/private.mp4';
     await assert.rejects(directVid.fetchFile('https://public.example/v.mp4', {}), /private network/);
 
@@ -3024,7 +3032,15 @@ test('loader: loadTabImage routes HTTP(S) video previews through /video-preview 
     const cookieVid = await loadTabImage({ id: 11, url: 'https://public.example/auth.mp4' });
     assert.equal(cookieVid.status, 'ready');
     assert.equal(cookieVid.kind, 'video');
-    assert.deepEqual(played(cookieVid), { cookies: '1', url: 'https://cdn2.example/auth-clip.mp4' });
+    const cookieParams = tokenParams(cookieVid);
+    assert.ok(cookieParams.token && !('url' in cookieParams) && !('cookies' in cookieParams));
+    previewCalls.length = 0;
+    const cookiePreview = await answerPreview(new Request(own + cookieVid.playUrl), own);
+    assert.equal(cookiePreview.status, 200);
+    assert.equal(previewCalls.at(-1).url, 'https://cdn2.example/auth-clip.mp4');
+    assert.equal(previewCalls.at(-1).init.credentials, 'include');
+    assert.equal(previewCalls.at(-1).init.redirect, 'error');
+    assert.equal(previewCalls.at(-1).init.targetAddressSpace, 'public');
     landsOn = 'http://192.168.1.1/private.mp4';
     await assert.rejects(cookieVid.fetchFile('https://public.example/auth.mp4', {}), /private network/);
   } finally {
@@ -3214,7 +3230,7 @@ test('loader: loadTabImage preserves local tabs and data:/blob:/file: tabs', asy
   }
 });
 
-import { answerPreview, previewAddress } from '../extension/lib/preview.js';
+import { answerPreview, pickerPreviewUrl, previewAddress, revokePreview } from '../extension/lib/preview.js';
 
 test('collect: only the user\'s own Alt+click collects; events a page makes are left alone', async () => {
   const h = createCollectHarness();
@@ -3271,8 +3287,8 @@ test('collect DOM: reuses decoded naturalWidth/naturalHeight and probes only the
   h.setElementsAtPoint(() => [single]);
   const pick1 = await h.pickElement(single);
   assert.equal(pick1.url, 'https://cdn.test/only.jpg');
-  assert.equal(pick1.width, 1200);
-  assert.equal(pick1.height, 900);
+  assert.equal('width' in pick1, false);
+  assert.equal('height' in pick1, false);
   assert.deepEqual(loadedUrls, []);
 
   // 6-width srcset with density-scaled DOM naturalWidth (e.g. 400 on 2x screen):
@@ -3285,8 +3301,6 @@ test('collect DOM: reuses decoded naturalWidth/naturalHeight and probes only the
   h.setElementsAtPoint(() => [resp]);
   const pick2 = await h.pickElement(resp);
   assert.equal(pick2.url, 'https://cdn.test/p-2048.jpg');
-  assert.equal(pick2.width, 2048);
-  assert.equal(pick2.height, 1536);
   assert.deepEqual(loadedUrls, ['https://cdn.test/p-2048.jpg']);
 
   // srcset image already showing the largest file (2048w) with density-scaled naturalWidth=400:
@@ -3300,8 +3314,6 @@ test('collect DOM: reuses decoded naturalWidth/naturalHeight and probes only the
   h.setElementsAtPoint(() => [hidpi]);
   const pick3 = await h.pickElement(hidpi);
   assert.equal(pick3.url, 'https://cdn.test/p-2048.jpg');
-  assert.equal(pick3.width, 2048);
-  assert.equal(pick3.height, 1536);
   assert.deepEqual(loadedUrls, ['https://cdn.test/p-2048.jpg']);
 
   // Slow image whose naturalWidth/naturalHeight appear before onload resolves early via polling.
@@ -3339,33 +3351,52 @@ test('collect DOM: reuses decoded naturalWidth/naturalHeight and probes only the
   assert.equal(h.posted.length, prevPosted + 1);
   const pick4 = h.posted.at(-1);
   assert.equal(pick4.url, 'https://cdn.test/slow.jpg');
-  assert.equal(pick4.width, 2000);
-  assert.equal(pick4.height, 1500);
   assert.equal(abortedIncomplete, true);
 });
 
-test('preview: a collected video plays through the extension, with cookies only when its link needs them', async () => {
+test('preview: a collected video plays through the extension with an opaque token and public-network checks', async () => {
   const mp4 = Buffer.from('00000018667479706d703432000000006d70343269736f6d', 'hex');
   const origFetch = globalThis.fetch;
   let needsCookies = false;
-  globalThis.fetch = async (url, init) => {
+  const fetchCalls = [];
+  globalThis.fetch = async (url, init = {}) => {
+    fetchCalls.push({ url: String(url), init: { ...init } });
     if (needsCookies && init.credentials !== 'include') return new Response('', { status: 403 });
     return Object.defineProperty(new Response(mp4, { headers: { 'content-type': 'video/mp4' } }), 'url', { value: 'https://cdn2.example/v.mp4?a=1&b=2' });
   };
+  const own = 'https://extension.test';
   const page = { id: 42, url: 'https://site.example/post' };
-  const played = (result) => Object.fromEntries(new URL(result.playUrl, 'chrome-extension://x').searchParams);
+  const params = (result) => Object.fromEntries(new URL(result.playUrl, own).searchParams);
   try {
     const plain = await loadImageUrl('https://cdn.example/v.mp4', page, 'video');
     assert.equal(plain.remoteUrl, 'https://cdn.example/v.mp4'); // saving still uses the link as the page gave it
-    assert.deepEqual(played(plain), { cookies: '0', url: 'https://cdn2.example/v.mp4?a=1&b=2' });
+    const plainParams = params(plain);
+    assert.ok(plainParams.token && !('url' in plainParams) && !('cookies' in plainParams));
+
+    fetchCalls.length = 0;
+    const plainRes = await answerPreview(new Request(`${own}${plain.playUrl}`, { headers: { range: 'bytes=0-63' } }), own);
+    assert.equal(plainRes.status, 200);
+    assert.equal(fetchCalls.length, 1);
+    assert.equal(fetchCalls[0].url, 'https://cdn2.example/v.mp4?a=1&b=2');
+    assert.equal(fetchCalls[0].init.credentials, 'omit');
+    assert.equal(fetchCalls[0].init.redirect, 'error');
+    assert.equal(fetchCalls[0].init.targetAddressSpace, 'public');
+    assert.deepEqual(fetchCalls[0].init.headers, { range: 'bytes=0-63' });
+
     needsCookies = true;
-    assert.equal(played(await loadImageUrl('https://cdn.example/v.mp4', page, 'video')).cookies, '1');
+    const authed = await loadImageUrl('https://cdn.example/v.mp4', page, 'video');
+    fetchCalls.length = 0;
+    const authedRes = await answerPreview(new Request(`${own}${authed.playUrl}`), own);
+    assert.equal(authedRes.status, 200);
+    assert.equal(fetchCalls[0].init.credentials, 'include');
+    assert.equal(fetchCalls[0].init.redirect, 'error');
+    assert.equal(fetchCalls[0].init.targetAddressSpace, 'public');
   } finally {
     globalThis.fetch = origFetch;
   }
 });
 
-test('preview: a redirect is refused without being followed, and byte ranges are passed on', async () => {
+test('preview: unregistered loopback requests are refused, while local-page tokens refuse redirects and forward byte ranges', async () => {
   const hits = [];
   const server = http.createServer((req, res) => {
     hits.push([req.url, req.headers.range || '']);
@@ -3375,27 +3406,267 @@ test('preview: a redirect is refused without being followed, and byte ranges are
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   const base = `http://127.0.0.1:${server.address().port}`;
   const own = 'https://extension.test';
-  const ask = (url, headers = {}) => answerPreview(new Request(own + previewAddress(url, false), { headers }), own);
   try {
-    assert.equal((await ask(`${base}/redirect`)).type, 'error');
+    // Direct unregistered loopback request (legacy query format or unknown token) must never hit 127.0.0.1.
+    const directReq = new Request(
+      `${own}/video-preview?cookies=1&url=${encodeURIComponent(`${base}/v.mp4`)}`,
+      { headers: { range: 'bytes=0-63' } },
+    );
+    assert.equal((await answerPreview(directReq, own)).type, 'error');
+    assert.equal((await answerPreview(new Request(`${own}/video-preview?token=nonexistent`), own)).type, 'error');
+    assert.equal((await answerPreview(new Request(`${own}/video-preview`), own)).type, 'error');
+    assert.deepEqual(hits, []);
+
+    // Attempting to register a loopback URL with allowPrivate: false must also fail closed without hitting 127.0.0.1.
+    const publicLoopbackAddr = await previewAddress(`${base}/v.mp4`, false, { allowPrivate: false });
+    assert.equal((await answerPreview(new Request(own + publicLoopbackAddr), own)).type, 'error');
+    assert.deepEqual(hits, []);
+
+    // Even if a store entry is injected with allowPrivate: false and a private host, answerPreview refuses it.
+    const injectedStore = new Map([
+      ['forged', { url: `${base}/v.mp4`, cookies: true, allowPrivate: false, allowLocalProxyFallback: true }],
+    ]);
+    assert.equal(
+      (await answerPreview(new Request(`${own}/video-preview?token=forged`), own, { store: injectedStore })).type,
+      'error',
+    );
+    assert.deepEqual(hits, []);
+
+    // Revoked tokens are refused without hitting the server and removed from the store.
+    const managedStore = new Map();
+    const addrA = await previewAddress(`${base}/v.mp4`, false, { allowPrivate: true, store: managedStore });
+    const addrB = await previewAddress(`${base}/v.mp4`, false, { allowPrivate: true, store: managedStore });
+    assert.equal(managedStore.size, 2);
+    await revokePreview([addrA, addrB, 'data:image/png;base64,AA==', ''], { store: managedStore });
+    assert.equal(managedStore.size, 0);
+    assert.equal((await answerPreview(new Request(own + addrA), own, { store: managedStore })).type, 'error');
+    assert.equal((await answerPreview(new Request(own + addrB), own, { store: managedStore })).type, 'error');
+    assert.deepEqual(hits, []);
+
+    // Local-page tokens (allowPrivate: true) reach loopback, refuse redirects without following, and forward byte ranges.
+    const askLocal = async (url, headers = {}) => {
+      const addr = await previewAddress(url, false, { allowPrivate: true });
+      return answerPreview(new Request(own + addr, { headers }), own);
+    };
+    assert.equal((await askLocal(`${base}/redirect`)).type, 'error');
     assert.deepEqual(hits, [['/redirect', '']]); // the address it led to was never asked
 
-    const part = await ask(`${base}/v.mp4`, { range: 'bytes=2-3' });
+    const part = await askLocal(`${base}/v.mp4`, { range: 'bytes=2-3' });
     assert.equal(part.status, 206);
     assert.equal(await part.text(), 'ab');
     assert.deepEqual(hits.at(-1), ['/v.mp4', 'bytes=2-3']);
 
-    assert.equal((await ask('file:///etc/hosts')).type, 'error');
+    assert.equal((await askLocal('file:///etc/hosts')).type, 'error');
     assert.equal(answerPreview(new Request(`${own}/sidepanel/sidepanel.html`), own), null);
-    assert.equal(answerPreview(new Request(`https://other.test${previewAddress(base, false)}`), own), null);
+    assert.equal(answerPreview(new Request(`https://other.test${await previewAddress(base, false, { allowPrivate: true })}`), own), null);
   } finally {
     server.closeAllConnections();
     server.close();
   }
 });
 
+test('preview: local-page Collect and Tabs previews allow private hosts, while pickerPreviewUrl filters schemes and enforces locality', async () => {
+  const mp4 = Buffer.from('00000018667479706d703432000000006d70343269736f6d', 'hex');
+  const origFetch = globalThis.fetch;
+  const prevChrome = globalThis.chrome;
+  const fetchCalls = [];
+  const sessionBacking = new Map();
+
+  globalThis.chrome = {
+    storage: {
+      session: {
+        async get(key) {
+          if (key === null) return Object.fromEntries(sessionBacking);
+          return sessionBacking.has(key) ? { [key]: sessionBacking.get(key) } : {};
+        },
+        async set(obj) {
+          for (const [k, v] of Object.entries(obj)) sessionBacking.set(k, v);
+        },
+        async remove(keys) {
+          for (const k of Array.isArray(keys) ? keys : [keys]) sessionBacking.delete(k);
+        },
+      },
+    },
+  };
+  globalThis.fetch = async (url, init = {}) => {
+    fetchCalls.push({ url: String(url), init: { ...init } });
+    return Object.defineProperty(new Response(mp4, { headers: { 'content-type': 'video/mp4' } }), 'url', { value: String(url) });
+  };
+
+  const own = 'https://extension.test';
+  try {
+    // Local-page Collect mode registers an allowPrivate: true token via chrome.storage.session.
+    const localCollect = await loadImageUrl('http://127.0.0.1:8080/clip.mp4', { id: 1, url: 'http://localhost:8080/gallery' }, 'video');
+    assert.equal(localCollect.status, 'ready');
+    assert.ok(localCollect.playUrl?.startsWith('/video-preview?token='));
+    fetchCalls.length = 0;
+    const localCollectRes = await answerPreview(new Request(own + localCollect.playUrl), own);
+    assert.equal(localCollectRes.status, 200);
+    assert.equal(fetchCalls[0].url, 'http://127.0.0.1:8080/clip.mp4');
+    assert.equal(fetchCalls[0].init.targetAddressSpace, undefined);
+    assert.equal(fetchCalls[0].init.redirect, 'error');
+
+    // Local-tab Tabs mode registers an allowPrivate: true token.
+    const localTab = await loadTabImage({ id: 2, url: 'http://127.0.0.1:8080/tab.mp4' });
+    assert.equal(localTab.status, 'ready');
+    fetchCalls.length = 0;
+    const localTabRes = await answerPreview(new Request(own + localTab.playUrl), own);
+    assert.equal(localTabRes.status, 200);
+    assert.equal(fetchCalls[0].init.targetAddressSpace, undefined);
+
+    // Pick from page on a public tab: public HTTP(S) is cookieless + public-only; private HTTP(S) is dropped.
+    const pubThumb = await pickerPreviewUrl('https://cdn.example/thumb.jpg', 'https://public.example/gallery');
+    assert.ok(pubThumb.startsWith('/video-preview?token='));
+    fetchCalls.length = 0;
+    const pubThumbRes = await answerPreview(new Request(own + pubThumb), own);
+    assert.equal(pubThumbRes.status, 200);
+    assert.equal(fetchCalls[0].url, 'https://cdn.example/thumb.jpg');
+    assert.equal(fetchCalls[0].init.credentials, 'omit');
+    assert.equal(fetchCalls[0].init.redirect, 'error');
+    assert.equal(fetchCalls[0].init.targetAddressSpace, 'public');
+
+    assert.equal(await pickerPreviewUrl('http://127.0.0.1:9000/secret.jpg', 'https://public.example/gallery'), '');
+    assert.equal(await pickerPreviewUrl('http://localhost/secret.jpg', 'https://public.example/gallery'), '');
+
+    // Pick from page on a local tab: local HTTP(S) is allowed, cookieless, without targetAddressSpace: 'public'.
+    const localThumb = await pickerPreviewUrl('http://127.0.0.1:8080/thumb.jpg', 'http://localhost:8080/gallery');
+    assert.ok(localThumb.startsWith('/video-preview?token='));
+    fetchCalls.length = 0;
+    const localThumbRes = await answerPreview(new Request(own + localThumb), own);
+    assert.equal(localThumbRes.status, 200);
+    assert.equal(fetchCalls[0].init.credentials, 'omit');
+    assert.equal(fetchCalls[0].init.targetAddressSpace, undefined);
+
+    // Non-HTTP(S) schemes: only data: and blob: are allowed; all other schemes are dropped.
+    assert.equal(await pickerPreviewUrl('data:image/png;base64,AA==', 'https://public.example/gallery'), 'data:image/png;base64,AA==');
+    assert.equal(await pickerPreviewUrl('blob:https://public.example/abc', 'https://public.example/gallery'), 'blob:https://public.example/abc');
+    assert.equal(await pickerPreviewUrl('file:///etc/passwd', 'https://public.example/gallery'), '');
+    assert.equal(await pickerPreviewUrl('javascript:alert(1)', 'https://public.example/gallery'), '');
+    assert.equal(await pickerPreviewUrl('chrome-extension://abc/icon.png', 'https://public.example/gallery'), '');
+    assert.equal(await pickerPreviewUrl('ftp://files.example/a.jpg', 'https://public.example/gallery'), '');
+    assert.equal(await pickerPreviewUrl('', 'https://public.example/gallery'), '');
+  } finally {
+    globalThis.fetch = origFetch;
+    if (prevChrome === undefined) delete globalThis.chrome;
+    else globalThis.chrome = prevChrome;
+  }
+});
+
+test('preview: tokens stay valid after more than an hour until explicitly revoked', async () => {
+  const origFetch = globalThis.fetch;
+  const origDateNow = Date.now;
+  let fakeNow = 1_700_000_000_000;
+  Date.now = () => fakeNow;
+  globalThis.fetch = async () => new Response('thumb-bytes', { status: 200, headers: { 'content-type': 'image/jpeg' } });
+
+  const own = 'https://extension.test';
+  const store = new Map();
+  try {
+    const thumbAddr = await pickerPreviewUrl('https://cdn.example/lazy-60.jpg', 'https://public.example/gallery', { store });
+    assert.ok(thumbAddr.startsWith('/video-preview?token='));
+
+    // Advance the clock by two hours (longer than the old 1-hour TTL).
+    fakeNow += 2 * 60 * 60 * 1000;
+
+    const res = await answerPreview(new Request(own + thumbAddr), own, { store });
+    assert.equal(res.status, 200);
+    assert.equal(await res.text(), 'thumb-bytes');
+
+    // Once the list item or tile goes away, revoking removes the token and future requests fail closed.
+    await revokePreview(thumbAddr, { store });
+    assert.equal(store.size, 0);
+    assert.equal((await answerPreview(new Request(own + thumbAddr), own, { store })).type, 'error');
+  } finally {
+    Date.now = origDateNow;
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('preview: Local proxy fallback retries once without cookies and without following redirects', async () => {
+  const mp4 = Buffer.from('00000018667479706d703432000000006d70343269736f6d', 'hex');
+  const origFetch = globalThis.fetch;
+  const calls = [];
+  let redirectFallback = false;
+
+  globalThis.fetch = async (url, init = {}) => {
+    calls.push({ url: String(url), init: { ...init } });
+    // Simulate a local proxy where targetAddressSpace: 'public' fails with a network error.
+    if (init.targetAddressSpace === 'public') {
+      throw new TypeError('Failed to fetch');
+    }
+    if (redirectFallback) {
+      throw new TypeError('Failed to fetch (redirect)');
+    }
+    return Object.defineProperty(new Response(mp4, { headers: { 'content-type': 'video/mp4' } }), 'url', { value: String(url) });
+  };
+
+  const own = 'https://extension.test';
+  const page = { id: 42, url: 'https://site.example/post' };
+  const store = new Map();
+  try {
+    // Setting OFF: fails closed after the single public-only attempt (no retry).
+    const offAddr = await previewAddress('https://cdn.example/clip.mp4', true, {
+      allowPrivate: false, allowLocalProxyFallback: false, store,
+    });
+    calls.length = 0;
+    const offRes = await answerPreview(new Request(own + offAddr), own, { store });
+    assert.equal(offRes.type, 'error');
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].init.targetAddressSpace, 'public');
+
+    // Setting ON with cookies=true: public-only attempt fails, fallback retries once with credentials: 'omit' and redirect: 'error'.
+    const onCookieAddr = await previewAddress('https://cdn.example/clip.mp4', true, {
+      allowPrivate: false, allowLocalProxyFallback: true, store,
+    });
+    calls.length = 0;
+    const onCookieRes = await answerPreview(new Request(own + onCookieAddr, { headers: { range: 'bytes=0-15' } }), own, { store });
+    assert.equal(onCookieRes.status, 200);
+    assert.equal(calls.length, 2);
+    assert.equal(calls[0].init.targetAddressSpace, 'public');
+    assert.equal(calls[0].init.credentials, 'include');
+    assert.equal(calls[0].init.redirect, 'error');
+    assert.equal(calls[1].init.targetAddressSpace, undefined);
+    assert.equal(calls[1].init.credentials, 'omit');
+    assert.equal(calls[1].init.redirect, 'error');
+    assert.deepEqual(calls[1].init.headers, { range: 'bytes=0-15' });
+
+    // Setting ON via loadImageUrl: video playUrl stores allowLocalProxyFallback and plays through answerPreview.
+    const collected = await loadImageUrl('https://cdn.example/video.mp4', page, 'video', { allowLocalProxyFallback: true });
+    assert.equal(collected.status, 'ready');
+    calls.length = 0;
+    const collectedRes = await answerPreview(new Request(own + collected.playUrl), own);
+    assert.equal(collectedRes.status, 200);
+    assert.equal(calls.length, 2);
+    assert.equal(calls[1].init.credentials, 'omit');
+    assert.equal(calls[1].init.redirect, 'error');
+    assert.equal(calls[1].init.targetAddressSpace, undefined);
+    await revokePreview(collected.playUrl);
+
+    // Setting ON via pickerPreviewUrl: thumbnail preview retries without cookies and without following redirects.
+    const thumbAddr = await pickerPreviewUrl('https://cdn.example/thumb.jpg', page.url, {
+      allowLocalProxyFallback: true, store,
+    });
+    calls.length = 0;
+    const thumbRes = await answerPreview(new Request(own + thumbAddr), own, { store });
+    assert.equal(thumbRes.status, 200);
+    assert.equal(calls.length, 2);
+    assert.equal(calls[1].init.credentials, 'omit');
+    assert.equal(calls[1].init.redirect, 'error');
+    assert.equal(calls[1].init.targetAddressSpace, undefined);
+
+    // Setting ON when fallback hits a redirect (redirect: 'error' rejects): fails closed with Response.error().
+    redirectFallback = true;
+    calls.length = 0;
+    const redirRes = await answerPreview(new Request(own + thumbAddr), own, { store });
+    assert.equal(redirRes.type, 'error');
+    assert.equal(calls.length, 2);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
 // ------------------------------------------------------------ tabFetch (multiplexed port + fast codec)
-import { tabFetch, toBase64, fromBase64 } from '../extension/lib/tabfetch.js';
+import { tabFetch, fromBase64 } from '../extension/lib/tabfetch.js';
 
 function createTabFetchHarness({ tabs, pageFetch, pageLocations = new Map() }) {
   const tabMap = new Map(tabs.map((t) => [t.id, { ...t }]));
@@ -3518,25 +3789,18 @@ function createTabFetchHarness({ tabs, pageFetch, pageLocations = new Map() }) {
   };
 }
 
-test('tabFetch base64 codec: fast lookup-table and native paths round-trip exact bytes', () => {
+test('tabFetch base64 decoder: fast lookup-table and native paths decode exact bytes', () => {
   const sizes = [0, 1, 2, 3, 4, 5, 6, 255, 256, 257, 4097, 262144, 300001];
   for (const len of sizes) {
     const input = new Uint8Array(len);
     for (let i = 0; i < len; i++) input[i] = i & 0xff;
-    const encoded = toBase64(input);
-    assert.equal(encoded, Buffer.from(input).toString('base64'), `encode mismatch at length ${len}`);
+    const encoded = Buffer.from(input).toString('base64');
     const decoded = fromBase64(encoded);
     assert.deepEqual(decoded, input, `decode mismatch at length ${len}`);
   }
-  // Verify native Uint8Array.{toBase64,fromBase64} fast path is used when present.
-  let nativeToCalls = 0;
+  // Verify native Uint8Array.fromBase64 fast path is used when present.
   let nativeFromCalls = 0;
-  const origTo = Uint8Array.prototype.toBase64;
   const origFrom = Uint8Array.fromBase64;
-  Uint8Array.prototype.toBase64 = function () {
-    nativeToCalls++;
-    return Buffer.from(this.buffer, this.byteOffset, this.byteLength).toString('base64');
-  };
   Uint8Array.fromBase64 = function (s) {
     nativeFromCalls++;
     const b = Buffer.from(s, 'base64');
@@ -3544,14 +3808,11 @@ test('tabFetch base64 codec: fast lookup-table and native paths round-trip exact
   };
   try {
     const sample = new Uint8Array([0, 1, 2, 127, 128, 254, 255]);
-    const encStr = toBase64(sample);
+    const encStr = Buffer.from(sample).toString('base64');
     const decBytes = fromBase64(encStr);
-    assert.equal(nativeToCalls, 1);
     assert.equal(nativeFromCalls, 1);
     assert.deepEqual(decBytes, sample);
   } finally {
-    if (origTo === undefined) delete Uint8Array.prototype.toBase64;
-    else Uint8Array.prototype.toBase64 = origTo;
     if (origFrom === undefined) delete Uint8Array.fromBase64;
     else Uint8Array.fromBase64 = origFrom;
   }
@@ -3971,7 +4232,6 @@ test('tabFetch: enforces pendingUrl, opaque origin, and TOCTOU location.origin g
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import {
   checkChangelogSites,
   checkPersonalPaths,
@@ -4014,7 +4274,7 @@ test('guardrails: flags personal OS paths, secret tokens, and disallowed CHANGEL
 });
 
 test('guardrails: runGuardrails scans synthetic directory, skips vendor/binaries, and passes on this repository', () => {
-  const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  const repoRoot = path.resolve(import.meta.dirname, '..');
   const repoResult = runGuardrails(repoRoot);
   assert.equal(repoResult.violations.length, 0, repoResult.violations.map(formatViolation).join('\n'));
   assert.ok(repoResult.scannedCount > 10);
@@ -4937,7 +5197,7 @@ test('collect protocol: scan-page prefers validated el.poster, defers posterless
   assert.equal(posted.filter((m) => m.type === 'scan-preview' && m.requestId === 4).length, 0);
 });
 
-test('sidepanel: scan-preview updates thumbnails in place, ignores stale/disconnected updates, and debounces same-document onUpdated rescans', async () => {
+async function withSidepanelPickerHarness(queryTag, fn) {
   const savedGlobals = new Map();
   const setGlobal = (key, value) => {
     if (!savedGlobals.has(key)) savedGlobals.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
@@ -5087,6 +5347,10 @@ test('sidepanel: scan-preview updates thumbnails in place, ignores stale/disconn
   let onHighlighted = null;
   let onConnect = null;
 
+  const sessionStore = new Map();
+  const removedSessionKeys = [];
+  let sessionSetGate = null;
+
   try {
     setGlobal('document', {
       activeElement: null,
@@ -5129,6 +5393,19 @@ test('sidepanel: scan-preview updates thumbnails in place, ignores stale/disconn
           get: async () => ({ settings: { prefix: 'House', separator: '_', start: 1, digits: 2 } }),
           set: async () => {},
         },
+        session: {
+          get: async (key) => ({ [key]: sessionStore.get(key) }),
+          set: async (obj) => {
+            if (sessionSetGate) await sessionSetGate;
+            for (const [k, v] of Object.entries(obj)) sessionStore.set(k, v);
+          },
+          remove: async (keys) => {
+            for (const k of Array.isArray(keys) ? keys : [keys]) {
+              sessionStore.delete(k);
+              removedSessionKeys.push(k);
+            }
+          },
+        },
       },
       tabs: {
         query: async () => currentTabs,
@@ -5155,10 +5432,9 @@ test('sidepanel: scan-preview updates thumbnails in place, ignores stale/disconn
       },
     });
 
-    await import('../extension/sidepanel/sidepanel.js?picker-preview-debounce');
+    await import(`../extension/sidepanel/sidepanel.js?${queryTag}`);
     await sleepMs(60);
 
-    // Connect a mock collector port for tab 10.
     const portMessages = [];
     const portListeners = [];
     const discListeners = [];
@@ -5172,6 +5448,35 @@ test('sidepanel: scan-preview updates thumbnails in place, ignores stale/disconn
     };
     const emitPort = (msg) => { for (const fn of portListeners) fn(msg); };
     onConnect(port);
+
+    await fn({
+      byId,
+      portMessages,
+      emitPort,
+      discListeners,
+      sessionStore,
+      removedSessionKeys,
+      setSessionSetGate: (promise) => { sessionSetGate = promise; },
+      setCurrentTabs: (tabs) => { currentTabs = tabs; },
+      onUpdated: (...args) => onUpdated(...args),
+      onActivated: (...args) => onActivated(...args),
+      onHighlighted: (...args) => onHighlighted(...args),
+    });
+
+    for (const fn of discListeners) fn();
+  } finally {
+    for (const [key, desc] of savedGlobals) {
+      if (desc) Object.defineProperty(globalThis, key, desc);
+      else delete globalThis[key];
+    }
+  }
+}
+
+test('sidepanel: scan-preview updates thumbnails in place, ignores stale/disconnected updates, and debounces same-document onUpdated rescans', async () => {
+  await withSidepanelPickerHarness('picker-preview-debounce', async ({
+    byId, portMessages, emitPort, removedSessionKeys, setCurrentTabs, onUpdated, onActivated, onHighlighted,
+  }) => {
+    const tokenKeyOf = (addr) => `preview-token:${new URL(addr, 'https://extension.invalid').searchParams.get('token')}`;
 
     // 1. Open picker -> sends scan-page.
     byId.get('page-picker-toggle').click();
@@ -5214,17 +5519,21 @@ test('sidepanel: scan-preview updates thumbnails in place, ignores stale/disconn
     assert.equal(listEl.children[0], liBefore, 'scan-preview updates img in place without replacing li');
     assert.equal(imgEl.src, 'data:image/jpeg;base64,FRESH');
 
-    // Poster video Case A: poster fails BEFORE scan-preview arrives -> removes src, then applies fallback still when it arrives.
+    // Poster video Case A: poster fails BEFORE scan-preview arrives -> removes src, then applies fallback still and revokes replaced poster token.
     posterImgA.dispatchEvent({ type: 'error' });
     assert.equal(posterImgA.hasAttribute('src'), false, 'failed poster removes src before fallback arrives');
     emitPort({ type: 'scan-preview', requestId: firstScan.requestId, id: 'page-item-2', previewUrl: 'data:image/jpeg;base64,FALLBACK_A' });
+    await sleepMs(10);
     assert.equal(posterImgA.src, 'data:image/jpeg;base64,FALLBACK_A', 'fallback still applies when poster already failed');
+    assert.ok(removedSessionKeys.includes(tokenKeyOf(initialPosterSrcA)), 'replacing failed poster in handleScanPreview must revoke its preview token');
 
-    // Poster video Case B: scan-preview arrives BEFORE poster fails -> keeps poster until error, then switches to fallback still.
+    // Poster video Case B: scan-preview arrives BEFORE poster fails -> keeps poster until error, then switches to fallback still and revokes replaced poster token.
     emitPort({ type: 'scan-preview', requestId: firstScan.requestId, id: 'page-item-3', previewUrl: 'data:image/jpeg;base64,FALLBACK_B' });
     assert.equal(posterImgB.src, initialPosterSrcB, 'scan-preview must not overwrite a loading/loaded poster');
     posterImgB.dispatchEvent({ type: 'error' });
+    await sleepMs(10);
     assert.equal(posterImgB.src, 'data:image/jpeg;base64,FALLBACK_B', 'poster error switches to stored fallback still');
+    assert.ok(removedSessionKeys.includes(tokenKeyOf(initialPosterSrcB)), 'replacing failed poster in error handler must revoke its preview token');
 
     // Disconnected img element is ignored.
     imgEl.isConnected = false;
@@ -5253,6 +5562,7 @@ test('sidepanel: scan-preview updates thumbnails in place, ignores stale/disconn
       truncated: false,
       scanLimitReached: false,
     });
+    await sleepMs(10);
 
     // 3. Manual Refresh list clears pending debounce timer.
     portMessages.length = 0;
@@ -5281,6 +5591,7 @@ test('sidepanel: scan-preview updates thumbnails in place, ignores stale/disconn
     await sleepMs(10);
     const reopenScan = portMessages.find((m) => m.type === 'scan-page');
     emitPort({ type: 'scan-result', requestId: reopenScan.requestId, items: [], total: 0, truncated: false, scanLimitReached: false });
+    await sleepMs(10);
 
     // 5. Cross-document navigation (status: loading) clears pending debounce timer.
     portMessages.length = 0;
@@ -5298,22 +5609,102 @@ test('sidepanel: scan-preview updates thumbnails in place, ignores stale/disconn
     onUpdated(10, { url: 'https://site.example/feed#pre-switch' }, {
       id: 10, windowId: 1, active: true, status: 'complete', url: 'https://site.example/feed#pre-switch',
     });
-    currentTabs = [
+    setCurrentTabs([
       { id: 10, windowId: 1, index: 0, highlighted: false, active: false, status: 'complete', url: 'https://site.example/feed', title: 'Feed' },
       { id: 11, windowId: 1, index: 1, highlighted: true, active: true, status: 'complete', url: 'chrome://settings', title: 'Settings' },
-    ];
+    ]);
     onActivated({ tabId: 11, windowId: 1 });
     onHighlighted({ windowId: 1 });
     await sleepMs(320);
     assert.equal(portMessages.filter((m) => m.type === 'scan-page').length, 0, 'switching active tab must clear pending debounce timer');
+  });
+});
 
-    for (const fn of discListeners) fn();
-  } finally {
-    for (const [key, desc] of savedGlobals) {
-      if (desc) Object.defineProperty(globalThis, key, desc);
-      else delete globalThis[key];
-    }
-  }
+test('sidepanel: scan-preview arriving before list renders is queued and applied after renderPagePickerList', async () => {
+  await withSidepanelPickerHarness('picker-preview-before-list', async ({
+    byId, portMessages, emitPort, removedSessionKeys, setSessionSetGate,
+  }) => {
+    const tokenKeyOf = (addr) => `preview-token:${new URL(addr, 'https://extension.invalid').searchParams.get('token')}`;
+
+    // Open picker -> starts scan #1.
+    byId.get('page-picker-toggle').click();
+    await sleepMs(10);
+    const scan1 = portMessages.find((m) => m.type === 'scan-page');
+    assert.ok(scan1, 'opening picker sends scan-page');
+
+    // Hold pickerPreviewUrl() in handleScanResult() so scan-preview messages arrive before the list renders.
+    let releasePreviews;
+    setSessionSetGate(new Promise((resolve) => { releasePreviews = resolve; }));
+
+    emitPort({
+      type: 'scan-result',
+      requestId: scan1.requestId,
+      items: [
+        { id: 'page-item-1', kind: 'video', previewUrl: '', name: 'Clip 1', accessibleLabel: 'Clip 1', width: 640, height: 360, inViewport: true, picked: false, badge: '', pickedUrl: '', candidateUrls: ['https://cdn.example/c1.mp4'] },
+        { id: 'page-item-2', kind: 'video', previewUrl: 'https://cdn.example/poster-early.jpg', name: 'Clip 2', accessibleLabel: 'Clip 2', width: 640, height: 360, inViewport: true, picked: false, badge: '', pickedUrl: '', candidateUrls: ['https://cdn.example/c2.mp4'] },
+      ],
+      total: 2,
+      truncated: false,
+      scanLimitReached: false,
+    });
+
+    const listEl = byId.get('page-picker-list');
+    assert.equal(listEl.children.length, 0, 'list has not rendered yet while preview tokens are registering');
+
+    // Both stills arrive while handleScanResult() is still awaiting pickerPreviewUrl().
+    emitPort({ type: 'scan-preview', requestId: scan1.requestId, id: 'page-item-1', previewUrl: 'data:image/jpeg;base64,EARLY_1' });
+    emitPort({ type: 'scan-preview', requestId: scan1.requestId, id: 'page-item-2', previewUrl: 'data:image/jpeg;base64,EARLY_2' });
+
+    // Release preview token registration so handleScanResult() finishes and renders the list.
+    setSessionSetGate(null);
+    releasePreviews();
+    await sleepMs(20);
+
+    assert.equal(listEl.children.length, 2, 'list renders after preview addresses resolve');
+    const img1 = listEl.children[0].querySelector('img');
+    const img2 = listEl.children[1].querySelector('img');
+    assert.equal(img1.src, 'data:image/jpeg;base64,EARLY_1', 'queued still for posterless video is applied right after renderPagePickerList');
+    const posterSrc2 = img2.src;
+    assert.ok(posterSrc2 && !/^data:/i.test(posterSrc2), 'queued still for poster video does not overwrite poster before error');
+
+    // If the poster then fails, the queued fallback still is applied and the poster token is revoked.
+    img2.dispatchEvent({ type: 'error' });
+    await sleepMs(10);
+    assert.equal(img2.src, 'data:image/jpeg;base64,EARLY_2', 'poster error uses queued fallback still');
+    assert.ok(removedSessionKeys.includes(tokenKeyOf(posterSrc2)), 'poster error revokes replaced preview token');
+
+    // Starting a new scan clears any unapplied queued stills from an interrupted scan.
+    portMessages.length = 0;
+    let releaseScan2;
+    setSessionSetGate(new Promise((resolve) => { releaseScan2 = resolve; }));
+    byId.get('page-picker-refresh').click();
+    await sleepMs(10);
+    const scan2 = portMessages.find((m) => m.type === 'scan-page');
+    assert.ok(scan2, 'Refresh list sends a new scan-page');
+    emitPort({ type: 'scan-preview', requestId: scan2.requestId, id: 'page-item-1', previewUrl: 'data:image/jpeg;base64,STALE_QUEUED' });
+
+    // Close and reopen picker to start scan #3 before scan #2 completes.
+    byId.get('page-picker-toggle').click();
+    setSessionSetGate(null);
+    releaseScan2();
+    await sleepMs(10);
+    portMessages.length = 0;
+    byId.get('page-picker-toggle').click();
+    await sleepMs(10);
+    const scan3 = portMessages.find((m) => m.type === 'scan-page');
+    emitPort({
+      type: 'scan-result',
+      requestId: scan3.requestId,
+      items: [
+        { id: 'page-item-1', kind: 'video', previewUrl: '', name: 'Clip 1', accessibleLabel: 'Clip 1', width: 640, height: 360, inViewport: true, picked: false, badge: '', pickedUrl: '', candidateUrls: ['https://cdn.example/c1.mp4'] },
+      ],
+      total: 1,
+      truncated: false,
+      scanLimitReached: false,
+    });
+    await sleepMs(20);
+    assert.equal(listEl.children[0].querySelector('img').hasAttribute('src'), false, 'new scan must not apply queued stills from an earlier scan');
+  });
 });
 
 

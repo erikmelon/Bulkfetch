@@ -33,7 +33,7 @@ const EXTENSIONS = {
   'video/ogg': 'ogv',
 };
 
-export const ALLOWED_EXTENSIONS = Object.freeze(new Set(Object.values(EXTENSIONS)));
+const ALLOWED_EXTENSIONS = Object.freeze(new Set(Object.values(EXTENSIONS)));
 
 const IMAGE_EXTENSIONS = new Set(Object.entries(EXTENSIONS).filter(([mime]) => mime.startsWith('image/')).map(([, ext]) => ext));
 
@@ -106,7 +106,7 @@ export function sniffImageType(bytes) {
   if (startsWith(bytes, [0x00, 0x00, 0x01, 0x00]) && bytes.length > 5 && bytes[4] > 0) return 'image/x-icon';
   if (ascii(bytes, 0, 2) === 'BM' && bytes.length >= 26) return 'image/bmp';
   // SVG is text: look for an <svg element near the start.
-  const text = ascii(bytes, 0, Math.min(bytes.length, 1024)).replace(/^﻿|^\xEF\xBB\xBF/, '').trimStart();
+  const text = ascii(bytes, 0, Math.min(bytes.length, 1024)).replace(/^\xEF\xBB\xBF/, '').trimStart();
   if ((text.startsWith('<?xml') || text.startsWith('<svg') || text.startsWith('<!--') || text.startsWith('<!DOCTYPE svg')) &&
       /<svg[\s>]/i.test(text)) return 'image/svg+xml';
   return null;
