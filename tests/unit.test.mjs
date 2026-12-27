@@ -6099,6 +6099,25 @@ test('sidepanel: Pick from page starts disabled, so a click before the panel is 
   assert.match(button, /\sdisabled(?=[\s>])/);
 });
 
+test('sidepanel: expanded Pick from page toggle keeps primary hover contrast and forced-colors styling', () => {
+  const css = readFileSync(new URL('../extension/sidepanel/sidepanel.css', import.meta.url), 'utf8');
+  const hoverRule = /\.page-picker-toggle\[aria-expanded="true"\]:hover:not\(:disabled\)\s*\{([^}]*)\}/.exec(css);
+  assert.ok(hoverRule, 'expanded hover rule exists in sidepanel.css');
+  assert.match(hoverRule[1], /background:\s*var\(--color-primary\)/);
+  assert.match(hoverRule[1], /color:\s*var\(--color-on-primary\)/);
+  assert.match(hoverRule[1], /opacity:\s*0\.9\b/);
+
+  const forcedColorsIdx = css.indexOf('@media (forced-colors: active)');
+  assert.ok(forcedColorsIdx >= 0, 'forced-colors media query exists');
+  const forcedColorsBlock = css.slice(forcedColorsIdx);
+  const forcedHoverRule = /\.page-picker-toggle\[aria-expanded="true"\]:hover:not\(:disabled\)\s*\{([^}]*)\}/.exec(forcedColorsBlock);
+  assert.ok(forcedHoverRule, 'expanded hover rule is also covered under forced-colors: active');
+  assert.match(forcedHoverRule[1], /background:\s*Highlight\b/);
+  assert.match(forcedHoverRule[1], /color:\s*HighlightText\b/);
+  assert.match(forcedHoverRule[1], /border-color:\s*Highlight\b/);
+  assert.match(forcedHoverRule[1], /opacity:\s*1\b/);
+});
+
 test('sidepanel: scan-preview arriving before list renders is queued and applied after renderPagePickerList', async () => {
   await withSidepanelPickerHarness('picker-preview-before-list', async ({
     byId, portMessages, emitPort, removedSessionKeys, setSessionSetGate,
