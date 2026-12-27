@@ -4321,6 +4321,10 @@ test('loader: loadTabImage / probeInTab enforces pre-injection and in-tab origin
     assert.equal((await loadTabImage({ id: 9, url: fileUrl })).status, 'error');
     mockTab = { id: 9, url: fileUrl, pendingUrl: otherFileUrl, discarded: false, frozen: false };
     assert.equal((await loadTabImage({ id: 9, url: fileUrl })).status, 'error');
+    mockTab = { id: 9, url: fileUrl, discarded: true, frozen: false };
+    assert.equal((await loadTabImage({ id: 9, url: fileUrl })).status, 'error');
+    mockTab = { id: 9, url: fileUrl, discarded: false, frozen: true };
+    assert.equal((await loadTabImage({ id: 9, url: fileUrl })).status, 'error');
     assert.equal(executeCalls, callsBeforeFile);
 
     mockTab = { id: 9, url: fileUrl, discarded: false, frozen: false };

@@ -381,11 +381,10 @@ async function probeInTab(tabId, { expectedOrigin = '', expectedUrl = '', noRedi
   if ((!expectedOrigin && !expectedUrl) || expectedOrigin === 'null') return null;
   try {
     const tab = await chrome.tabs.get(tabId);
-    if (!tab || tab.discarded || tab.frozen) return null;
     if (expectedOrigin) {
-      if (originOf(tab.url) !== expectedOrigin) return null;
-      if (tab.pendingUrl && originOf(tab.pendingUrl) !== expectedOrigin) return null;
+      if (!isUsableTab(tab, expectedOrigin)) return null;
     } else {
+      if (!tab || tab.discarded || tab.frozen) return null;
       if (tab.url !== expectedUrl) return null;
       if (tab.pendingUrl && tab.pendingUrl !== expectedUrl) return null;
     }
