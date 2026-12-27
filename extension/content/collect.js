@@ -1007,6 +1007,7 @@
     }
 
     const total = selected.length;
+    const pendingStills = [];
     const items = selected.map(({ el, hit, r, inViewport }, i) => {
       let id = scannedItemIds.get(el);
       if (!id) {
@@ -1020,11 +1021,12 @@
         const shownCand = hit.candidates.find((c) => c.shown) || hit.candidates[0];
         previewUrl = shownCand?.url || '';
       } else {
-        previewUrl = stillOf(el);
-        if (!previewUrl && el.poster) {
-          const poster = absUrl(el.poster, base);
+        const rawPoster = el.poster || el.getAttribute?.('poster') || '';
+        if (rawPoster) {
+          const poster = absUrl(rawPoster, base);
           if (isAllowedCollectUrl(poster, pageUrl)) previewUrl = poster;
         }
+        if (!previewUrl) pendingStills.push({ id, el, inViewport });
       }
       const width = el instanceof HTMLImageElement
         ? (el.naturalWidth || Math.round(r.width))
@@ -1072,6 +1074,7 @@
       scanLimitReached,
       pageTitle: document.title,
       pageUrl,
+      pendingStills,
     };
   }
 
@@ -1161,6 +1164,46 @@
   }
 
   const STILL_SIZE = 320;
+  const STILL_DEFER_MAX = 20;
+  let stillBatchSeq = 0;
+  let cancelStillWait = null;
+
+  function cancelPendingStills() {
+    stillBatchSeq++;
+    if (cancelStillWait) {
+      const cancel = cancelStillWait;
+      cancelStillWait = null;
+      cancel();
+    }
+  }
+
+  function yieldMacrotask() {
+    return new Promise((resolve) => {
+      const finish = () => {
+        cancelStillWait = null;
+        resolve();
+      };
+      const t = setTimeout(finish, 0);
+      cancelStillWait = () => {
+        clearTimeout(t);
+        resolve();
+      };
+    });
+  }
+
+  function blobToDataUrl(blob) {
+    return new Promise((resolve) => {
+      try {
+        const reader = new FileReader();
+        reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
+        reader.onerror = () => resolve('');
+        reader.readAsDataURL(blob);
+      } catch {
+        resolve('');
+      }
+    });
+  }
+
   /** What the video shows now, as a small JPEG data URL; '' when the page may not read its pixels. */
   function stillOf(video) {
     try {
@@ -1173,6 +1216,60 @@
       canvas.getContext('2d').drawImage(video, 0, 0, canvas.width, canvas.height);
       return canvas.toDataURL('image/jpeg', 0.8);
     } catch { return ''; }
+  }
+
+  /** Asynchronous fallback still encoder for posterless picker videos. */
+  async function stillOfAsync(video) {
+    try {
+      if (!video || !video.isConnected) return '';
+      const { videoWidth: w, videoHeight: h } = video;
+      if (!w || !h) return '';
+      const scale = Math.min(1, STILL_SIZE / Math.max(w, h));
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.round(w * scale);
+      canvas.height = Math.round(h * scale);
+      const ctx = canvas.getContext?.('2d');
+      if (!ctx) return '';
+      ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+      if (typeof canvas.toBlob === 'function') {
+        const blob = await new Promise((resolve) => {
+          try {
+            canvas.toBlob((b) => resolve(b), 'image/jpeg', 0.8);
+          } catch {
+            resolve(null);
+          }
+        });
+        if (!blob || typeof FileReader !== 'function') return '';
+        return await blobToDataUrl(blob);
+      }
+      return typeof canvas.toDataURL === 'function' ? canvas.toDataURL('image/jpeg', 0.8) : '';
+    } catch {
+      return '';
+    }
+  }
+
+  /** Captures fallback stills one at a time off the synchronous scan path, prioritizing viewport videos. */
+  async function captureDeferredStills(entries, requestId) {
+    if (!entries.length) return;
+    const batchId = ++stillBatchSeq;
+    const prioritized = [
+      ...entries.filter((entry) => entry.inViewport),
+      ...entries.filter((entry) => !entry.inViewport),
+    ].slice(0, STILL_DEFER_MAX);
+
+    for (const { id, el } of prioritized) {
+      await yieldMacrotask();
+      if (disconnected || batchId !== stillBatchSeq) return;
+      if (!el.isConnected) continue;
+      const previewUrl = await stillOfAsync(el);
+      if (disconnected || batchId !== stillBatchSeq) return;
+      if (!previewUrl || !el.isConnected) continue;
+      try {
+        port.postMessage({ type: 'scan-preview', requestId, id, previewUrl });
+      } catch {
+        return;
+      }
+    }
   }
 
   /** Asks the video data hook for a streamed video's files; null when it has no answer. */
@@ -1398,9 +1495,11 @@
     } else if (msg?.type === 'note') {
       note(msg.text);
     } else if (msg?.type === 'scan-page') {
+      cancelPendingStills();
       playerContainer = new WeakMap();
-      const result = scanPage();
+      const { pendingStills, ...result } = scanPage();
       port.postMessage({ type: 'scan-result', requestId: msg.requestId, ...result });
+      if (pendingStills.length) void captureDeferredStills(pendingStills, msg.requestId);
     } else if (msg?.type === 'highlight-item') {
       highlightItem(msg.id ?? null);
     } else if (msg?.type === 'toggle-item') {
@@ -1425,6 +1524,7 @@
   port.onDisconnect.addListener(() => {
     void chrome.runtime.lastError;
     disconnected = true;
+    cancelPendingStills();
     highlightedEl = null;
     focusRing = null;
     focusRingState = { visible: false, left: '', top: '', width: '', height: '' };

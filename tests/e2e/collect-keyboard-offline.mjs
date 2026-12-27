@@ -91,6 +91,32 @@ const scrollReplaceHtml = () => `<!doctype html><html lang="en"><head><title>Scr
 </script>
 </body></html>`;
 
+const videoPreviewsHtml = () => `<!doctype html><html lang="en"><head><title>Video Previews Page</title><style>
+  body { margin: 0; padding: 24px; display: grid; gap: 16px; }
+  video { width: 320px; height: 180px; background: #111; display: block; }
+</style></head><body>
+  <video id="poster-video" aria-label="Poster clip" poster="${IMG}/img/bg.png" muted playsinline></video>
+  <video id="posterless-video" aria-label="Posterless clip" muted playsinline></video>
+<script>
+  function makeStream(color) {
+    const c = document.createElement('canvas');
+    c.width = 160; c.height = 90;
+    const g = c.getContext('2d');
+    g.fillStyle = color;
+    g.fillRect(0, 0, 160, 90);
+    g.fillStyle = '#fff';
+    g.fillRect(40, 20, 80, 50);
+    return c.captureStream(5);
+  }
+  const v1 = document.getElementById('poster-video');
+  v1.srcObject = makeStream('#8e44ad');
+  v1.play().catch(() => {});
+  const v2 = document.getElementById('posterless-video');
+  v2.srcObject = makeStream('#e67e22');
+  v2.play().catch(() => {});
+</script>
+</body></html>`;
+
 const server = http.createServer((req, res) => {
   const u = new URL(req.url, 'http://x');
   if (u.pathname === '/img/slow.jpg' && images.big) {
@@ -124,6 +150,10 @@ const server = http.createServer((req, res) => {
   if (u.pathname === '/scroll-replace') {
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
     return res.end(scrollReplaceHtml());
+  }
+  if (u.pathname === '/videos-page') {
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+    return res.end(videoPreviewsHtml());
   }
   res.writeHead(404, { 'content-type': 'text/plain' });
   res.end('not found');
@@ -449,6 +479,33 @@ try {
   check('automatic rescans from history.replaceState() skip status announcements when item count is unchanged',
     statusChangesDuringScroll.length === 0,
     JSON.stringify(statusChangesDuringScroll));
+
+  // Video poster preference and asynchronous deferred still capture for posterless videos.
+  await site.goto(`${SITE}/videos-page`, { waitUntil: 'load' });
+  await site.waitForFunction(() => {
+    const v1 = document.getElementById('poster-video');
+    const v2 = document.getElementById('posterless-video');
+    return v1?.videoWidth > 0 && v2?.videoWidth > 0;
+  }, { timeout: 10000 });
+  await panel.waitForFunction(() => {
+    const btns = [...document.querySelectorAll('#page-picker-list .picker-item-btn')];
+    if (btns.length !== 2) return false;
+    const posterImg = btns[0].querySelector('img');
+    const deferredImg = btns[1].querySelector('img');
+    return Boolean(posterImg?.getAttribute('src')) && /^data:image\/jpeg;base64,/i.test(deferredImg?.getAttribute('src') || '');
+  }, { timeout: 10000 }).catch(() => {});
+  const videoPreviewItems = await panel.$$eval('#page-picker-list .picker-item-btn', (els) => els.map((e) => ({
+    name: e.querySelector('.picker-name')?.textContent || '',
+    src: e.querySelector('img')?.getAttribute('src') || '',
+  })));
+  check('video with poster uses poster URL while posterless video receives deferred JPEG still preview',
+    videoPreviewItems.length === 2
+      && videoPreviewItems[0].name === 'Poster clip'
+      && /bg\.png/.test(decodeURIComponent(videoPreviewItems[0].src))
+      && !/^data:/i.test(videoPreviewItems[0].src)
+      && videoPreviewItems[1].name === 'Posterless clip'
+      && /^data:image\/jpeg;base64,/i.test(videoPreviewItems[1].src),
+    JSON.stringify(videoPreviewItems));
 
   // Unscriptable page (chrome://version) disables Pick from page and explains why in plain text.
   await sw.evaluate(async (winId) => {
