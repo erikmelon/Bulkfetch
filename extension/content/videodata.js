@@ -132,38 +132,75 @@
     return { reps, singles, durations: [], ids: [], post: String(video.id || item?.id || '') };
   }
 
-  function walk(node, out, base, depth = 0, chain = []) {
+  const hasOwn = Object.hasOwn;
+  const isArray = Array.isArray;
+
+  function emitList(out, ownEnd, node, parent, chain, reps, xmlDuration) {
+    if (!reps.length) return ownEnd;
+    const names = new Set(reps.map((r) => r.name));
+    const singles = [...singleFiles(node), ...singleFiles(parent)].filter((f) => !names.has(fileName(f.url)));
+    const ancestors = [];
+    for (let i = chain.length - 1, n = 0; i >= 0 && n < 5; i--, n++) ancestors.push(chain[i]);
+    const meta = metaOf(ancestors);
+    if (xmlDuration) meta.durations.push(xmlDuration);
+    const list = { reps, singles, ...meta };
+    if (ownEnd === out.length) out.push(list);
+    else out.splice(ownEnd, 0, list);
+    return ownEnd + 1;
+  }
+
+  function walk(node, out, base, depth = 0, chain = [], arrays = [], seen = null) {
     if (!node || typeof node !== 'object' || depth > 80) return;
-    if (Array.isArray(node)) {
-      for (const x of node) walk(x, out, base, depth + 1, chain);
+    if (seen) {
+      if (seen.has(node)) return;
+      seen.add(node);
+    } else if (depth > 16) {
+      seen = new WeakSet();
+      for (let i = 0; i < chain.length; i++) seen.add(chain[i]);
+      for (let i = 0; i < arrays.length; i++) seen.add(arrays[i]);
+      if (seen.has(node)) return;
+      seen.add(node);
+    }
+    if (isArray(node)) {
+      if (!seen && arrays.includes(node)) return;
+      arrays.push(node);
+      try {
+        for (let i = 0; i < node.length; i++) {
+          const x = node[i];
+          if (x && typeof x === 'object') walk(x, out, base, depth + 1, chain, arrays, seen);
+        }
+      } finally {
+        arrays.pop();
+      }
       return;
     }
-    const ancestors = [node, ...chain].slice(0, 5);
-    if (Array.isArray(node.bitrateInfo)) out.push(bitrateList(node, chain[0]));
-    for (const v of Object.values(node)) {
-      let reps = null;
-      let xmlDuration = 0;
-      if (typeof v === 'string' && MPD_START.test(v)) {
-        reps = parseMpd(v, base);
-        xmlDuration = mpdDuration(v);
-      } else if (Array.isArray(v) && v.length && v.every((x) => x && typeof x.base_url === 'string')) {
-        reps = v.map((x) => {
-          const w = Number(x.width) || 0;
-          return {
-            kind: kindOf(x.mime_type || x.mimeType || x.content_type || '', w), w, h: Number(x.height) || 0,
-            bw: Number(x.bandwidth || x.bitrate) || 0, url: x.base_url, name: fileName(x.base_url),
-          };
-        });
+    if (!seen && chain.includes(node)) return;
+    const parent = chain[chain.length - 1];
+    chain.push(node);
+    try {
+      if (hasOwn(node, 'bitrateInfo') && isArray(node.bitrateInfo)) out.push(bitrateList(node, parent));
+      let ownEnd = out.length;
+      for (const k in node) {
+        if (!hasOwn(node, k)) continue;
+        const v = node[k];
+        if (typeof v === 'string') {
+          if (v.length >= 4 && MPD_START.test(v)) ownEnd = emitList(out, ownEnd, node, parent, chain, parseMpd(v, base), mpdDuration(v));
+        } else if (v && typeof v === 'object') {
+          if (isArray(v) && v.length && v.every((x) => x && hasOwn(x, 'base_url') && typeof x.base_url === 'string')) {
+            ownEnd = emitList(out, ownEnd, node, parent, chain, v.map((x) => {
+              const w = Number(x.width) || 0;
+              return {
+                kind: kindOf(x.mime_type || x.mimeType || x.content_type || '', w), w, h: Number(x.height) || 0,
+                bw: Number(x.bandwidth || x.bitrate) || 0, url: x.base_url, name: fileName(x.base_url),
+              };
+            }), 0);
+          }
+          walk(v, out, base, depth + 1, chain, arrays, seen);
+        }
       }
-      if (reps?.length) {
-        const names = new Set(reps.map((r) => r.name));
-        const singles = [...singleFiles(node), ...singleFiles(chain[0])].filter((f) => !names.has(fileName(f.url)));
-        const meta = metaOf(ancestors);
-        if (xmlDuration) meta.durations.push(xmlDuration);
-        out.push({ reps, singles, ...meta });
-      }
+    } finally {
+      chain.pop();
     }
-    for (const v of Object.values(node)) if (v && typeof v === 'object') walk(v, out, base, depth + 1, ancestors);
   }
 
   /**

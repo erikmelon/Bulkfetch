@@ -1083,6 +1083,167 @@ test('video data: damaged bitrateInfo entries are skipped without losing the goo
   assert.equal(l.reps.length, 0);
 });
 
+test('video data: walk collects 5-level ancestor metadata in nearest-to-farthest order and excludes level 6', () => {
+  const payload = {
+    id: 'ancestor5_excluded',
+    video_duration: 55,
+    lvl4: {
+      id: 'ancestor4_kept',
+      video_duration: 44,
+      lvl3: {
+        id: 'ancestor3_kept',
+        video_duration: 33,
+        lvl2: {
+          id: 'ancestor2_kept',
+          video_duration: 22,
+          extra_url: `${CDN}/lvl2_not_single.mp4`,
+          lvl1: {
+            id: 'ancestor1_kept',
+            video_duration: 11,
+            parent_single: `${CDN}/parent_single.mp4`,
+            node: {
+              id: 'node0_kept',
+              video_duration: 10,
+              node_single: `${CDN}/node_single.mp4`,
+              dash: mpd(10.5, 'anc'),
+            },
+          },
+        },
+      },
+    },
+  };
+  const lists = plain(listsFromText(JSON.stringify(payload)));
+  assert.equal(lists.length, 1);
+  const [l] = lists;
+  assert.deepEqual(l.ids, ['node0_kept', 'ancestor1_kept', 'ancestor2_kept', 'ancestor3_kept', 'ancestor4_kept']);
+  assert.deepEqual(l.durations, [10, 11, 22, 33, 44, 10.5]);
+  assert.deepEqual(l.singles.map((s) => s.url), [`${CDN}/node_single.mp4`, `${CDN}/parent_single.mp4`]);
+});
+
+test('video data: bitrateInfo inherits parent object id when video.id is absent, including through arrays', () => {
+  const directParent = {
+    id: '7000000000000000101',
+    video: { bitrateInfo: [ttFile('direct', 576, 1024, 5000)] },
+  };
+  const arrayParent = {
+    id: '7000000000000000202',
+    videos: [{ bitrateInfo: [ttFile('inarr', 576, 1024, 5000)] }],
+  };
+  const ownIdWins = {
+    id: '7000000000000000303',
+    video: { id: '7000000000000000399', bitrateInfo: [ttFile('own', 576, 1024, 5000)] },
+  };
+  const noId = { bitrateInfo: [ttFile('noid', 576, 1024, 5000)] };
+  const lists = plain(listsFromText(JSON.stringify({ items: [directParent, arrayParent, ownIdWins, noId] })));
+  assert.deepEqual(lists.map((l) => l.post), ['7000000000000000101', '7000000000000000202', '7000000000000000399', '']);
+});
+
+test('video data: walk preserves sibling-before-child ordering when child objects precede later manifest keys', () => {
+  const payload = {
+    code: 'Parent001',
+    bitrateInfo: [ttFile('p_bit', 576, 1024, 5000)],
+    childFirst: {
+      code: 'Child001',
+      dash: mpd(12, 'c1'),
+    },
+    parentDash: mpd(14, 'p1'),
+    childSecond: {
+      code: 'Child002',
+      dash: mpd(16, 'c2'),
+    },
+    parentBaseUrls: [
+      { base_url: `${CDN}/p2_v.mp4`, width: 720, height: 1280, mime_type: 'video/mp4' },
+    ],
+  };
+  const lists = plain(listsFromText(JSON.stringify(payload)));
+  assert.equal(lists.length, 5);
+  assert.ok(lists[0].singles.some((s) => s.url.includes('/p_bit/')), 'parent bitrateInfo should be first');
+  assert.ok(lists[1].reps.some((r) => r.name === 'p1_v720.mp4'), 'parent MPD should precede children');
+  assert.ok(lists[2].reps.some((r) => r.name === 'p2_v.mp4'), 'parent base_url array should precede children');
+  assert.ok(lists[3].reps.some((r) => r.name === 'c1_v720.mp4'), 'first child should follow parent own manifests');
+  assert.ok(lists[4].reps.some((r) => r.name === 'c2_v720.mp4'), 'second child should be last');
+});
+
+test('video data: walk ignores polluted Object.prototype properties', () => {
+  const pollutedCtx = { URL, URLSearchParams };
+  const src = readFileSync(new URL('../extension/content/videodata.js', import.meta.url), 'utf8');
+  vm.runInNewContext(src, pollutedCtx);
+  vm.runInNewContext(`
+    Object.prototype.inheritedDash = ${JSON.stringify(mpd(9, 'evil'))};
+    Object.prototype.inheritedChild = { dash: ${JSON.stringify(mpd(9, 'evil2'))} };
+    Object.prototype.bitrateInfo = [{ Format: 'mp4', CodecType: 'h264', Bitrate: 1000, PlayAddr: { Width: 640, Height: 360, UrlList: ['https://cdn.test/v/evil_bit.mp4'] } }];
+    Object.prototype.base_url = 'https://cdn.test/v/evil_base.mp4';
+  `, pollutedCtx);
+  const { listsFromText: pollutedLists } = pollutedCtx.TidVideoDataTest;
+  assert.deepEqual(plain(pollutedLists(JSON.stringify({ plain: 'value', items: [{ width: 640 }] }))), []);
+  const valid = plain(pollutedLists(igResponse(igMedia('ReelPOL1', 13.5, 'pol'))));
+  assert.equal(valid.length, 1);
+  assert.ok(valid[0].ids.includes('ReelPOL1'));
+  assert.ok(valid[0].reps.every((r) => !r.url.includes('evil')));
+});
+
+test('video data: hookedJson matches listsFromText, handles cyclic objects and arrays, and enforces depth > 80', async () => {
+  const src = readFileSync(new URL('../extension/content/videodata.js', import.meta.url), 'utf8');
+  const listeners = new Map();
+  let lastAnswer = null;
+  class MockResponse {
+    constructor(url, payload) { this.url = url; this._payload = payload; }
+    async json() { return this._payload; }
+    async text() { return ''; }
+  }
+  class MockXHR {
+    send() {}
+    addEventListener() {}
+  }
+  const pageCtx = {
+    URL,
+    URLSearchParams,
+    performance: { now: () => 1000, getEntriesByType: () => [] },
+    document: { scripts: [], baseURI: 'https://site.test/' },
+    Response: MockResponse,
+    XMLHttpRequest: MockXHR,
+    CustomEvent: class CustomEvent { constructor(type, init) { this.type = type; this.detail = init?.detail; } },
+    addEventListener: (type, fn) => listeners.set(type, fn),
+    removeEventListener: (type) => listeners.delete(type),
+    dispatchEvent: (ev) => { if (ev.type === 'tid-video-answer') lastAnswer = JSON.parse(ev.detail); },
+  };
+  pageCtx.window = pageCtx;
+  vm.runInNewContext(src, pageCtx);
+
+  const query = (q) => {
+    lastAnswer = null;
+    listeners.get('tid-video-query')({ detail: JSON.stringify(q) });
+    return lastAnswer?.parts ?? null;
+  };
+
+  // 1. Parity with listsFromText for a standard payload.
+  const igObj = JSON.parse(igResponse(igMedia('ReelHJ01', 18.25, 'hj1')));
+  await new MockResponse('https://site.test/api/graphql', igObj).json();
+  const expectedParts = plain(bestParts(matchVideo(listsFromText(JSON.stringify(igObj)), { duration: 18.25, own: ['ReelHJ01'] })));
+  assert.deepEqual(query({ id: 1, duration: 18.25, own: ['ReelHJ01'] }), expectedParts);
+
+  // 2. Cyclic object and cyclic array alongside a valid video manifest.
+  const cyclic = { code: 'ReelCYC1', video_duration: 24.5, dash: mpd(24.5, 'cyc'), arr: [] };
+  cyclic.self = cyclic;
+  cyclic.nested = { back: cyclic };
+  cyclic.arr.push(cyclic.arr, cyclic);
+  await new MockResponse('https://site.test/api/cyclic', cyclic).json();
+  const cycParts = query({ id: 2, duration: 24.5, own: ['ReelCYC1'] });
+  assert.equal(cycParts?.video, `${CDN}/cyc_v1080.mp4?oh=s2`);
+  assert.equal(cycParts?.audio, `${CDN}/cyc_a.mp4?oh=s3`);
+
+  // 3. Deep object: depth 20 (exercises lazy WeakSet at depth > 16) extracts, depth 85 (> 80) is skipped.
+  let deep = { code: 'ReelDP85', video_duration: 31.25, dash: mpd(31.25, 'd85') };
+  for (let i = 0; i < 65; i++) deep = { child: deep };
+  deep.code = 'ReelDP20';
+  deep.video_duration = 29.75;
+  deep.dash = mpd(29.75, 'd20');
+  for (let i = 0; i < 20; i++) deep = { child: deep };
+  await new MockResponse('https://site.test/api/deep', deep).json();
+  assert.equal(query({ id: 3, duration: 29.75, own: ['ReelDP20'] })?.video, `${CDN}/d20_v1080.mp4?oh=s2`);
+  assert.equal(query({ id: 4, duration: 31.25, own: ['ReelDP85'] }), null);
+});
+
 // ------------------------------------------------------------ streamed saves
 import { writeFile } from '../extension/lib/folder.js';
 import { peekBytes, idleAbort } from '../extension/lib/stream.js';
