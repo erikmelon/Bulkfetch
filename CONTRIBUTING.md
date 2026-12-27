@@ -14,11 +14,24 @@ Thank you for your interest in contributing to Bulkfetch. This repository is pub
   - File types come from the file's first bytes, never from the URL or `Content-Type` header alone.
   - Signed links are never modified.
   - `extension/vendor/mediabunny` stays unmodified.
+  - No source menu and no theme setting: the source follows what the user does, and the theme follows the system.
+  - **Local proxy fallback** is off by default. When a security fix would break the extension for some users, prefer a safe default with an opt-in setting.
+
+## What must never break
+
+In order of importance. If a change helps one of these and harms one above it, say so in the pull request.
+
+1. An existing file is never replaced unless the user chose to overwrite it.
+2. The saved image or video is the one the user picked, not one from a neighboring post. The cases under **Known limitations** in [`README.md`](README.md) are gaps to close, not accepted behavior.
+3. By default, a public page can't use the extension to reach the user's computer or private network. Collecting from the user's own local pages keeps working.
+4. The user gets the best quality the site offers, not a thumbnail.
+5. When files fail, the user is told which ones and why.
+6. Only image and video files are written to disk.
 
 ## Pull request scope
 
 - **One topic per pull request**, kept small and focused.
-- Avoid opening multiple pull requests that edit the same files at the same time.
+- **One open pull request at a time per code file.** If another open one changes the same file, wait until it is merged. `tests/unit.test.mjs` doesn't count.
 - **No new Chrome extension permissions** in `extension/manifest.json` without explicit maintainer approval.
 
 ## Testing
