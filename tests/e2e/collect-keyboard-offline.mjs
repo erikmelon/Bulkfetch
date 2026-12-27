@@ -310,6 +310,91 @@ try {
     /Found 3 items on this page\./.test(await pickerStatus()),
     await pickerStatus());
 
+  // Hovering the expanded Pick from page toggle keeps primary background and >= 4.5:1 contrast in light and dark modes,
+  // and keeps full-opacity system Highlight colors in forced-colors mode.
+  const measureExpandedToggleHover = async (features) => {
+    await panel.emulateMediaFeatures(features);
+    await nextFrame();
+    await panel.hover('#page-picker-toggle');
+    await nextFrame();
+    return panel.evaluate(() => {
+      const btn = document.getElementById('page-picker-toggle');
+      const strip = document.getElementById('page-picker');
+      const resolveColor = (value) => {
+        const probe = document.createElement('span');
+        probe.style.color = value;
+        document.body.append(probe);
+        const computed = getComputedStyle(probe).color;
+        probe.remove();
+        return computed;
+      };
+      const parseRgb = (str) => (str.match(/\d+(\.\d+)?/g) || []).slice(0, 3).map(Number);
+      const blend = (fg, bg, alpha) => fg.map((c, i) => c * alpha + bg[i] * (1 - alpha));
+      const luminance = (rgb) => {
+        const [r, g, b] = rgb.map((v) => {
+          const s = v / 255;
+          return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+        });
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+      };
+      const contrastRatio = (c1, c2) => {
+        const l1 = luminance(c1);
+        const l2 = luminance(c2);
+        return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+      };
+      const style = getComputedStyle(btn);
+      const backdrop = parseRgb(getComputedStyle(strip).backgroundColor);
+      const opacity = Number(style.opacity);
+      const effBg = blend(parseRgb(style.backgroundColor), backdrop, opacity);
+      const effFg = blend(parseRgb(style.color), backdrop, opacity);
+      return {
+        hovered: btn.matches(':hover'),
+        expanded: btn.getAttribute('aria-expanded'),
+        bg: style.backgroundColor,
+        color: style.color,
+        borderColor: style.borderTopColor,
+        opacity,
+        primaryBg: resolveColor('var(--color-primary)'),
+        onPrimary: resolveColor('var(--color-on-primary)'),
+        secondaryHoverBg: resolveColor('var(--color-surface-container-highest)'),
+        highlightBg: resolveColor('Highlight'),
+        highlightText: resolveColor('HighlightText'),
+        contrast: Number(contrastRatio(effFg, effBg).toFixed(2)),
+      };
+    });
+  };
+
+  const lightHover = await measureExpandedToggleHover([{ name: 'prefers-color-scheme', value: 'light' }]);
+  check('hovering expanded Pick from page toggle keeps primary background and >= 4.5:1 contrast in light mode',
+    lightHover.hovered && lightHover.expanded === 'true'
+      && lightHover.bg === lightHover.primaryBg
+      && lightHover.bg !== lightHover.secondaryHoverBg
+      && lightHover.color === lightHover.onPrimary
+      && lightHover.contrast >= 4.5,
+    JSON.stringify(lightHover));
+
+  const darkHover = await measureExpandedToggleHover([{ name: 'prefers-color-scheme', value: 'dark' }]);
+  check('hovering expanded Pick from page toggle keeps primary background and >= 4.5:1 contrast in dark mode',
+    darkHover.hovered && darkHover.expanded === 'true'
+      && darkHover.bg === darkHover.primaryBg
+      && darkHover.bg !== darkHover.secondaryHoverBg
+      && darkHover.color === darkHover.onPrimary
+      && darkHover.contrast >= 4.5,
+    JSON.stringify(darkHover));
+
+  const forcedHover = await measureExpandedToggleHover([{ name: 'forced-colors', value: 'active' }]);
+  check('hovering expanded Pick from page toggle keeps full-opacity Highlight colors in forced-colors mode',
+    forcedHover.hovered && forcedHover.expanded === 'true'
+      && forcedHover.bg === forcedHover.highlightBg
+      && forcedHover.color === forcedHover.highlightText
+      && forcedHover.borderColor === forcedHover.highlightBg
+      && forcedHover.opacity === 1,
+    JSON.stringify(forcedHover));
+
+  await panel.mouse.move(0, 0);
+  await panel.emulateMediaFeatures([]);
+  await nextFrame();
+
   // Tab past Refresh page media onto the first item button; verify focus-visible and page highlight ring.
   await panel.keyboard.press('Tab'); // Refresh page media
   await panel.keyboard.press('Tab'); // First item

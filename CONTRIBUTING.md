@@ -31,7 +31,7 @@ In order of importance. If a change helps one of these and harms one above it, s
 ## Pull request scope
 
 - **One topic per pull request**, kept small and focused.
-- **One open pull request at a time per code file.** If another open one changes the same file, wait until it is merged. `tests/unit.test.mjs` doesn't count.
+- **One open pull request at a time per code file.** If another open one changes the same file, wait until it is merged. `tests/unit.test.mjs` doesn't count. The **No shared code files** check fails on the newer pull request when both change a file under `extension/`. After the older one is merged, run the check again.
 - **No new Chrome extension permissions** in `extension/manifest.json` without explicit maintainer approval.
 
 ## Testing
