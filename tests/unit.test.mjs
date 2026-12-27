@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   normalizeSettings, sanitizePrefix, fileNameFor, planNames, findConflicts,
-  resolvePlan, highestNumber, numberInName,
+  resolvePlan, highestNumber,
 } from '../extension/lib/naming.js';
 import { sniffImageType, extensionFor, resolveType } from '../extension/lib/imagetype.js';
 import { signedLinkExpiry, withTimeout } from '../extension/lib/loader.js';
@@ -35,20 +35,15 @@ test('an image whose type may change conflicts with every image of that name', (
 
 test('existing numbers are found across extensions and case', () => {
   const names = ['House_01.jpg', 'house_14.WEBP', 'House_x.jpg', 'Other_99.jpg', 'House_007.png', '.DS_Store'];
-  assert.equal(numberInName('House_14.webp', S), 14);
   assert.equal(highestNumber(names, S), 14);
   assert.equal(highestNumber(['a.txt'], S), null);
 
   // Regex metacharacters in prefix and dot separator match literally.
   const meta = normalizeSettings({ prefix: 'My.House (1)+[a]', separator: '.', start: 1, digits: 2 });
-  assert.equal(numberInName('My.House (1)+[a].05.jpg', meta), 5);
-  assert.equal(numberInName('MyXHouse (1)+[a]X05.jpg', meta), null);
   assert.equal(highestNumber(['MyXHouse (1)+[a].99.jpg', 'my.house (1)+[a].03.PNG', 'My.House (1)+[a]X50.jpg', 'My.House (1)+[a].12.webp'], meta), 12);
 
   // Empty prefix matches bare numbered files only.
   const bare = normalizeSettings({ prefix: '', separator: '_', start: 1, digits: 2 });
-  assert.equal(numberInName('07.jpg', bare), 7);
-  assert.equal(numberInName('House_99.jpg', bare), null);
   assert.equal(highestNumber(['House_99.jpg', '02.png', '15.JPG', '_20.jpg'], bare), 15);
 });
 
@@ -87,6 +82,7 @@ test('image types come from bytes, not from the URL or a wrong header', () => {
   assert.equal(sniffImageType(b(0, 0, 0, 0x1c, ...str('ftypavif'), 0, 0, 0, 0, ...str('avifmif1'))), 'image/avif');
   assert.equal(sniffImageType(b(0, 0, 0, 0x18, ...str('ftypheic'), 0, 0, 0, 0, ...str('mif1heic'))), 'image/heic');
   assert.equal(sniffImageType(str('<?xml version="1.0"?>\n<svg xmlns="http://www.w3.org/2000/svg">')), 'image/svg+xml');
+  assert.equal(sniffImageType(b(0xef, 0xbb, 0xbf, ...str('<svg xmlns="http://www.w3.org/2000/svg">'))), 'image/svg+xml');
   assert.equal(sniffImageType(str('<!doctype html><html>')), null);
   // A WebP served as image/jpeg is saved as .webp.
   const t = resolveType(str('RIFF\0\0\0\0WEBPVP8 '), 'image/jpeg');
@@ -2911,6 +2907,14 @@ test('loader: loadTabImage blocks public-to-loopback redirects for images and co
     const privateHits = [];
     const extCalls = [];
     globalThis.chrome = {
+      tabs: {
+        get: async (id) => ({
+          id,
+          url: id === 2 ? 'https://public.example/tab-video' : 'https://public.example/tab-media',
+          discarded: false,
+          frozen: false,
+        }),
+      },
       scripting: {
         executeScript: async ({ target }) => [
           { result: { contentType: target.tabId === 2 ? 'video/mp4' : 'text/html' } },
@@ -2956,6 +2960,14 @@ test('loader: loadTabImage blocks public-to-loopback redirects for images and co
     let probeCalls = 0;
     extCalls.length = 0;
     globalThis.chrome = {
+      tabs: {
+        get: async (id) => ({
+          id,
+          url: id === 2 ? 'https://public.example/cookie-video' : 'https://public.example/tab-media',
+          discarded: false,
+          frozen: false,
+        }),
+      },
       scripting: {
         executeScript: async () => {
           probeCalls++;
@@ -2999,23 +3011,43 @@ test('loader: loadTabImage routes HTTP(S) video previews through /video-preview 
   let landsOn = 'https://cdn2.example/clip.mp4';
   let needsCookies = false;
 
+  const previewCalls = [];
   try {
     globalThis.chrome = {
+      tabs: {
+        get: async (id) => ({
+          id,
+          url: id === 11 ? 'https://public.example/auth.mp4' : 'https://public.example/v.mp4',
+          discarded: false,
+          frozen: false,
+        }),
+      },
       scripting: {
         executeScript: async () => [{ result: { contentType: 'video/mp4' } }],
       },
     };
     globalThis.fetch = async (url, init = {}) => {
+      previewCalls.push({ url: String(url), init: { ...init } });
       if (needsCookies && init.credentials !== 'include') return new Response('forbidden', { status: 403 });
       return Object.defineProperty(new Response(mp4, { headers: { 'content-type': 'video/mp4' } }), 'url', { value: landsOn });
     };
 
-    const played = (result) => Object.fromEntries(new URL(result.playUrl, 'chrome-extension://x').searchParams);
+    const own = 'https://extension.test';
+    const tokenParams = (result) => Object.fromEntries(new URL(result.playUrl, own).searchParams);
 
     const directVid = await loadTabImage({ id: 10, url: 'https://public.example/v.mp4' });
     assert.equal(directVid.status, 'ready');
     assert.equal(directVid.kind, 'video');
-    assert.deepEqual(played(directVid), { cookies: '0', url: 'https://cdn2.example/clip.mp4' });
+    const directParams = tokenParams(directVid);
+    assert.ok(directParams.token && !('url' in directParams) && !('cookies' in directParams));
+    previewCalls.length = 0;
+    const directPreview = await answerPreview(new Request(own + directVid.playUrl, { headers: { range: 'bytes=0-15' } }), own);
+    assert.equal(directPreview.status, 200);
+    assert.equal(previewCalls.at(-1).url, 'https://cdn2.example/clip.mp4');
+    assert.equal(previewCalls.at(-1).init.credentials, 'omit');
+    assert.equal(previewCalls.at(-1).init.redirect, 'error');
+    assert.equal(previewCalls.at(-1).init.targetAddressSpace, 'public');
+    assert.deepEqual(previewCalls.at(-1).init.headers, { range: 'bytes=0-15' });
     landsOn = 'http://127.0.0.1/private.mp4';
     await assert.rejects(directVid.fetchFile('https://public.example/v.mp4', {}), /private network/);
 
@@ -3024,7 +3056,15 @@ test('loader: loadTabImage routes HTTP(S) video previews through /video-preview 
     const cookieVid = await loadTabImage({ id: 11, url: 'https://public.example/auth.mp4' });
     assert.equal(cookieVid.status, 'ready');
     assert.equal(cookieVid.kind, 'video');
-    assert.deepEqual(played(cookieVid), { cookies: '1', url: 'https://cdn2.example/auth-clip.mp4' });
+    const cookieParams = tokenParams(cookieVid);
+    assert.ok(cookieParams.token && !('url' in cookieParams) && !('cookies' in cookieParams));
+    previewCalls.length = 0;
+    const cookiePreview = await answerPreview(new Request(own + cookieVid.playUrl), own);
+    assert.equal(cookiePreview.status, 200);
+    assert.equal(previewCalls.at(-1).url, 'https://cdn2.example/auth-clip.mp4');
+    assert.equal(previewCalls.at(-1).init.credentials, 'include');
+    assert.equal(previewCalls.at(-1).init.redirect, 'error');
+    assert.equal(previewCalls.at(-1).init.targetAddressSpace, 'public');
     landsOn = 'http://192.168.1.1/private.mp4';
     await assert.rejects(cookieVid.fetchFile('https://public.example/auth.mp4', {}), /private network/);
   } finally {
@@ -3053,6 +3093,9 @@ test('loader: loadTabImage behind a local proxy loads image and video tabs throu
       throw new TypeError('Failed to fetch');
     };
     globalThis.chrome = {
+      tabs: {
+        get: async (id) => ({ id, url: 'https://public.example/photo.png', discarded: false, frozen: false }),
+      },
       scripting: {
         executeScript: async ({ func, args = [] }) => {
           const sandbox = {
@@ -3214,7 +3257,7 @@ test('loader: loadTabImage preserves local tabs and data:/blob:/file: tabs', asy
   }
 });
 
-import { answerPreview, previewAddress } from '../extension/lib/preview.js';
+import { answerPreview, pickerPreviewUrl, previewAddress, revokePreview } from '../extension/lib/preview.js';
 
 test('collect: only the user\'s own Alt+click collects; events a page makes are left alone', async () => {
   const h = createCollectHarness();
@@ -3271,8 +3314,8 @@ test('collect DOM: reuses decoded naturalWidth/naturalHeight and probes only the
   h.setElementsAtPoint(() => [single]);
   const pick1 = await h.pickElement(single);
   assert.equal(pick1.url, 'https://cdn.test/only.jpg');
-  assert.equal(pick1.width, 1200);
-  assert.equal(pick1.height, 900);
+  assert.equal('width' in pick1, false);
+  assert.equal('height' in pick1, false);
   assert.deepEqual(loadedUrls, []);
 
   // 6-width srcset with density-scaled DOM naturalWidth (e.g. 400 on 2x screen):
@@ -3285,8 +3328,6 @@ test('collect DOM: reuses decoded naturalWidth/naturalHeight and probes only the
   h.setElementsAtPoint(() => [resp]);
   const pick2 = await h.pickElement(resp);
   assert.equal(pick2.url, 'https://cdn.test/p-2048.jpg');
-  assert.equal(pick2.width, 2048);
-  assert.equal(pick2.height, 1536);
   assert.deepEqual(loadedUrls, ['https://cdn.test/p-2048.jpg']);
 
   // srcset image already showing the largest file (2048w) with density-scaled naturalWidth=400:
@@ -3300,8 +3341,6 @@ test('collect DOM: reuses decoded naturalWidth/naturalHeight and probes only the
   h.setElementsAtPoint(() => [hidpi]);
   const pick3 = await h.pickElement(hidpi);
   assert.equal(pick3.url, 'https://cdn.test/p-2048.jpg');
-  assert.equal(pick3.width, 2048);
-  assert.equal(pick3.height, 1536);
   assert.deepEqual(loadedUrls, ['https://cdn.test/p-2048.jpg']);
 
   // Slow image whose naturalWidth/naturalHeight appear before onload resolves early via polling.
@@ -3339,33 +3378,52 @@ test('collect DOM: reuses decoded naturalWidth/naturalHeight and probes only the
   assert.equal(h.posted.length, prevPosted + 1);
   const pick4 = h.posted.at(-1);
   assert.equal(pick4.url, 'https://cdn.test/slow.jpg');
-  assert.equal(pick4.width, 2000);
-  assert.equal(pick4.height, 1500);
   assert.equal(abortedIncomplete, true);
 });
 
-test('preview: a collected video plays through the extension, with cookies only when its link needs them', async () => {
+test('preview: a collected video plays through the extension with an opaque token and public-network checks', async () => {
   const mp4 = Buffer.from('00000018667479706d703432000000006d70343269736f6d', 'hex');
   const origFetch = globalThis.fetch;
   let needsCookies = false;
-  globalThis.fetch = async (url, init) => {
+  const fetchCalls = [];
+  globalThis.fetch = async (url, init = {}) => {
+    fetchCalls.push({ url: String(url), init: { ...init } });
     if (needsCookies && init.credentials !== 'include') return new Response('', { status: 403 });
     return Object.defineProperty(new Response(mp4, { headers: { 'content-type': 'video/mp4' } }), 'url', { value: 'https://cdn2.example/v.mp4?a=1&b=2' });
   };
+  const own = 'https://extension.test';
   const page = { id: 42, url: 'https://site.example/post' };
-  const played = (result) => Object.fromEntries(new URL(result.playUrl, 'chrome-extension://x').searchParams);
+  const params = (result) => Object.fromEntries(new URL(result.playUrl, own).searchParams);
   try {
     const plain = await loadImageUrl('https://cdn.example/v.mp4', page, 'video');
     assert.equal(plain.remoteUrl, 'https://cdn.example/v.mp4'); // saving still uses the link as the page gave it
-    assert.deepEqual(played(plain), { cookies: '0', url: 'https://cdn2.example/v.mp4?a=1&b=2' });
+    const plainParams = params(plain);
+    assert.ok(plainParams.token && !('url' in plainParams) && !('cookies' in plainParams));
+
+    fetchCalls.length = 0;
+    const plainRes = await answerPreview(new Request(`${own}${plain.playUrl}`, { headers: { range: 'bytes=0-63' } }), own);
+    assert.equal(plainRes.status, 200);
+    assert.equal(fetchCalls.length, 1);
+    assert.equal(fetchCalls[0].url, 'https://cdn2.example/v.mp4?a=1&b=2');
+    assert.equal(fetchCalls[0].init.credentials, 'omit');
+    assert.equal(fetchCalls[0].init.redirect, 'error');
+    assert.equal(fetchCalls[0].init.targetAddressSpace, 'public');
+    assert.deepEqual(fetchCalls[0].init.headers, { range: 'bytes=0-63' });
+
     needsCookies = true;
-    assert.equal(played(await loadImageUrl('https://cdn.example/v.mp4', page, 'video')).cookies, '1');
+    const authed = await loadImageUrl('https://cdn.example/v.mp4', page, 'video');
+    fetchCalls.length = 0;
+    const authedRes = await answerPreview(new Request(`${own}${authed.playUrl}`), own);
+    assert.equal(authedRes.status, 200);
+    assert.equal(fetchCalls[0].init.credentials, 'include');
+    assert.equal(fetchCalls[0].init.redirect, 'error');
+    assert.equal(fetchCalls[0].init.targetAddressSpace, 'public');
   } finally {
     globalThis.fetch = origFetch;
   }
 });
 
-test('preview: a redirect is refused without being followed, and byte ranges are passed on', async () => {
+test('preview: unregistered loopback requests are refused, while local-page tokens refuse redirects and forward byte ranges', async () => {
   const hits = [];
   const server = http.createServer((req, res) => {
     hits.push([req.url, req.headers.range || '']);
@@ -3375,27 +3433,267 @@ test('preview: a redirect is refused without being followed, and byte ranges are
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   const base = `http://127.0.0.1:${server.address().port}`;
   const own = 'https://extension.test';
-  const ask = (url, headers = {}) => answerPreview(new Request(own + previewAddress(url, false), { headers }), own);
   try {
-    assert.equal((await ask(`${base}/redirect`)).type, 'error');
+    // Direct unregistered loopback request (legacy query format or unknown token) must never hit 127.0.0.1.
+    const directReq = new Request(
+      `${own}/video-preview?cookies=1&url=${encodeURIComponent(`${base}/v.mp4`)}`,
+      { headers: { range: 'bytes=0-63' } },
+    );
+    assert.equal((await answerPreview(directReq, own)).type, 'error');
+    assert.equal((await answerPreview(new Request(`${own}/video-preview?token=nonexistent`), own)).type, 'error');
+    assert.equal((await answerPreview(new Request(`${own}/video-preview`), own)).type, 'error');
+    assert.deepEqual(hits, []);
+
+    // Attempting to register a loopback URL with allowPrivate: false must also fail closed without hitting 127.0.0.1.
+    const publicLoopbackAddr = await previewAddress(`${base}/v.mp4`, false, { allowPrivate: false });
+    assert.equal((await answerPreview(new Request(own + publicLoopbackAddr), own)).type, 'error');
+    assert.deepEqual(hits, []);
+
+    // Even if a store entry is injected with allowPrivate: false and a private host, answerPreview refuses it.
+    const injectedStore = new Map([
+      ['forged', { url: `${base}/v.mp4`, cookies: true, allowPrivate: false, allowLocalProxyFallback: true }],
+    ]);
+    assert.equal(
+      (await answerPreview(new Request(`${own}/video-preview?token=forged`), own, { store: injectedStore })).type,
+      'error',
+    );
+    assert.deepEqual(hits, []);
+
+    // Revoked tokens are refused without hitting the server and removed from the store.
+    const managedStore = new Map();
+    const addrA = await previewAddress(`${base}/v.mp4`, false, { allowPrivate: true, store: managedStore });
+    const addrB = await previewAddress(`${base}/v.mp4`, false, { allowPrivate: true, store: managedStore });
+    assert.equal(managedStore.size, 2);
+    await revokePreview([addrA, addrB, 'data:image/png;base64,AA==', ''], { store: managedStore });
+    assert.equal(managedStore.size, 0);
+    assert.equal((await answerPreview(new Request(own + addrA), own, { store: managedStore })).type, 'error');
+    assert.equal((await answerPreview(new Request(own + addrB), own, { store: managedStore })).type, 'error');
+    assert.deepEqual(hits, []);
+
+    // Local-page tokens (allowPrivate: true) reach loopback, refuse redirects without following, and forward byte ranges.
+    const askLocal = async (url, headers = {}) => {
+      const addr = await previewAddress(url, false, { allowPrivate: true });
+      return answerPreview(new Request(own + addr, { headers }), own);
+    };
+    assert.equal((await askLocal(`${base}/redirect`)).type, 'error');
     assert.deepEqual(hits, [['/redirect', '']]); // the address it led to was never asked
 
-    const part = await ask(`${base}/v.mp4`, { range: 'bytes=2-3' });
+    const part = await askLocal(`${base}/v.mp4`, { range: 'bytes=2-3' });
     assert.equal(part.status, 206);
     assert.equal(await part.text(), 'ab');
     assert.deepEqual(hits.at(-1), ['/v.mp4', 'bytes=2-3']);
 
-    assert.equal((await ask('file:///etc/hosts')).type, 'error');
+    assert.equal((await askLocal('file:///etc/hosts')).type, 'error');
     assert.equal(answerPreview(new Request(`${own}/sidepanel/sidepanel.html`), own), null);
-    assert.equal(answerPreview(new Request(`https://other.test${previewAddress(base, false)}`), own), null);
+    assert.equal(answerPreview(new Request(`https://other.test${await previewAddress(base, false, { allowPrivate: true })}`), own), null);
   } finally {
     server.closeAllConnections();
     server.close();
   }
 });
 
+test('preview: local-page Collect and Tabs previews allow private hosts, while pickerPreviewUrl filters schemes and enforces locality', async () => {
+  const mp4 = Buffer.from('00000018667479706d703432000000006d70343269736f6d', 'hex');
+  const origFetch = globalThis.fetch;
+  const prevChrome = globalThis.chrome;
+  const fetchCalls = [];
+  const sessionBacking = new Map();
+
+  globalThis.chrome = {
+    storage: {
+      session: {
+        async get(key) {
+          if (key === null) return Object.fromEntries(sessionBacking);
+          return sessionBacking.has(key) ? { [key]: sessionBacking.get(key) } : {};
+        },
+        async set(obj) {
+          for (const [k, v] of Object.entries(obj)) sessionBacking.set(k, v);
+        },
+        async remove(keys) {
+          for (const k of Array.isArray(keys) ? keys : [keys]) sessionBacking.delete(k);
+        },
+      },
+    },
+  };
+  globalThis.fetch = async (url, init = {}) => {
+    fetchCalls.push({ url: String(url), init: { ...init } });
+    return Object.defineProperty(new Response(mp4, { headers: { 'content-type': 'video/mp4' } }), 'url', { value: String(url) });
+  };
+
+  const own = 'https://extension.test';
+  try {
+    // Local-page Collect mode registers an allowPrivate: true token via chrome.storage.session.
+    const localCollect = await loadImageUrl('http://127.0.0.1:8080/clip.mp4', { id: 1, url: 'http://localhost:8080/gallery' }, 'video');
+    assert.equal(localCollect.status, 'ready');
+    assert.ok(localCollect.playUrl?.startsWith('/video-preview?token='));
+    fetchCalls.length = 0;
+    const localCollectRes = await answerPreview(new Request(own + localCollect.playUrl), own);
+    assert.equal(localCollectRes.status, 200);
+    assert.equal(fetchCalls[0].url, 'http://127.0.0.1:8080/clip.mp4');
+    assert.equal(fetchCalls[0].init.targetAddressSpace, undefined);
+    assert.equal(fetchCalls[0].init.redirect, 'error');
+
+    // Local-tab Tabs mode registers an allowPrivate: true token.
+    const localTab = await loadTabImage({ id: 2, url: 'http://127.0.0.1:8080/tab.mp4' });
+    assert.equal(localTab.status, 'ready');
+    fetchCalls.length = 0;
+    const localTabRes = await answerPreview(new Request(own + localTab.playUrl), own);
+    assert.equal(localTabRes.status, 200);
+    assert.equal(fetchCalls[0].init.targetAddressSpace, undefined);
+
+    // Pick from page on a public tab: public HTTP(S) is cookieless + public-only; private HTTP(S) is dropped.
+    const pubThumb = await pickerPreviewUrl('https://cdn.example/thumb.jpg', 'https://public.example/gallery');
+    assert.ok(pubThumb.startsWith('/video-preview?token='));
+    fetchCalls.length = 0;
+    const pubThumbRes = await answerPreview(new Request(own + pubThumb), own);
+    assert.equal(pubThumbRes.status, 200);
+    assert.equal(fetchCalls[0].url, 'https://cdn.example/thumb.jpg');
+    assert.equal(fetchCalls[0].init.credentials, 'omit');
+    assert.equal(fetchCalls[0].init.redirect, 'error');
+    assert.equal(fetchCalls[0].init.targetAddressSpace, 'public');
+
+    assert.equal(await pickerPreviewUrl('http://127.0.0.1:9000/secret.jpg', 'https://public.example/gallery'), '');
+    assert.equal(await pickerPreviewUrl('http://localhost/secret.jpg', 'https://public.example/gallery'), '');
+
+    // Pick from page on a local tab: local HTTP(S) is allowed, cookieless, without targetAddressSpace: 'public'.
+    const localThumb = await pickerPreviewUrl('http://127.0.0.1:8080/thumb.jpg', 'http://localhost:8080/gallery');
+    assert.ok(localThumb.startsWith('/video-preview?token='));
+    fetchCalls.length = 0;
+    const localThumbRes = await answerPreview(new Request(own + localThumb), own);
+    assert.equal(localThumbRes.status, 200);
+    assert.equal(fetchCalls[0].init.credentials, 'omit');
+    assert.equal(fetchCalls[0].init.targetAddressSpace, undefined);
+
+    // Non-HTTP(S) schemes: only data: and blob: are allowed; all other schemes are dropped.
+    assert.equal(await pickerPreviewUrl('data:image/png;base64,AA==', 'https://public.example/gallery'), 'data:image/png;base64,AA==');
+    assert.equal(await pickerPreviewUrl('blob:https://public.example/abc', 'https://public.example/gallery'), 'blob:https://public.example/abc');
+    assert.equal(await pickerPreviewUrl('file:///etc/passwd', 'https://public.example/gallery'), '');
+    assert.equal(await pickerPreviewUrl('javascript:alert(1)', 'https://public.example/gallery'), '');
+    assert.equal(await pickerPreviewUrl('chrome-extension://abc/icon.png', 'https://public.example/gallery'), '');
+    assert.equal(await pickerPreviewUrl('ftp://files.example/a.jpg', 'https://public.example/gallery'), '');
+    assert.equal(await pickerPreviewUrl('', 'https://public.example/gallery'), '');
+  } finally {
+    globalThis.fetch = origFetch;
+    if (prevChrome === undefined) delete globalThis.chrome;
+    else globalThis.chrome = prevChrome;
+  }
+});
+
+test('preview: tokens stay valid after more than an hour until explicitly revoked', async () => {
+  const origFetch = globalThis.fetch;
+  const origDateNow = Date.now;
+  let fakeNow = 1_700_000_000_000;
+  Date.now = () => fakeNow;
+  globalThis.fetch = async () => new Response('thumb-bytes', { status: 200, headers: { 'content-type': 'image/jpeg' } });
+
+  const own = 'https://extension.test';
+  const store = new Map();
+  try {
+    const thumbAddr = await pickerPreviewUrl('https://cdn.example/lazy-60.jpg', 'https://public.example/gallery', { store });
+    assert.ok(thumbAddr.startsWith('/video-preview?token='));
+
+    // Advance the clock by two hours (longer than the old 1-hour TTL).
+    fakeNow += 2 * 60 * 60 * 1000;
+
+    const res = await answerPreview(new Request(own + thumbAddr), own, { store });
+    assert.equal(res.status, 200);
+    assert.equal(await res.text(), 'thumb-bytes');
+
+    // Once the list item or tile goes away, revoking removes the token and future requests fail closed.
+    await revokePreview(thumbAddr, { store });
+    assert.equal(store.size, 0);
+    assert.equal((await answerPreview(new Request(own + thumbAddr), own, { store })).type, 'error');
+  } finally {
+    Date.now = origDateNow;
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('preview: Local proxy fallback retries once without cookies and without following redirects', async () => {
+  const mp4 = Buffer.from('00000018667479706d703432000000006d70343269736f6d', 'hex');
+  const origFetch = globalThis.fetch;
+  const calls = [];
+  let redirectFallback = false;
+
+  globalThis.fetch = async (url, init = {}) => {
+    calls.push({ url: String(url), init: { ...init } });
+    // Simulate a local proxy where targetAddressSpace: 'public' fails with a network error.
+    if (init.targetAddressSpace === 'public') {
+      throw new TypeError('Failed to fetch');
+    }
+    if (redirectFallback) {
+      throw new TypeError('Failed to fetch (redirect)');
+    }
+    return Object.defineProperty(new Response(mp4, { headers: { 'content-type': 'video/mp4' } }), 'url', { value: String(url) });
+  };
+
+  const own = 'https://extension.test';
+  const page = { id: 42, url: 'https://site.example/post' };
+  const store = new Map();
+  try {
+    // Setting OFF: fails closed after the single public-only attempt (no retry).
+    const offAddr = await previewAddress('https://cdn.example/clip.mp4', true, {
+      allowPrivate: false, allowLocalProxyFallback: false, store,
+    });
+    calls.length = 0;
+    const offRes = await answerPreview(new Request(own + offAddr), own, { store });
+    assert.equal(offRes.type, 'error');
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].init.targetAddressSpace, 'public');
+
+    // Setting ON with cookies=true: public-only attempt fails, fallback retries once with credentials: 'omit' and redirect: 'error'.
+    const onCookieAddr = await previewAddress('https://cdn.example/clip.mp4', true, {
+      allowPrivate: false, allowLocalProxyFallback: true, store,
+    });
+    calls.length = 0;
+    const onCookieRes = await answerPreview(new Request(own + onCookieAddr, { headers: { range: 'bytes=0-15' } }), own, { store });
+    assert.equal(onCookieRes.status, 200);
+    assert.equal(calls.length, 2);
+    assert.equal(calls[0].init.targetAddressSpace, 'public');
+    assert.equal(calls[0].init.credentials, 'include');
+    assert.equal(calls[0].init.redirect, 'error');
+    assert.equal(calls[1].init.targetAddressSpace, undefined);
+    assert.equal(calls[1].init.credentials, 'omit');
+    assert.equal(calls[1].init.redirect, 'error');
+    assert.deepEqual(calls[1].init.headers, { range: 'bytes=0-15' });
+
+    // Setting ON via loadImageUrl: video playUrl stores allowLocalProxyFallback and plays through answerPreview.
+    const collected = await loadImageUrl('https://cdn.example/video.mp4', page, 'video', { allowLocalProxyFallback: true });
+    assert.equal(collected.status, 'ready');
+    calls.length = 0;
+    const collectedRes = await answerPreview(new Request(own + collected.playUrl), own);
+    assert.equal(collectedRes.status, 200);
+    assert.equal(calls.length, 2);
+    assert.equal(calls[1].init.credentials, 'omit');
+    assert.equal(calls[1].init.redirect, 'error');
+    assert.equal(calls[1].init.targetAddressSpace, undefined);
+    await revokePreview(collected.playUrl);
+
+    // Setting ON via pickerPreviewUrl: thumbnail preview retries without cookies and without following redirects.
+    const thumbAddr = await pickerPreviewUrl('https://cdn.example/thumb.jpg', page.url, {
+      allowLocalProxyFallback: true, store,
+    });
+    calls.length = 0;
+    const thumbRes = await answerPreview(new Request(own + thumbAddr), own, { store });
+    assert.equal(thumbRes.status, 200);
+    assert.equal(calls.length, 2);
+    assert.equal(calls[1].init.credentials, 'omit');
+    assert.equal(calls[1].init.redirect, 'error');
+    assert.equal(calls[1].init.targetAddressSpace, undefined);
+
+    // Setting ON when fallback hits a redirect (redirect: 'error' rejects): fails closed with Response.error().
+    redirectFallback = true;
+    calls.length = 0;
+    const redirRes = await answerPreview(new Request(own + thumbAddr), own, { store });
+    assert.equal(redirRes.type, 'error');
+    assert.equal(calls.length, 2);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
 // ------------------------------------------------------------ tabFetch (multiplexed port + fast codec)
-import { tabFetch, toBase64, fromBase64 } from '../extension/lib/tabfetch.js';
+import { tabFetch, fromBase64 } from '../extension/lib/tabfetch.js';
 
 function createTabFetchHarness({ tabs, pageFetch, pageLocations = new Map() }) {
   const tabMap = new Map(tabs.map((t) => [t.id, { ...t }]));
@@ -3518,25 +3816,18 @@ function createTabFetchHarness({ tabs, pageFetch, pageLocations = new Map() }) {
   };
 }
 
-test('tabFetch base64 codec: fast lookup-table and native paths round-trip exact bytes', () => {
+test('tabFetch base64 decoder: fast lookup-table and native paths decode exact bytes', () => {
   const sizes = [0, 1, 2, 3, 4, 5, 6, 255, 256, 257, 4097, 262144, 300001];
   for (const len of sizes) {
     const input = new Uint8Array(len);
     for (let i = 0; i < len; i++) input[i] = i & 0xff;
-    const encoded = toBase64(input);
-    assert.equal(encoded, Buffer.from(input).toString('base64'), `encode mismatch at length ${len}`);
+    const encoded = Buffer.from(input).toString('base64');
     const decoded = fromBase64(encoded);
     assert.deepEqual(decoded, input, `decode mismatch at length ${len}`);
   }
-  // Verify native Uint8Array.{toBase64,fromBase64} fast path is used when present.
-  let nativeToCalls = 0;
+  // Verify native Uint8Array.fromBase64 fast path is used when present.
   let nativeFromCalls = 0;
-  const origTo = Uint8Array.prototype.toBase64;
   const origFrom = Uint8Array.fromBase64;
-  Uint8Array.prototype.toBase64 = function () {
-    nativeToCalls++;
-    return Buffer.from(this.buffer, this.byteOffset, this.byteLength).toString('base64');
-  };
   Uint8Array.fromBase64 = function (s) {
     nativeFromCalls++;
     const b = Buffer.from(s, 'base64');
@@ -3544,14 +3835,11 @@ test('tabFetch base64 codec: fast lookup-table and native paths round-trip exact
   };
   try {
     const sample = new Uint8Array([0, 1, 2, 127, 128, 254, 255]);
-    const encStr = toBase64(sample);
+    const encStr = Buffer.from(sample).toString('base64');
     const decBytes = fromBase64(encStr);
-    assert.equal(nativeToCalls, 1);
     assert.equal(nativeFromCalls, 1);
     assert.deepEqual(decBytes, sample);
   } finally {
-    if (origTo === undefined) delete Uint8Array.prototype.toBase64;
-    else Uint8Array.prototype.toBase64 = origTo;
     if (origFrom === undefined) delete Uint8Array.fromBase64;
     else Uint8Array.fromBase64 = origFrom;
   }
@@ -3906,6 +4194,154 @@ test('loader: loadImageUrl / fetchInTab enforces pre-injection and in-tab origin
   }
 });
 
+test('loader: loadTabImage / probeInTab enforces pre-injection and in-tab origin guards', async () => {
+  const prevChrome = globalThis.chrome;
+  const origFetch = globalThis.fetch;
+  const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]);
+  const pngDataUrl = `data:image/png;base64,${Buffer.from(png).toString('base64')}`;
+
+  try {
+    let directMode = '403';
+    // Direct extension fetches fail so loadTabImage falls back to probeInTab.
+    // data: URL fetches still decode the in-tab dataUrl into a Blob when allowed.
+    globalThis.fetch = async (url, init = {}) => {
+      if (String(url).startsWith('data:') && directMode !== 'fail-data') return origFetch(url, init);
+      if (directMode === 'network-error') throw new TypeError('Failed to fetch');
+      return new Response('forbidden', { status: 403, statusText: 'Forbidden' });
+    };
+
+    let executeCalls = 0;
+    let inTabFetchCalls = 0;
+    let mockTab = { id: 7, url: 'http://127.0.0.1:8080/marker.png', discarded: false, frozen: false };
+    let injectedLocation = new URL('http://127.0.0.1:8080/marker.png');
+
+    globalThis.chrome = {
+      tabs: { get: async () => ({ ...mockTab }) },
+      scripting: {
+        executeScript: async ({ func, args = [] }) => {
+          executeCalls++;
+          const sandbox = {
+            document: { contentType: 'image/png' },
+            location: injectedLocation,
+            FileReader: class {
+              readAsDataURL() {
+                this.result = pngDataUrl;
+                queueMicrotask(() => this.onload?.());
+              }
+            },
+            fetch: async () => {
+              inTabFetchCalls++;
+              return new Response(png, { status: 200, headers: { 'content-type': 'image/png' } });
+            },
+          };
+          const fn = vm.runInNewContext(`(${func.toString()})`, sandbox);
+          return [{ result: await fn(...args) }];
+        },
+      },
+    };
+
+    // 1. Pre-injection navigation: tab navigated to another origin -> refused before executeScript.
+    const preNav = await loadTabImage({ id: 7, url: 'https://public.example/photo.png' });
+    assert.equal(preNav.status, 'error');
+    assert.equal(executeCalls, 0);
+    assert.equal(inTabFetchCalls, 0);
+
+    // 2. Cross-origin pendingUrl -> refused before executeScript.
+    mockTab = {
+      id: 7,
+      url: 'https://public.example/photo.png',
+      pendingUrl: 'http://127.0.0.1:8080/marker.png',
+      discarded: false,
+      frozen: false,
+    };
+    const rPending = await loadTabImage({ id: 7, url: 'https://public.example/photo.png' });
+    assert.equal(rPending.status, 'error');
+    assert.equal(executeCalls, 0);
+    assert.equal(inTabFetchCalls, 0);
+
+    // 3. Discarded or frozen tab -> refused before executeScript.
+    mockTab = { id: 7, url: 'https://public.example/photo.png', discarded: true, frozen: false };
+    assert.equal((await loadTabImage({ id: 7, url: 'https://public.example/photo.png' })).status, 'error');
+    mockTab = { id: 7, url: 'https://public.example/photo.png', discarded: false, frozen: true };
+    assert.equal((await loadTabImage({ id: 7, url: 'https://public.example/photo.png' })).status, 'error');
+    assert.equal(executeCalls, 0);
+
+    // 4. Malformed HTTP(S) URL with empty origin -> refused before executeScript.
+    mockTab = { id: 7, url: 'https://[::1', discarded: false, frozen: false };
+    const rMalformed = await loadTabImage({ id: 7, url: 'https://[::1' });
+    assert.equal(rMalformed.status, 'error');
+    assert.equal(executeCalls, 0);
+
+    // 5. In-tab TOCTOU navigation: chrome.tabs.get matches, but live location is private.
+    mockTab = { id: 7, url: 'https://public.example/photo.png', discarded: false, frozen: false };
+    injectedLocation = new URL('http://127.0.0.1:8080/marker.png');
+    const toctouNav = await loadTabImage({ id: 7, url: 'https://public.example/photo.png' });
+    assert.equal(toctouNav.status, 'error');
+    assert.match(toctouNav.reason, /Origin mismatch/);
+    assert.equal(executeCalls, 1);
+    assert.equal(inTabFetchCalls, 0);
+
+    // Same TOCTOU check when direct fetch failed with a network error (httpStatus === 0).
+    directMode = 'network-error';
+    const toctouNet = await loadTabImage({ id: 7, url: 'https://public.example/photo.png' });
+    assert.equal(toctouNet.status, 'error');
+    assert.match(toctouNet.reason, /Origin mismatch/);
+    assert.equal(executeCalls, 2);
+    assert.equal(inTabFetchCalls, 0);
+    directMode = '403';
+
+    // 6. Valid same-origin tab (including same-origin pendingUrl) continues to work.
+    mockTab = {
+      id: 7,
+      url: 'https://public.example/other.png',
+      pendingUrl: 'https://public.example/next.png',
+      discarded: false,
+      frozen: false,
+    };
+    injectedLocation = new URL('https://public.example/other.png');
+    const sameOriginOk = await loadTabImage({ id: 7, url: 'https://public.example/photo.png' });
+    assert.equal(sameOriginOk.status, 'ready');
+    assert.equal(sameOriginOk.kind, 'image');
+    assert.equal(sameOriginOk.source, 'tab');
+    assert.equal(inTabFetchCalls, 1);
+
+    // 7. Valid user-opened local tab continues to work when origin matches.
+    mockTab = { id: 8, url: 'http://127.0.0.1:8080/photo.png', discarded: false, frozen: false };
+    injectedLocation = new URL('http://127.0.0.1:8080/photo.png');
+    const localOk = await loadTabImage({ id: 8, url: 'http://127.0.0.1:8080/photo.png' });
+    assert.equal(localOk.status, 'ready');
+    assert.equal(localOk.source, 'tab');
+    assert.equal(inTabFetchCalls, 2);
+
+    // 8. Opaque-origin tabs (file:) match exact expectedUrl and reject mismatched url/pendingUrl/location.
+    const fileUrl = 'file:///tmp/photo.png';
+    const otherFileUrl = 'file:///tmp/secret.png';
+    const callsBeforeFile = executeCalls;
+    mockTab = { id: 9, url: otherFileUrl, discarded: false, frozen: false };
+    assert.equal((await loadTabImage({ id: 9, url: fileUrl })).status, 'error');
+    mockTab = { id: 9, url: fileUrl, pendingUrl: otherFileUrl, discarded: false, frozen: false };
+    assert.equal((await loadTabImage({ id: 9, url: fileUrl })).status, 'error');
+    assert.equal(executeCalls, callsBeforeFile);
+
+    mockTab = { id: 9, url: fileUrl, discarded: false, frozen: false };
+    injectedLocation = new URL(otherFileUrl);
+    const fileToctou = await loadTabImage({ id: 9, url: fileUrl });
+    assert.equal(fileToctou.status, 'error');
+    assert.match(fileToctou.reason, /Origin mismatch/);
+    assert.equal(inTabFetchCalls, 2);
+
+    injectedLocation = new URL(fileUrl);
+    const fileOk = await loadTabImage({ id: 9, url: fileUrl });
+    assert.equal(fileOk.status, 'ready');
+    assert.equal(fileOk.source, 'tab');
+    assert.equal(inTabFetchCalls, 3);
+  } finally {
+    globalThis.fetch = origFetch;
+    if (prevChrome === undefined) delete globalThis.chrome;
+    else globalThis.chrome = prevChrome;
+  }
+});
+
 test('loader: consolidated in-tab helper covers probe mode, URL fetch mode, non-image data-URL fallbacks, and self-contained serialization', async () => {
   const prevChrome = globalThis.chrome;
   const origFetch = globalThis.fetch;
@@ -4072,7 +4508,6 @@ test('tabFetch: enforces pendingUrl, opaque origin, and TOCTOU location.origin g
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import {
   checkChangelogSites,
   checkPersonalPaths,
@@ -4115,7 +4550,7 @@ test('guardrails: flags personal OS paths, secret tokens, and disallowed CHANGEL
 });
 
 test('guardrails: runGuardrails scans synthetic directory, skips vendor/binaries, and passes on this repository', () => {
-  const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  const repoRoot = path.resolve(import.meta.dirname, '..');
   const repoResult = runGuardrails(repoRoot);
   assert.equal(repoResult.violations.length, 0, repoResult.violations.map(formatViolation).join('\n'));
   assert.ok(repoResult.scannedCount > 10);

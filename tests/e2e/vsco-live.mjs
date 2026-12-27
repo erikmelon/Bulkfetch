@@ -11,7 +11,6 @@ import path from 'node:path';
 import { parseStateText, readGalleryState } from '../../extension/lib/vsco.js';
 import { E2E_DIR, createRunner, launchExtension, openPanel, requireChrome, seedOpfsFolder, sleep } from './harness.mjs';
 
-const PROFILE = path.join(E2E_DIR, 'profile-vsco');
 const SHOTS = path.join(E2E_DIR, 'shots');
 const [SMALL, LARGE] = process.argv.slice(2);
 if (!SMALL || !LARGE) {
@@ -25,7 +24,6 @@ const { check } = runner;
 await fs.mkdir(SHOTS, { recursive: true });
 const { browser, sw, extId, close } = await launchExtension({
   chrome: CHROME,
-  profileDir: PROFILE,
   // A visible window: this runs against the real site, as a person's browser would.
   headless: false,
 });
