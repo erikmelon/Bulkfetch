@@ -5,6 +5,7 @@ Follow [`CONTRIBUTING.md`](CONTRIBUTING.md), [`GLOSSARY.md`](GLOSSARY.md), and [
 ## Pull requests & scope
 
 - One topic per pull request, kept small and focused. Avoid overlapping edits across open PRs.
+- Others push to this repository. Fetch before you review, comment or push, and read these rules from `origin/main`: your checkout may be behind.
 - Do not add new permissions in `extension/manifest.json` without explicit owner approval.
 - Keep `extension/vendor/mediabunny` unmodified.
 - Plain HTML, CSS, and JavaScript (no build step); minimum Chrome version is 116.
@@ -29,4 +30,5 @@ Follow [`CONTRIBUTING.md`](CONTRIBUTING.md), [`GLOSSARY.md`](GLOSSARY.md), and [
   - `npm test` (`node --test tests/unit.test.mjs`)
   - `node tools/check-guardrails.mjs`
 - Add a regression test for every bug fix.
+- When a test fails only on a slow machine, check what a person acting at that speed would see. If they would hit the same failure, fix the extension and keep the test.
 - When browser behavior changes, run the matching offline test in `tests/e2e/` and note which tests were run.

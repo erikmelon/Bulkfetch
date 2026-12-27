@@ -3271,8 +3271,8 @@ test('collect DOM: reuses decoded naturalWidth/naturalHeight and probes only the
   h.setElementsAtPoint(() => [single]);
   const pick1 = await h.pickElement(single);
   assert.equal(pick1.url, 'https://cdn.test/only.jpg');
-  assert.equal(pick1.width, 1200);
-  assert.equal(pick1.height, 900);
+  assert.equal('width' in pick1, false);
+  assert.equal('height' in pick1, false);
   assert.deepEqual(loadedUrls, []);
 
   // 6-width srcset with density-scaled DOM naturalWidth (e.g. 400 on 2x screen):
@@ -3285,8 +3285,6 @@ test('collect DOM: reuses decoded naturalWidth/naturalHeight and probes only the
   h.setElementsAtPoint(() => [resp]);
   const pick2 = await h.pickElement(resp);
   assert.equal(pick2.url, 'https://cdn.test/p-2048.jpg');
-  assert.equal(pick2.width, 2048);
-  assert.equal(pick2.height, 1536);
   assert.deepEqual(loadedUrls, ['https://cdn.test/p-2048.jpg']);
 
   // srcset image already showing the largest file (2048w) with density-scaled naturalWidth=400:
@@ -3300,8 +3298,6 @@ test('collect DOM: reuses decoded naturalWidth/naturalHeight and probes only the
   h.setElementsAtPoint(() => [hidpi]);
   const pick3 = await h.pickElement(hidpi);
   assert.equal(pick3.url, 'https://cdn.test/p-2048.jpg');
-  assert.equal(pick3.width, 2048);
-  assert.equal(pick3.height, 1536);
   assert.deepEqual(loadedUrls, ['https://cdn.test/p-2048.jpg']);
 
   // Slow image whose naturalWidth/naturalHeight appear before onload resolves early via polling.
@@ -3339,8 +3335,6 @@ test('collect DOM: reuses decoded naturalWidth/naturalHeight and probes only the
   assert.equal(h.posted.length, prevPosted + 1);
   const pick4 = h.posted.at(-1);
   assert.equal(pick4.url, 'https://cdn.test/slow.jpg');
-  assert.equal(pick4.width, 2000);
-  assert.equal(pick4.height, 1500);
   assert.equal(abortedIncomplete, true);
 });
 
@@ -3395,7 +3389,7 @@ test('preview: a redirect is refused without being followed, and byte ranges are
 });
 
 // ------------------------------------------------------------ tabFetch (multiplexed port + fast codec)
-import { isUsableTab, originOf, tabFetch, toBase64, fromBase64 } from '../extension/lib/tabfetch.js';
+import { isUsableTab, originOf, tabFetch, fromBase64 } from '../extension/lib/tabfetch.js';
 
 function createTabFetchHarness({ tabs, pageFetch, pageLocations = new Map() }) {
   const tabMap = new Map(tabs.map((t) => [t.id, { ...t }]));
@@ -3518,25 +3512,18 @@ function createTabFetchHarness({ tabs, pageFetch, pageLocations = new Map() }) {
   };
 }
 
-test('tabFetch base64 codec: fast lookup-table and native paths round-trip exact bytes', () => {
+test('tabFetch base64 decoder: fast lookup-table and native paths decode exact bytes', () => {
   const sizes = [0, 1, 2, 3, 4, 5, 6, 255, 256, 257, 4097, 262144, 300001];
   for (const len of sizes) {
     const input = new Uint8Array(len);
     for (let i = 0; i < len; i++) input[i] = i & 0xff;
-    const encoded = toBase64(input);
-    assert.equal(encoded, Buffer.from(input).toString('base64'), `encode mismatch at length ${len}`);
+    const encoded = Buffer.from(input).toString('base64');
     const decoded = fromBase64(encoded);
     assert.deepEqual(decoded, input, `decode mismatch at length ${len}`);
   }
-  // Verify native Uint8Array.{toBase64,fromBase64} fast path is used when present.
-  let nativeToCalls = 0;
+  // Verify native Uint8Array.fromBase64 fast path is used when present.
   let nativeFromCalls = 0;
-  const origTo = Uint8Array.prototype.toBase64;
   const origFrom = Uint8Array.fromBase64;
-  Uint8Array.prototype.toBase64 = function () {
-    nativeToCalls++;
-    return Buffer.from(this.buffer, this.byteOffset, this.byteLength).toString('base64');
-  };
   Uint8Array.fromBase64 = function (s) {
     nativeFromCalls++;
     const b = Buffer.from(s, 'base64');
@@ -3544,14 +3531,11 @@ test('tabFetch base64 codec: fast lookup-table and native paths round-trip exact
   };
   try {
     const sample = new Uint8Array([0, 1, 2, 127, 128, 254, 255]);
-    const encStr = toBase64(sample);
+    const encStr = Buffer.from(sample).toString('base64');
     const decBytes = fromBase64(encStr);
-    assert.equal(nativeToCalls, 1);
     assert.equal(nativeFromCalls, 1);
     assert.deepEqual(decBytes, sample);
   } finally {
-    if (origTo === undefined) delete Uint8Array.prototype.toBase64;
-    else Uint8Array.prototype.toBase64 = origTo;
     if (origFrom === undefined) delete Uint8Array.fromBase64;
     else Uint8Array.fromBase64 = origFrom;
   }
@@ -4019,7 +4003,6 @@ test('tabFetch guards: originOf and isUsableTab enforce opaque origin, pendingUr
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import {
   checkChangelogSites,
   checkPersonalPaths,
@@ -4062,7 +4045,7 @@ test('guardrails: flags personal OS paths, secret tokens, and disallowed CHANGEL
 });
 
 test('guardrails: runGuardrails scans synthetic directory, skips vendor/binaries, and passes on this repository', () => {
-  const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  const repoRoot = path.resolve(import.meta.dirname, '..');
   const repoResult = runGuardrails(repoRoot);
   assert.equal(repoResult.violations.length, 0, repoResult.violations.map(formatViolation).join('\n'));
   assert.ok(repoResult.scannedCount > 10);

@@ -93,8 +93,6 @@ let lastVscoNote = '';
 
 /**
  * @typedef {object} Entry
- * @property {string} key 'tab:<id>' for a tab, 'vsco:<mediaId>' for a VSCO photo, 'pick:<url>' for a collected image
- * @property {number} [tabId] the tab (tabs mode only)
  * @property {string} [previewUrl] thumbnail shown when there is no blob yet (VSCO)
  * @property {string} [remoteUrl] file fetched only when saving (VSCO originals, videos)
  * @property {string} [playUrl] what the tile plays, when not remoteUrl itself (collected videos, see lib/preview.js)
@@ -113,7 +111,6 @@ let lastVscoNote = '';
  * @property {'loading'|'ready'|'not-image'|'error'} status
  * @property {boolean} included
  * @property {Blob} [blob]
- * @property {string} [mime]
  * @property {string} [ext]
  * @property {number} [width]
  * @property {number} [height]
@@ -214,7 +211,7 @@ function clearImage(entry) {
   if (entry.kind === 'video') entry.remoteUrl = '';
   Object.assign(entry, {
     playUrl: '', audioUrl: '', fetchAudio: null,
-    blob: null, mime: '', ext: '', width: 0, height: 0, objectUrl: '', reason: '',
+    blob: null, ext: '', width: 0, height: 0, objectUrl: '', reason: '',
     kind: 'image', fetchFile: null, size: 0, duration: 0, noPreview: false,
   });
 }
@@ -245,7 +242,6 @@ function startLoad(entry, load) {
 async function applyResult(entry, result) {
   if (result.status !== 'ready') {
     entry.status = result.status;
-    entry.mime = result.mime || '';
     entry.reason = result.reason;
     return;
   }
@@ -253,7 +249,7 @@ async function applyResult(entry, result) {
     // Nothing is downloaded yet. The tile's <video> shows the first frame and
     // reads the size and duration (see createEntry); saving streams the file.
     Object.assign(entry, {
-      status: 'ready', kind: 'video', mime: result.mime, ext: result.ext, size: result.size,
+      status: 'ready', kind: 'video', ext: result.ext, size: result.size,
       remoteUrl: result.remoteUrl, playUrl: result.playUrl || '', fetchFile: result.fetchFile,
       audioUrl: result.audioUrl || '', fetchAudio: result.fetchAudio || null,
     });
@@ -282,7 +278,7 @@ async function applyResult(entry, result) {
     }
     URL.revokeObjectURL(objectUrl);
   }
-  Object.assign(entry, { status: 'ready', blob: result.blob, mime: result.mime, ext: result.ext });
+  Object.assign(entry, { status: 'ready', blob: result.blob, ext: result.ext });
 }
 
 // ---------------------------------------------------------------- tab selection
@@ -412,7 +408,7 @@ function createEntry(key, tabId) {
   const num = el.querySelector('.num');
   /** @type {Entry} */
   const entry = {
-    key, tabId, url: '', title: '', status: 'loading', included: true,
+    url: '', title: '', status: 'loading', included: true,
     el, img, video, checkbox, info, retry, fname, num,
   };
   video.addEventListener('loadedmetadata', () => {
@@ -638,7 +634,7 @@ function updateDerived() {
       const name = names[itemIdx++];
       numText = String(number);
       fnameText = name;
-      if (nameOf) nameOf.set(entry, { name, number });
+      if (nameOf) nameOf.set(entry, number);
     } else if (entry.status === 'loading') {
       fnameText = entry.included ? 'Waiting…' : 'Skipped';
     } else if (entry.status === 'ready') {
@@ -1338,7 +1334,6 @@ function addVscoItems(v, items) {
       title: `@${v.username} · ${item.fileName}`,
       status: 'ready',
       ext: item.ext,
-      mime: '',
       width: item.width,
       height: item.height,
       previewUrl: item.thumbUrl,
@@ -1591,12 +1586,12 @@ function currentLabels(nameOf = null) {
   if (state.mode !== 'picks') return labels;
   if (!nameOf) {
     const items = saveItems();
-    nameOf = new Map(items.map((e, i) => [e, { number: state.settings.start + i }]));
+    nameOf = new Map(items.map((e, i) => [e, state.settings.start + i]));
   }
   for (const key of state.picks) {
     const entry = state.entries.get(key);
     const planned = nameOf.get(entry);
-    labels[entry.url] = planned ? String(planned.number)
+    labels[entry.url] = planned !== undefined ? String(planned)
       : entry.status === 'loading' ? '…'
         : entry.status === 'ready' ? '–' : '!';
   }
@@ -1868,7 +1863,6 @@ function renderPagePickerList() {
 
     btn.dataset.itemId = item.id;
     btn.classList.toggle('video', item.kind !== 'image');
-    btn.setAttribute('aria-label', item.accessibleLabel || item.name);
     img.addEventListener('error', () => {
       if (img.hasAttribute('src')) img.removeAttribute('src');
     });
@@ -1879,7 +1873,7 @@ function renderPagePickerList() {
     } else {
       img.removeAttribute('src');
     }
-    nameEl.textContent = item.name;
+    nameEl.textContent = item.name || (item.kind === 'video' ? 'Video' : 'Image');
     detailsEl.textContent = pickerItemDetails(item);
 
     state.pagePicker.itemEls.set(item.id, { li, btn, img, badge: badgeEl });
