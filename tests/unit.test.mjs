@@ -3971,7 +3971,6 @@ test('tabFetch: enforces pendingUrl, opaque origin, and TOCTOU location.origin g
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import {
   checkChangelogSites,
   checkPersonalPaths,
@@ -4014,7 +4013,7 @@ test('guardrails: flags personal OS paths, secret tokens, and disallowed CHANGEL
 });
 
 test('guardrails: runGuardrails scans synthetic directory, skips vendor/binaries, and passes on this repository', () => {
-  const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  const repoRoot = path.resolve(import.meta.dirname, '..');
   const repoResult = runGuardrails(repoRoot);
   assert.equal(repoResult.violations.length, 0, repoResult.violations.map(formatViolation).join('\n'));
   assert.ok(repoResult.scannedCount > 10);
