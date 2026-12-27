@@ -3693,7 +3693,7 @@ test('preview: Local proxy fallback retries once without cookies and without fol
 });
 
 // ------------------------------------------------------------ tabFetch (multiplexed port + fast codec)
-import { tabFetch, fromBase64 } from '../extension/lib/tabfetch.js';
+import { isUsableTab, originOf, tabFetch, fromBase64 } from '../extension/lib/tabfetch.js';
 
 function createTabFetchHarness({ tabs, pageFetch, pageLocations = new Map() }) {
   const tabMap = new Map(tabs.map((t) => [t.id, { ...t }]));
@@ -4321,6 +4321,10 @@ test('loader: loadTabImage / probeInTab enforces pre-injection and in-tab origin
     assert.equal((await loadTabImage({ id: 9, url: fileUrl })).status, 'error');
     mockTab = { id: 9, url: fileUrl, pendingUrl: otherFileUrl, discarded: false, frozen: false };
     assert.equal((await loadTabImage({ id: 9, url: fileUrl })).status, 'error');
+    mockTab = { id: 9, url: fileUrl, discarded: true, frozen: false };
+    assert.equal((await loadTabImage({ id: 9, url: fileUrl })).status, 'error');
+    mockTab = { id: 9, url: fileUrl, discarded: false, frozen: true };
+    assert.equal((await loadTabImage({ id: 9, url: fileUrl })).status, 'error');
     assert.equal(executeCalls, callsBeforeFile);
 
     mockTab = { id: 9, url: fileUrl, discarded: false, frozen: false };
@@ -4401,6 +4405,54 @@ test('tabFetch: enforces pendingUrl, opaque origin, and TOCTOU location.origin g
     if (prevChrome === undefined) delete globalThis.chrome;
     else globalThis.chrome = prevChrome;
   }
+});
+
+test('tabFetch guards: originOf and isUsableTab enforce opaque origin, pendingUrl, and tab-state checks', () => {
+  assert.equal(originOf('https://source.example/gallery/1?a=b#top'), 'https://source.example');
+  assert.equal(originOf('https://source.example:8443/watch'), 'https://source.example:8443');
+  assert.equal(originOf('http://localhost:8080/page'), 'http://localhost:8080');
+
+  for (const badUrl of [
+    'file:///tmp/gallery.html',
+    'data:text/html,hi',
+    'about:blank',
+    'blob:null/1234',
+    'not-a-url',
+    '',
+    null,
+    undefined,
+  ]) {
+    assert.equal(originOf(badUrl), '');
+  }
+
+  const origin = 'https://source.example';
+  assert.equal(isUsableTab({ url: 'https://source.example/gallery', discarded: false, frozen: false }, origin), true);
+  assert.equal(isUsableTab({ url: 'https://source.example/gallery', pendingUrl: '', discarded: false, frozen: false }, origin), true);
+  assert.equal(
+    isUsableTab({ url: 'https://source.example/gallery', pendingUrl: 'https://source.example/next', discarded: false, frozen: false }, origin),
+    true,
+  );
+
+  // Missing tab or empty/opaque origin.
+  assert.equal(isUsableTab(null, origin), false);
+  assert.equal(isUsableTab(undefined, origin), false);
+  assert.equal(isUsableTab({ url: 'https://source.example/gallery', discarded: false, frozen: false }, ''), false);
+  assert.equal(isUsableTab({ url: 'file:///tmp/gallery.html', discarded: false, frozen: false }, 'null'), false);
+
+  // Cross-origin tab.url or pendingUrl (including opaque/invalid pendingUrl).
+  assert.equal(isUsableTab({ url: 'https://target.example/account', discarded: false, frozen: false }, origin), false);
+  assert.equal(
+    isUsableTab({ url: 'https://source.example/gallery', pendingUrl: 'https://target.example/account', discarded: false, frozen: false }, origin),
+    false,
+  );
+  assert.equal(
+    isUsableTab({ url: 'https://source.example/gallery', pendingUrl: 'about:blank', discarded: false, frozen: false }, origin),
+    false,
+  );
+
+  // Discarded or frozen tabs.
+  assert.equal(isUsableTab({ url: 'https://source.example/gallery', discarded: true, frozen: false }, origin), false);
+  assert.equal(isUsableTab({ url: 'https://source.example/gallery', discarded: false, frozen: true }, origin), false);
 });
 
 // ------------------------------------------------------------ repository guardrails (tools/check-guardrails.mjs)

@@ -11,7 +11,7 @@
 
 import { extensionFor, isImageMime, isVideoMime, normalizeMime, resolveType } from './imagetype.js';
 import { peekBytes, bodySize } from './stream.js';
-import { tabFetch } from './tabfetch.js';
+import { isUsableTab, originOf, tabFetch } from './tabfetch.js';
 import { isAllowedCollectUrl, isLocalPage } from './collect-url.js';
 import { previewAddress, revokePreview } from './preview.js';
 
@@ -329,15 +329,6 @@ async function tabSideProbe(expectedOrigin, expectedUrl, noRedirect = false) {
   return out;
 }
 
-function originOf(url) {
-  try {
-    const origin = new URL(url).origin;
-    return origin && origin !== 'null' ? origin : '';
-  } catch {
-    return '';
-  }
-}
-
 /** Runs inside the page an image was collected from. Must be self-contained. */
 async function tabSideFetch(url, expectedOrigin, noRedirect = false) {
   if (!expectedOrigin || expectedOrigin === 'null' || location.origin !== expectedOrigin) {
@@ -373,9 +364,7 @@ async function fetchInTab(tabId, url, expectedOrigin, { noRedirect = false } = {
   if (typeof tabId !== 'number' || !expectedOrigin) return null;
   try {
     const tab = await chrome.tabs.get(tabId);
-    if (!tab || tab.discarded || tab.frozen) return null;
-    if (originOf(tab.url) !== expectedOrigin) return null;
-    if (tab.pendingUrl && originOf(tab.pendingUrl) !== expectedOrigin) return null;
+    if (!isUsableTab(tab, expectedOrigin)) return null;
     const [injection] = await withTimeout(
       chrome.scripting.executeScript({ target: { tabId }, func: tabSideFetch, args: [url, expectedOrigin, noRedirect] }),
       PROBE_TIMEOUT_MS,
@@ -392,11 +381,10 @@ async function probeInTab(tabId, { expectedOrigin = '', expectedUrl = '', noRedi
   if ((!expectedOrigin && !expectedUrl) || expectedOrigin === 'null') return null;
   try {
     const tab = await chrome.tabs.get(tabId);
-    if (!tab || tab.discarded || tab.frozen) return null;
     if (expectedOrigin) {
-      if (originOf(tab.url) !== expectedOrigin) return null;
-      if (tab.pendingUrl && originOf(tab.pendingUrl) !== expectedOrigin) return null;
+      if (!isUsableTab(tab, expectedOrigin)) return null;
     } else {
+      if (!tab || tab.discarded || tab.frozen) return null;
       if (tab.url !== expectedUrl) return null;
       if (tab.pendingUrl && tab.pendingUrl !== expectedUrl) return null;
     }
