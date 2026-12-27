@@ -357,10 +357,12 @@ import vm from 'node:vm';
 
 // The collector is a classic script for injection; outside an extension it
 // only exposes its pure helpers.
+const COLLECT_URL_CORE_SRC = readFileSync(new URL('../extension/lib/collect-url-core.js', import.meta.url), 'utf8');
 const ANNOUNCE_CORE_SRC = readFileSync(new URL('../extension/lib/announce-core.js', import.meta.url), 'utf8');
 const COLLECT_SRC = readFileSync(new URL('../extension/content/collect.js', import.meta.url), 'utf8');
-function runCollectorInContext(ctx, { includeAnnouncer = true } = {}) {
+function runCollectorInContext(ctx, { includeUrlCore = true, includeAnnouncer = true } = {}) {
   vm.createContext(ctx);
+  if (includeUrlCore) vm.runInContext(COLLECT_URL_CORE_SRC, ctx);
   if (includeAnnouncer) vm.runInContext(ANNOUNCE_CORE_SRC, ctx);
   vm.runInContext(COLLECT_SRC, ctx);
 }
@@ -2469,6 +2471,25 @@ test('collect URL policy: blocks single-label hosts, internal DNS suffixes, and 
     assert.equal(isAllowedCollectUrl(target, page), true, `expected allowed from local page ${page}: ${target}`);
     assert.equal(collectCtx.TidCollectTest.isAllowedCollectUrl(target, page), true, `collect.js local parity: ${target}`);
   }
+});
+
+test('collect URL validator: collect-url-core.js is idempotent and collect.js fails closed without it', () => {
+  const idempotentCtx = { URL };
+  vm.createContext(idempotentCtx);
+  vm.runInContext(COLLECT_URL_CORE_SRC, idempotentCtx);
+  const firstRef = idempotentCtx.__tidCollectUrl;
+  assert.ok(firstRef && typeof firstRef.isAllowedCollectUrl === 'function');
+  assert.equal(typeof firstRef.isPrivateOrLocalHost, 'function');
+  vm.runInContext(COLLECT_URL_CORE_SRC, idempotentCtx);
+  assert.equal(idempotentCtx.__tidCollectUrl, firstRef, 're-evaluating collect-url-core.js must be idempotent');
+
+  const noCoreCtx = { URL, setTimeout, clearTimeout };
+  runCollectorInContext(noCoreCtx, { includeUrlCore: false });
+  assert.equal(
+    noCoreCtx.TidCollectTest.isAllowedCollectUrl('https://cdn.example/photo.jpg', 'https://public.example/gallery'),
+    false,
+    'collect.js must fail closed when collect-url-core.js is not loaded',
+  );
 });
 
 test('loader: loadImageUrl blocks single-label, internal DNS, and RFC 2765/8215 IPv6 URLs with zero fetch calls', async () => {
