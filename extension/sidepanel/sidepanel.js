@@ -1868,7 +1868,6 @@ function renderPagePickerList() {
 
     btn.dataset.itemId = item.id;
     btn.classList.toggle('video', item.kind !== 'image');
-    btn.setAttribute('aria-label', item.accessibleLabel || item.name);
     img.addEventListener('error', () => {
       if (img.hasAttribute('src')) img.removeAttribute('src');
     });
@@ -1879,7 +1878,7 @@ function renderPagePickerList() {
     } else {
       img.removeAttribute('src');
     }
-    nameEl.textContent = item.name;
+    nameEl.textContent = item.name || (item.kind === 'video' ? 'Video' : 'Image');
     detailsEl.textContent = pickerItemDetails(item);
 
     state.pagePicker.itemEls.set(item.id, { li, btn, img, badge: badgeEl });
