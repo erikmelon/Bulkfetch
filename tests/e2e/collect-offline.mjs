@@ -10,7 +10,6 @@ import crypto from 'node:crypto';
 import path from 'node:path';
 import { E2E_DIR, altClick as pageAltClick, createRunner, launchExtension, nextFrame as waitNextFrame, openPanel, readCollectorOverlay, readOpfsHashes, requireChrome, seedOpfsFolder, sleep } from './harness.mjs';
 
-const PROFILE = path.join(E2E_DIR, 'profile-collect');
 const SHOTS = path.join(E2E_DIR, 'shots');
 const CHROME = await requireChrome();
 const sha = (buf) => crypto.createHash('sha256').update(buf).digest('hex');
@@ -112,7 +111,7 @@ const SITE = `http://localhost:${PORT}`;
 
 // ------------------------------------------------------------ browser
 await fs.mkdir(SHOTS, { recursive: true });
-const { browser, sw, extId, close } = await launchExtension({ chrome: CHROME, profileDir: PROFILE });
+const { browser, sw, extId, close } = await launchExtension({ chrome: CHROME });
 
 try {
   // Chrome draws the test images: a big and a small version of the same photo, and two others.

@@ -3,7 +3,6 @@
 // flows in Chrome without using a pointer for page collection.
 // Setup: npm install   Run: node collect-keyboard-offline.mjs
 import http from 'node:http';
-import fs from 'node:fs/promises';
 import path from 'node:path';
 import {
   E2E_DIR,
@@ -17,7 +16,6 @@ import {
   sleep,
 } from './harness.mjs';
 
-const PROFILE = path.join(E2E_DIR, 'profile-collect-keyboard');
 const CHROME = await requireChrome();
 const runner = createRunner();
 const { check } = runner;
@@ -158,7 +156,7 @@ async function readFocusRing(page) {
   }
 }
 
-const { browser, sw, extId, close } = await launchExtension({ chrome: CHROME, profileDir: PROFILE });
+const { browser, sw, extId, close } = await launchExtension({ chrome: CHROME });
 
 try {
   const painter = await browser.newPage();
@@ -467,7 +465,6 @@ try {
 } finally {
   await close();
   server.close();
-  await fs.rm(PROFILE, { recursive: true, force: true }).catch(() => {});
 }
 
 runner.finish();
