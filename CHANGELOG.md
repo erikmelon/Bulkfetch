@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.11.1 — 2026-12-27
+
+- **Fixed: a double Alt+click** now adds an image or video once. Before, it was usually added and then removed again.
+- **Pick from page:**
+  - The list appears sooner on pages with many videos. A video's own poster image is used as its thumbnail when it has one, and other video thumbnails are filled in after the list appears.
+  - The button can no longer be clicked before the panel is ready. On a slow computer, a click just after opening the panel could do nothing.
+  - Screen readers and voice control now use the same name for an item as the one shown in the list.
+- **Safer loading:**
+  - An image or video in a selected tab is only loaded through that tab while the tab is still on the same site.
+  - By default, previews of videos and thumbnails from public pages can no longer load anything from your own computer or private network.
+- **Accessibility page:** a new [accessibility page](ACCESSIBILITY.md) lists the keys, what works with screen readers and large text, the known limits, and how to report a problem.
+- No new permissions.
+- **Tests:** `collect-keyboard-offline.mjs` now has 25 checks and `collect-private-offline.mjs` 16, and there are 156 unit tests.
+
 ## 1.11.0 — 2026-12-26
 
 - **New: Pick from page.** Collect images and videos with the keyboard, without Alt+click. **Pick from page** in the panel lists the images and videos on the active page. Moving through the list highlights each one on the page, and Space or Enter adds or removes it. The list follows you to other tabs and pages, and **Refresh list** scans again. Thumbnails load without cookies and without following redirects.
