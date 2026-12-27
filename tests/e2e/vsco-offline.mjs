@@ -9,7 +9,6 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { E2E_DIR, createRunner, launchExtension, nextFrame, openPanel, readOpfsHashes, requireChrome, seedOpfsFolder, sleep } from './harness.mjs';
 
-const PROFILE = path.join(E2E_DIR, 'profile-vsco-offline');
 const SHOTS = path.join(E2E_DIR, 'shots');
 const FIX = path.join(E2E_DIR, 'fixtures');
 const CHROME = await requireChrome();
@@ -184,7 +183,6 @@ const PORT = server.address().port;
 await fs.mkdir(SHOTS, { recursive: true });
 const { browser, sw, extId, close } = await launchExtension({
   chrome: CHROME,
-  profileDir: PROFILE,
   extraArgs: [
     '--ignore-certificate-errors',
     `--host-resolver-rules=MAP vsco.co 127.0.0.1:${PORT}, MAP im.vsco.co 127.0.0.1:${PORT}, EXCLUDE localhost`,

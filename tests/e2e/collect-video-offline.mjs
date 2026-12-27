@@ -7,11 +7,9 @@ import http from 'node:http';
 import fs from 'node:fs/promises';
 import crypto from 'node:crypto';
 import path from 'node:path';
-import os from 'node:os';
 import { E2E_DIR, altClick as pageAltClick, createRunner, launchExtension, openPanel, readCollectorOverlay, readOpfsHashes, readVideoTiles, recordClips, requireChrome, seedOpfsFolder, serveByteRange, sleep, waitVideoTilesSettled } from './harness.mjs';
 
 // Outside the repo: a synced folder (Dropbox) can lock a profile and fail the next run's cleanup.
-const PROFILE = path.join(os.tmpdir(), 'bulkfetch-profile-collect-video');
 const SHOTS = path.join(E2E_DIR, 'shots');
 const CHROME = await requireChrome();
 const sha = (buf) => crypto.createHash('sha256').update(buf).digest('hex');
@@ -136,7 +134,7 @@ const SITE = `http://localhost:${PORT}`;
 
 // ------------------------------------------------------------ browser
 await fs.mkdir(SHOTS, { recursive: true });
-const { browser, sw, extId, close } = await launchExtension({ chrome: CHROME, profileDir: PROFILE, extraArgs: ['--autoplay-policy=no-user-gesture-required'] });
+const { browser, sw, extId, close } = await launchExtension({ chrome: CHROME, extraArgs: ['--autoplay-policy=no-user-gesture-required'] });
 
 try {
   // Record two real clips in Chrome: 2.5 s of changing colours, 320 × 240.

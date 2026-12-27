@@ -7,12 +7,10 @@
 import http from 'node:http';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import os from 'node:os';
 import zlib from 'node:zlib';
 import { E2E_DIR, createRunner, launchExtension, nextFrame as waitNextFrame, openPanel, requireChrome, sleep } from './harness.mjs';
 
 // Outside the repo: a synced folder (Dropbox) can lock a profile and fail the next run's cleanup.
-const PROFILE = path.join(os.tmpdir(), 'bulkfetch-profile-panel');
 const SHOTS = path.join(E2E_DIR, 'shots');
 const CHROME = await requireChrome();
 const runner = createRunner();
@@ -103,7 +101,7 @@ const BASE = `http://127.0.0.1:${server.address().port}`;
 
 // ------------------------------------------------------------ browser
 await fs.mkdir(SHOTS, { recursive: true });
-const { browser, sw, extId, close } = await launchExtension({ chrome: CHROME, profileDir: PROFILE });
+const { browser, sw, extId, close } = await launchExtension({ chrome: CHROME });
 
 try {
   const urls = [...images.map((_, i) => `${BASE}/img${i + 1}.png`), `${BASE}/large.mp4`];
