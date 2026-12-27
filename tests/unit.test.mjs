@@ -6205,6 +6205,8 @@ test('sidepanel: scan-preview arriving before list renders is queued and applied
   });
 });
 
+// ------------------------------------------------------------ joining a streamed video's files
+
 async function createMuxTestFixtures() {
   const {
     Output, Mp4OutputFormat, BufferTarget, EncodedVideoPacketSource, EncodedAudioPacketSource,
@@ -6430,6 +6432,470 @@ test('mux: joinTracks preserves missing video/audio track validation errors', as
       /The audio file has no sound/,
     );
   });
+});
+
+// ------------------------------------------------------------ streamed video: both files checked at once
+
+test('loader: loadVideoParts checks the picture and sound files at the same time', async () => {
+  const mp4 = Buffer.from('00000018667479706d703432000000006d70343269736f6d', 'hex');
+  const origFetch = globalThis.fetch;
+  const started = [];
+  let bothStarted;
+  const gate = new Promise((resolve) => { bothStarted = resolve; });
+  globalThis.fetch = async (url) => {
+    started.push(String(url));
+    if (started.length === 2) bothStarted();
+    // Neither file answers until both were asked for.
+    await withTimeout(gate, 2000);
+    return new Response(mp4, { headers: { 'content-type': 'video/mp4', 'content-length': '500' } });
+  };
+  try {
+    const page = { id: 2001, url: 'https://open-site.example/watch' };
+    const res = await loadVideoParts('https://open-cdn.example/v1.mp4', 'https://open-cdn.example/a1.mp4', page);
+    assert.equal(res.status, 'ready', res.reason);
+    assert.equal(res.size, 1000);
+    assert.equal(res.audioUrl, 'https://open-cdn.example/a1.mp4');
+    assert.deepEqual(started, ['https://open-cdn.example/v1.mp4', 'https://open-cdn.example/a1.mp4']);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('loader: loadVideoParts keeps video error precedence over audio errors and revokes orphaned audio preview tokens', async () => {
+  const mp4 = Buffer.from('00000018667479706d703432000000006d70343269736f6d', 'hex');
+  const origFetch = globalThis.fetch;
+  const prevChrome = globalThis.chrome;
+  const page = { id: 2020, url: 'https://err-site.example/watch' };
+  const removedKeys = [];
+  const storedKeys = [];
+  const sessionStore = new Map();
+
+  globalThis.chrome = {
+    storage: {
+      session: {
+        async get(key) { return { [key]: sessionStore.get(key) }; },
+        async set(obj) {
+          for (const [k, v] of Object.entries(obj)) {
+            sessionStore.set(k, v);
+            storedKeys.push(k);
+          }
+        },
+        async remove(keys) {
+          for (const k of Array.isArray(keys) ? keys : [keys]) {
+            sessionStore.delete(k);
+            removedKeys.push(k);
+          }
+        },
+      },
+    },
+  };
+
+  try {
+    // 1. Video fails (404), audio succeeds -> returns video error and revokes audio's preview token.
+    globalThis.fetch = async (url) => {
+      if (String(url).includes('audio')) {
+        return Object.defineProperty(
+          new Response(mp4, { status: 200, headers: { 'content-type': 'video/mp4', 'content-length': '24' } }),
+          'url',
+          { value: String(url) },
+        );
+      }
+      return new Response('missing', { status: 404, statusText: 'Not Found' });
+    };
+    const r1 = await loadVideoParts(
+      'https://err-cdn.example/video-fail.mp4',
+      'https://err-cdn.example/audio-ok.mp4',
+      page,
+    );
+    assert.equal(r1.status, 'error');
+    assert.match(r1.reason, /404/);
+    assert.doesNotMatch(r1.reason, /^The audio file:/);
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(storedKeys.length, 1, 'audio probe registered one preview token');
+    assert.deepEqual(removedKeys, storedKeys, 'orphaned audio preview token must be revoked when video fails');
+
+    // 2. Both video (404) and audio (500) fail -> video error wins.
+    globalThis.fetch = async (url) => (
+      String(url).includes('audio')
+        ? new Response('boom', { status: 500, statusText: 'Server Error' })
+        : new Response('missing', { status: 404, statusText: 'Not Found' })
+    );
+    const r2 = await loadVideoParts(
+      'https://err-cdn.example/video-404.mp4',
+      'https://err-cdn.example/audio-500.mp4',
+      page,
+    );
+    assert.equal(r2.status, 'error');
+    assert.match(r2.reason, /404/);
+    assert.doesNotMatch(r2.reason, /^The audio file:/);
+  } finally {
+    globalThis.fetch = origFetch;
+    if (prevChrome === undefined) delete globalThis.chrome;
+    else globalThis.chrome = prevChrome;
+  }
+});
+
+test('sidepanel: tile template, shared reorder popover, CSS target sizes, and ACCESSIBILITY.md meet SC 2.5.7 / 2.5.8', () => {
+  const html = readFileSync(new URL('../extension/sidepanel/sidepanel.html', import.meta.url), 'utf8');
+  const css = readFileSync(new URL('../extension/sidepanel/sidepanel.css', import.meta.url), 'utf8');
+  const a11y = readFileSync(new URL('../ACCESSIBILITY.md', import.meta.url), 'utf8');
+
+  assert.match(html, /<button type="button" class="num-button" aria-haspopup="dialog"/);
+  assert.match(html, /<div class="menu reorder-menu" id="tile-reorder-menu" popover[^>]*role="group" aria-labelledby="tile-reorder-title">/);
+  for (const label of ['Move earlier', 'Move later', 'Move to first', 'Move to last', 'Position']) {
+    assert.ok(html.includes(label), `reorder popover includes "${label}"`);
+  }
+  assert.match(html, /Click an item’s number button/);
+  assert.match(css, /--icon-reorder:/);
+  assert.match(css, /\.num-button\s*\{[^}]*min-width:\s*1\.5rem;[^}]*min-height:\s*1\.5rem;/s);
+  assert.doesNotMatch(a11y, /Changing the order with a mouse needs dragging/);
+});
+
+test('sidepanel: shared reorder popover moves tiles, enforces boundaries, handles single-item grid, restores focus, and announces once', async () => {
+  const savedGlobals = new Map();
+  const setGlobal = (key, value) => {
+    if (!savedGlobals.has(key)) savedGlobals.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
+    Object.defineProperty(globalThis, key, { value, configurable: true, writable: true });
+  };
+
+  let activeEl = null;
+  class MockClassList {
+    constructor() { this.set = new Set(); }
+    add(...cls) { for (const c of cls) this.set.add(c); }
+    remove(...cls) { for (const c of cls) this.set.delete(c); }
+    toggle(c, force) {
+      const next = force === undefined ? !this.set.has(c) : !!force;
+      if (next) this.set.add(c); else this.set.delete(c);
+      return next;
+    }
+    contains(c) { return this.set.has(c); }
+  }
+
+  class MockEl {
+    constructor(tag, id = '') {
+      this.tagName = tag.toUpperCase();
+      this.id = id;
+      this.dataset = {};
+      this.style = { setProperty() {} };
+      this.classList = new MockClassList();
+      this.attrs = new Map();
+      this.listeners = new Map();
+      this.children = [];
+      this.parentNode = null;
+      this.textContent = '';
+      this.hidden = false;
+      this.disabled = false;
+      this.checked = false;
+      this.draggable = false;
+      this.title = '';
+      this.value = '';
+      this.offsetHeight = 80;
+      this._popoverOpen = false;
+    }
+    get firstElementChild() { return this.children[0] || null; }
+    get nextElementSibling() {
+      if (!this.parentNode) return null;
+      const i = this.parentNode.children.indexOf(this);
+      return i >= 0 ? this.parentNode.children[i + 1] || null : null;
+    }
+    setAttribute(k, v) { this.attrs.set(k, String(v)); }
+    getAttribute(k) { return this.attrs.has(k) ? this.attrs.get(k) : null; }
+    hasAttribute(k) { return this.attrs.has(k); }
+    removeAttribute(k) { this.attrs.delete(k); }
+    addEventListener(type, fn) {
+      if (!this.listeners.has(type)) this.listeners.set(type, []);
+      this.listeners.get(type).push(fn);
+    }
+    dispatchEvent(ev) {
+      const target = ev.target || this;
+      for (const fn of this.listeners.get(ev.type) || []) fn({ ...ev, target });
+    }
+    click() {
+      if (this.disabled) return;
+      this.dispatchEvent({ type: 'click', target: this, stopPropagation() {}, preventDefault() {} });
+    }
+    focus() { if (!this.disabled) activeEl = this; }
+    scrollIntoView() {}
+    getBoundingClientRect() { return { left: 20, top: 80, right: 44, bottom: 104, width: 200, height: 150 }; }
+    contains(node) {
+      let cur = node;
+      while (cur) {
+        if (cur === this) return true;
+        cur = cur.parentNode;
+      }
+      return false;
+    }
+    closest(sel) {
+      let cur = this;
+      while (cur) {
+        if (sel === '.num-button' && cur.classList.contains('num-button')) return cur;
+        if (sel === '.tile' && cur.classList.contains('tile')) return cur;
+        if (sel === 'button, input, label' && ['BUTTON', 'INPUT', 'LABEL'].includes(cur.tagName)) return cur;
+        cur = cur.parentNode;
+      }
+      return null;
+    }
+    showPopover() {
+      this._popoverOpen = true;
+      this.dispatchEvent({ type: 'toggle', newState: 'open', oldState: 'closed' });
+    }
+    hidePopover() {
+      if (!this._popoverOpen) return;
+      this._popoverOpen = false;
+      this.dispatchEvent({ type: 'toggle', newState: 'closed', oldState: 'open' });
+    }
+    matches(sel) { return sel === ':popover-open' ? this._popoverOpen : false; }
+    append(...nodes) { for (const n of nodes) this.insertBefore(n, null); }
+    insertBefore(child, ref) {
+      if (child.parentNode) child.remove();
+      child.parentNode = this;
+      if (!ref) this.children.push(child);
+      else {
+        const idx = this.children.indexOf(ref);
+        if (idx >= 0) this.children.splice(idx, 0, child);
+        else this.children.push(child);
+      }
+      return child;
+    }
+    remove() {
+      if (!this.parentNode) return;
+      const i = this.parentNode.children.indexOf(this);
+      if (i >= 0) this.parentNode.children.splice(i, 1);
+      this.parentNode = null;
+    }
+    replaceChildren(...nodes) {
+      for (const c of [...this.children]) c.remove();
+      for (const n of nodes) this.insertBefore(n, null);
+    }
+    load() {}
+    querySelector(sel) { return this._parts?.[sel] || null; }
+    cloneNode() {
+      const li = new MockEl('li');
+      li.classList.add('tile');
+      li.draggable = true;
+      const img = new MockEl('img');
+      const video = new MockEl('video');
+      const checkbox = new MockEl('input'); checkbox.checked = true;
+      const info = new MockEl('span');
+      const retry = new MockEl('button'); retry.hidden = true;
+      const fname = new MockEl('span');
+      const numButton = new MockEl('button');
+      numButton.classList.add('num-button');
+      const num = new MockEl('span');
+      numButton.append(num);
+      li.append(img, video, numButton, retry, checkbox, fname, info);
+      li._parts = {
+        img, video, 'input[type=checkbox]': checkbox, '.info': info, '.retry': retry,
+        '.fname': fname, '.num-button': numButton, '.num': num,
+      };
+      return li;
+    }
+  }
+
+  const byId = new Map();
+  const makeEl = (tag, id) => { const el = new MockEl(tag, id); byId.set(id, el); return el; };
+  for (const id of [
+    'counts', 'source', 'use-all', 'use-all-label', 'grid-section', 'grid', 'empty',
+    'tile-reorder-menu', 'tile-reorder-item', 'reorder-earlier', 'reorder-later',
+    'reorder-first', 'reorder-last', 'reorder-position',
+    'toggle-all', 'reset-order', 'prefix', 'separator', 'name-preview', 'name-warning',
+    'folder-name', 'folder-hint', 'choose-folder', 'numbering-button', 'numbering',
+    'actions', 'download', 'progress', 'progress-bar', 'progress-fill', 'progress-text',
+    'conflict-dialog', 'conflict-text', 'conflict-list', 'conflict-continue',
+    'summary-dialog', 'summary-title', 'summary-text', 'summary-list',
+    'vsco', 'vsco-title', 'vsco-hint', 'vsco-collect', 'vsco-cancel', 'vsco-exit',
+    'vsco-status', 'vsco-note', 'picks', 'picks-clear',
+    'page-picker', 'page-picker-toggle', 'page-picker-refresh', 'page-picker-unavailable',
+    'page-picker-status', 'page-picker-panel', 'page-picker-list',
+  ]) makeEl('div', id);
+
+  const menu = byId.get('tile-reorder-menu');
+  menu.append(
+    byId.get('tile-reorder-item'),
+    byId.get('reorder-earlier'),
+    byId.get('reorder-later'),
+    byId.get('reorder-first'),
+    byId.get('reorder-last'),
+    byId.get('reorder-position'),
+  );
+  const tileTemplate = makeEl('template', 'tile-template');
+  tileTemplate.content = { firstElementChild: new MockEl('li') };
+  const pickerItemTemplate = makeEl('template', 'picker-item-template');
+  pickerItemTemplate.content = { firstElementChild: new MockEl('li') };
+  const startRadios = [0, 1].map((v) => Object.assign(new MockEl('input'), { name: 'start', value: String(v), checked: v === 1 }));
+  const digitRadios = [1, 2, 3].map((v) => Object.assign(new MockEl('input'), { name: 'digits', value: String(v), checked: v === 2 }));
+
+  const bodyEl = new MockEl('body');
+  const announcements = [];
+  const docEl = {
+    style: { setProperty() {} },
+    classList: new MockClassList(),
+  };
+
+  let currentTabs = [
+    { id: 1, windowId: 1, index: 0, highlighted: true, active: true, status: 'complete', url: 'https://cdn.example/a.png', title: 'Alpha' },
+    { id: 2, windowId: 1, index: 1, highlighted: true, active: false, status: 'complete', url: 'https://cdn.example/b.png', title: 'Beta' },
+    { id: 3, windowId: 1, index: 2, highlighted: true, active: false, status: 'complete', url: 'https://cdn.example/c.png', title: 'Gamma' },
+  ];
+  let onHighlighted = null;
+  const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13]);
+
+  try {
+    setGlobal('document', {
+      documentElement: docEl,
+      body: bodyEl,
+      get activeElement() { return activeEl || bodyEl; },
+      getElementById: (id) => byId.get(id) || null,
+      createElement: (tag) => {
+        const el = new MockEl(tag);
+        const origDesc = Object.getOwnPropertyDescriptor(el, 'textContent');
+        Object.defineProperty(el, 'textContent', {
+          get() { return this._txt || ''; },
+          set(v) {
+            this._txt = String(v ?? '');
+            if (this.getAttribute('aria-live') === 'polite' && this._txt) announcements.push(this._txt);
+          },
+          configurable: true,
+        });
+        if (origDesc) el._txt = '';
+        return el;
+      },
+      querySelector: (sel) => {
+        let m = /^input\[name=start\]\[value="(\d+)"\]$/.exec(sel);
+        if (m) return startRadios.find((r) => r.value === m[1]) || null;
+        m = /^input\[name=digits\]\[value="(\d+)"\]$/.exec(sel);
+        if (m) return digitRadios.find((r) => r.value === m[1]) || null;
+        if (sel === 'input[name=start]:checked') return startRadios.find((r) => r.checked) || null;
+        if (sel === 'input[name=digits]:checked') return digitRadios.find((r) => r.checked) || null;
+        return null;
+      },
+      querySelectorAll: (sel) => (sel === 'input[name=start], input[name=digits]' ? [...startRadios, ...digitRadios] : []),
+      addEventListener() {},
+    });
+    setGlobal('location', { search: '?windowId=1' });
+    setGlobal('navigator', { platform: 'Linux', userAgent: 'Chrome', storage: { getDirectory: async () => ({}) } });
+    setGlobal('innerWidth', 360);
+    setGlobal('innerHeight', 700);
+    setGlobal('getComputedStyle', () => ({ fontSize: '16px', overflowY: 'auto', getPropertyValue: () => '10' }));
+    setGlobal('addEventListener', () => {});
+    setGlobal('ResizeObserver', class { observe() {} disconnect() {} });
+    setGlobal('Option', class { constructor(label, value) { this.label = label; this.value = value; this.parentNode = null; } remove() {} });
+    setGlobal('Image', class {
+      constructor() { this.naturalWidth = 100; this.naturalHeight = 100; }
+      async decode() {}
+    });
+    setGlobal('URL', Object.assign(URL, {
+      createObjectURL: () => 'blob:mock',
+      revokeObjectURL: () => {},
+    }));
+    setGlobal('requestAnimationFrame', (cb) => setTimeout(cb, 0));
+    setGlobal('cancelAnimationFrame', (id) => clearTimeout(id));
+    setGlobal('fetch', async () => new Response(pngBytes, { status: 200, headers: { 'content-type': 'image/png' } }));
+    setGlobal('chrome', {
+      windows: { getCurrent: async () => ({ id: 1 }) },
+      storage: {
+        local: {
+          get: async () => ({ settings: { prefix: 'House', separator: '_', start: 1, digits: 2 } }),
+          set: async () => {},
+        },
+        session: { get: async () => ({}), set: async () => {}, remove: async () => {} },
+      },
+      tabs: {
+        query: async () => currentTabs,
+        onHighlighted: { addListener: (fn) => { onHighlighted = fn; } },
+        onActivated: { addListener() {} },
+        onCreated: { addListener() {} },
+        onMoved: { addListener() {} },
+        onAttached: { addListener() {} },
+        onDetached: { addListener() {} },
+        onRemoved: { addListener() {} },
+        onUpdated: { addListener() {} },
+      },
+      scripting: {
+        executeScript: async () => [],
+        registerContentScripts: async () => {},
+        unregisterContentScripts: async () => {},
+      },
+      runtime: {
+        id: 'test-ext',
+        onConnect: { addListener() {} },
+        sendMessage: async () => ({}),
+        getURL: (p) => `chrome-extension://test-ext/${p}`,
+      },
+    });
+
+    await import(`../extension/sidepanel/sidepanel.js?reorder-unit=${Date.now()}`);
+    await sleepMs(40);
+
+    const grid = byId.get('grid');
+    assert.equal(grid.children.length, 3, 'three tiles rendered');
+    const firstTile = grid.children[0];
+    const firstBtn = firstTile.querySelector('.num-button');
+    assert.ok(firstBtn.classList.contains('numbered'), 'ticked ready tile has numbered class');
+    assert.equal(firstTile.querySelector('.num').textContent, '1');
+
+    // Open popover on slot 1 -> boundary buttons disabled, focus inside popover.
+    grid.dispatchEvent({ type: 'click', target: firstBtn, preventDefault() {}, stopPropagation() {} });
+    assert.equal(menu.matches(':popover-open'), true, 'clicking .num-button opens #tile-reorder-menu');
+    assert.equal(byId.get('reorder-earlier').disabled, true, 'Move earlier disabled at slot 1');
+    assert.equal(byId.get('reorder-first').disabled, true, 'Move to first disabled at slot 1');
+    assert.equal(byId.get('reorder-later').disabled, false, 'Move later enabled at slot 1');
+    assert.equal(byId.get('reorder-last').disabled, false, 'Move to last enabled at slot 1');
+    assert.equal(activeEl, byId.get('reorder-later'), 'focus moves to first enabled control inside popover');
+
+    // Move later -> slot 2, single announcement, derived names and Reset order update.
+    announcements.length = 0;
+    byId.get('reorder-later').click();
+    await sleepMs(20);
+    assert.deepEqual(grid.children.map((t) => t.dataset.key), ['tab:2', 'tab:1', 'tab:3']);
+    assert.equal(byId.get('reset-order').hidden, false, 'Reset order shown after move');
+    assert.equal(firstTile.querySelector('.num').textContent, '2');
+    assert.equal(firstTile.querySelector('.fname').textContent, 'House_02.png');
+    assert.equal(announcements.length, 1, 'announces move once');
+    assert.equal(announcements[0], 'Moved to position 2 of 3, House_02.png.');
+
+    // Move to last -> slot 3, boundary disables Move later/Move to last.
+    announcements.length = 0;
+    byId.get('reorder-last').click();
+    await sleepMs(20);
+    assert.deepEqual(grid.children.map((t) => t.dataset.key), ['tab:2', 'tab:3', 'tab:1']);
+    assert.equal(byId.get('reorder-later').disabled, true, 'Move later disabled at last slot');
+    assert.equal(byId.get('reorder-last').disabled, true, 'Move to last disabled at last slot');
+    assert.equal(announcements.length, 1);
+    assert.equal(announcements[0], 'Moved to position 3 of 3, House_03.png.');
+
+    // Position select jump to 1.
+    announcements.length = 0;
+    byId.get('reorder-position').value = '1';
+    byId.get('reorder-position').dispatchEvent({ type: 'change' });
+    await sleepMs(20);
+    assert.deepEqual(grid.children.map((t) => t.dataset.key), ['tab:1', 'tab:2', 'tab:3']);
+    assert.equal(announcements.length, 1);
+    assert.equal(announcements[0], 'Moved to position 1 of 3, House_01.png.');
+
+    // Escape closes popover and restores focus to triggering .num-button.
+    menu.dispatchEvent({ type: 'keydown', key: 'Escape' });
+    menu.hidePopover();
+    assert.equal(menu.matches(':popover-open'), false);
+    assert.equal(activeEl, firstBtn, 'closing popover on Escape restores focus to triggering .num-button');
+
+    // Single-item grid disables all popover controls.
+    currentTabs = [currentTabs[0]];
+    onHighlighted({ windowId: 1 });
+    await sleepMs(180);
+    assert.equal(grid.children.length, 1);
+    grid.dispatchEvent({ type: 'click', target: firstBtn, preventDefault() {}, stopPropagation() {} });
+    assert.equal(menu.matches(':popover-open'), true);
+    for (const id of ['reorder-earlier', 'reorder-later', 'reorder-first', 'reorder-last', 'reorder-position']) {
+      assert.equal(byId.get(id).disabled, true, `${id} disabled in single-item grid`);
+    }
+    menu.hidePopover();
+  } finally {
+    for (const [key, desc] of savedGlobals.entries()) {
+      if (desc) Object.defineProperty(globalThis, key, desc);
+      else delete globalThis[key];
+    }
+  }
 });
 
 

@@ -20,7 +20,7 @@ No build step is needed, and there is nothing else to install: the one library i
 
 1. **Select tabs.** Ctrl-click (⌘-click on a Mac) the image tabs in the tab strip.
 2. **Open the panel.** Click the extension icon. The side panel shows one tile per selected tab, in tab-strip order, with a thumbnail, the pixel size and the file type. If you change the selection while the panel is open, the grid updates.
-3. **Untick and reorder.** Untick tiles to skip them. Drag tiles to change the order, or focus a tile and press Alt (⌥) + arrow keys. The number under each image is the one it will get. **Reset order** goes back to tab-strip order.
+3. **Untick and reorder.** Untick tiles to skip them. To change the order, click an item’s number and choose where it goes, drag the tiles, or focus a tile and press Alt (⌥) + arrow keys. The number under each image is the one it will get. **Reset order** goes back to tab-strip order.
 4. **Set the names.** Enter a prefix. The button with the sliders opens **Settings**: the separator, the start number (0 or 1), the number of digits (1–3), and **Local proxy fallback** for browsing behind a local proxy. The line beside **Download** shows the first and last file name.
 5. **Choose a folder and download.** Click the folder button to pick any folder, then press **Download** (with no folder chosen, **Download** asks for one first). The folder is remembered. After a Chrome restart, Chrome may ask you to allow access to it again.
 
