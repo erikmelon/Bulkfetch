@@ -3234,7 +3234,7 @@ test('loader: loadTabImage preserves local tabs and data:/blob:/file: tabs', asy
   }
 });
 
-import { answerPreview, pickerPreviewUrl, previewAddress } from '../extension/lib/preview.js';
+import { answerPreview, pickerPreviewUrl, previewAddress, revokePreview } from '../extension/lib/preview.js';
 
 test('collect: only the user\'s own Alt+click collects; events a page makes are left alone', async () => {
   const h = createCollectHarness();
@@ -3428,7 +3428,7 @@ test('preview: unregistered loopback requests are refused, while local-page toke
 
     // Even if a store entry is injected with allowPrivate: false and a private host, answerPreview refuses it.
     const injectedStore = new Map([
-      ['forged', { url: `${base}/v.mp4`, cookies: true, allowPrivate: false, expiresAt: Date.now() + 60_000 }],
+      ['forged', { url: `${base}/v.mp4`, cookies: true, allowPrivate: false, allowLocalProxyFallback: true }],
     ]);
     assert.equal(
       (await answerPreview(new Request(`${own}/video-preview?token=forged`), own, { store: injectedStore })).type,
@@ -3436,15 +3436,15 @@ test('preview: unregistered loopback requests are refused, while local-page toke
     );
     assert.deepEqual(hits, []);
 
-    // Expired tokens are refused without hitting the server and removed from the store.
-    let clock = 1_000_000;
-    const timedStore = new Map();
-    const timedAddr = await previewAddress(`${base}/v.mp4`, false, {
-      allowPrivate: true, store: timedStore, ttlMs: 500, now: () => clock,
-    });
-    clock += 600;
-    assert.equal((await answerPreview(new Request(own + timedAddr), own, { store: timedStore, now: () => clock })).type, 'error');
-    assert.equal(timedStore.size, 0);
+    // Revoked tokens are refused without hitting the server and removed from the store.
+    const managedStore = new Map();
+    const addrA = await previewAddress(`${base}/v.mp4`, false, { allowPrivate: true, store: managedStore });
+    const addrB = await previewAddress(`${base}/v.mp4`, false, { allowPrivate: true, store: managedStore });
+    assert.equal(managedStore.size, 2);
+    await revokePreview([addrA, addrB, 'data:image/png;base64,AA==', ''], { store: managedStore });
+    assert.equal(managedStore.size, 0);
+    assert.equal((await answerPreview(new Request(own + addrA), own, { store: managedStore })).type, 'error');
+    assert.equal((await answerPreview(new Request(own + addrB), own, { store: managedStore })).type, 'error');
     assert.deepEqual(hits, []);
 
     // Local-page tokens (allowPrivate: true) reach loopback, refuse redirects without following, and forward byte ranges.
@@ -3553,6 +3553,119 @@ test('preview: local-page Collect and Tabs previews allow private hosts, while p
     globalThis.fetch = origFetch;
     if (prevChrome === undefined) delete globalThis.chrome;
     else globalThis.chrome = prevChrome;
+  }
+});
+
+test('preview: tokens stay valid after more than an hour until explicitly revoked', async () => {
+  const origFetch = globalThis.fetch;
+  const origDateNow = Date.now;
+  let fakeNow = 1_700_000_000_000;
+  Date.now = () => fakeNow;
+  globalThis.fetch = async () => new Response('thumb-bytes', { status: 200, headers: { 'content-type': 'image/jpeg' } });
+
+  const own = 'https://extension.test';
+  const store = new Map();
+  try {
+    const thumbAddr = await pickerPreviewUrl('https://cdn.example/lazy-60.jpg', 'https://public.example/gallery', { store });
+    assert.ok(thumbAddr.startsWith('/video-preview?token='));
+
+    // Advance the clock by two hours (longer than the old 1-hour TTL).
+    fakeNow += 2 * 60 * 60 * 1000;
+
+    const res = await answerPreview(new Request(own + thumbAddr), own, { store });
+    assert.equal(res.status, 200);
+    assert.equal(await res.text(), 'thumb-bytes');
+
+    // Once the list item or tile goes away, revoking removes the token and future requests fail closed.
+    await revokePreview(thumbAddr, { store });
+    assert.equal(store.size, 0);
+    assert.equal((await answerPreview(new Request(own + thumbAddr), own, { store })).type, 'error');
+  } finally {
+    Date.now = origDateNow;
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('preview: Local proxy fallback retries once without cookies and without following redirects', async () => {
+  const mp4 = Buffer.from('00000018667479706d703432000000006d70343269736f6d', 'hex');
+  const origFetch = globalThis.fetch;
+  const calls = [];
+  let redirectFallback = false;
+
+  globalThis.fetch = async (url, init = {}) => {
+    calls.push({ url: String(url), init: { ...init } });
+    // Simulate a local proxy where targetAddressSpace: 'public' fails with a network error.
+    if (init.targetAddressSpace === 'public') {
+      throw new TypeError('Failed to fetch');
+    }
+    if (redirectFallback) {
+      throw new TypeError('Failed to fetch (redirect)');
+    }
+    return Object.defineProperty(new Response(mp4, { headers: { 'content-type': 'video/mp4' } }), 'url', { value: String(url) });
+  };
+
+  const own = 'https://extension.test';
+  const page = { id: 42, url: 'https://site.example/post' };
+  const store = new Map();
+  try {
+    // Setting OFF: fails closed after the single public-only attempt (no retry).
+    const offAddr = await previewAddress('https://cdn.example/clip.mp4', true, {
+      allowPrivate: false, allowLocalProxyFallback: false, store,
+    });
+    calls.length = 0;
+    const offRes = await answerPreview(new Request(own + offAddr), own, { store });
+    assert.equal(offRes.type, 'error');
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].init.targetAddressSpace, 'public');
+
+    // Setting ON with cookies=true: public-only attempt fails, fallback retries once with credentials: 'omit' and redirect: 'error'.
+    const onCookieAddr = await previewAddress('https://cdn.example/clip.mp4', true, {
+      allowPrivate: false, allowLocalProxyFallback: true, store,
+    });
+    calls.length = 0;
+    const onCookieRes = await answerPreview(new Request(own + onCookieAddr, { headers: { range: 'bytes=0-15' } }), own, { store });
+    assert.equal(onCookieRes.status, 200);
+    assert.equal(calls.length, 2);
+    assert.equal(calls[0].init.targetAddressSpace, 'public');
+    assert.equal(calls[0].init.credentials, 'include');
+    assert.equal(calls[0].init.redirect, 'error');
+    assert.equal(calls[1].init.targetAddressSpace, undefined);
+    assert.equal(calls[1].init.credentials, 'omit');
+    assert.equal(calls[1].init.redirect, 'error');
+    assert.deepEqual(calls[1].init.headers, { range: 'bytes=0-15' });
+
+    // Setting ON via loadImageUrl: video playUrl stores allowLocalProxyFallback and plays through answerPreview.
+    const collected = await loadImageUrl('https://cdn.example/video.mp4', page, 'video', { allowLocalProxyFallback: true });
+    assert.equal(collected.status, 'ready');
+    calls.length = 0;
+    const collectedRes = await answerPreview(new Request(own + collected.playUrl), own);
+    assert.equal(collectedRes.status, 200);
+    assert.equal(calls.length, 2);
+    assert.equal(calls[1].init.credentials, 'omit');
+    assert.equal(calls[1].init.redirect, 'error');
+    assert.equal(calls[1].init.targetAddressSpace, undefined);
+    await revokePreview(collected.playUrl);
+
+    // Setting ON via pickerPreviewUrl: thumbnail preview retries without cookies and without following redirects.
+    const thumbAddr = await pickerPreviewUrl('https://cdn.example/thumb.jpg', page.url, {
+      allowLocalProxyFallback: true, store,
+    });
+    calls.length = 0;
+    const thumbRes = await answerPreview(new Request(own + thumbAddr), own, { store });
+    assert.equal(thumbRes.status, 200);
+    assert.equal(calls.length, 2);
+    assert.equal(calls[1].init.credentials, 'omit');
+    assert.equal(calls[1].init.redirect, 'error');
+    assert.equal(calls[1].init.targetAddressSpace, undefined);
+
+    // Setting ON when fallback hits a redirect (redirect: 'error' rejects): fails closed with Response.error().
+    redirectFallback = true;
+    calls.length = 0;
+    const redirRes = await answerPreview(new Request(own + thumbAddr), own, { store });
+    assert.equal(redirRes.type, 'error');
+    assert.equal(calls.length, 2);
+  } finally {
+    globalThis.fetch = origFetch;
   }
 });
 

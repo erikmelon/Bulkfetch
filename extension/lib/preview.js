@@ -11,11 +11,8 @@ import { isAllowedCollectUrl, isLocalPage, isPrivateOrLocalHost } from './collec
 
 const PREVIEW_PATH = '/video-preview';
 const TOKEN_KEY_PREFIX = 'preview-token:';
-const PREVIEW_TOKEN_TTL_MS = 60 * 60 * 1000;
-const PRUNE_EVERY_N_WRITES = 100;
 
 const memoryTokens = new Map();
-let writesSincePrune = 0;
 
 function hasSessionStorage() {
   return typeof globalThis.chrome?.storage?.session?.get === 'function'
@@ -40,17 +37,10 @@ function defaultStore() {
           await session.remove(`${TOKEN_KEY_PREFIX}${token}`);
         }
       },
-      async prune(nowMs) {
-        if (typeof session.remove !== 'function') return;
-        const all = await session.get(null);
-        const expired = [];
-        for (const [key, value] of Object.entries(all || {})) {
-          if (!key.startsWith(TOKEN_KEY_PREFIX)) continue;
-          if (!value || typeof value.expiresAt !== 'number' || value.expiresAt <= nowMs) {
-            expired.push(key);
-          }
+      async deleteMany(tokens) {
+        if (typeof session.remove === 'function' && tokens.length) {
+          await session.remove(tokens.map((t) => `${TOKEN_KEY_PREFIX}${t}`));
         }
-        if (expired.length) await session.remove(expired);
       },
     };
   }
@@ -64,12 +54,8 @@ function defaultStore() {
     delete(token) {
       memoryTokens.delete(token);
     },
-    prune(nowMs) {
-      for (const [token, value] of memoryTokens) {
-        if (!value || typeof value.expiresAt !== 'number' || value.expiresAt <= nowMs) {
-          memoryTokens.delete(token);
-        }
-      }
+    deleteMany(tokens) {
+      for (const token of tokens) memoryTokens.delete(token);
     },
   };
 }
@@ -92,17 +78,29 @@ function parseHttpUrl(url) {
   }
 }
 
+function previewTokenFromAddress(address) {
+  if (typeof address !== 'string' || !address) return '';
+  try {
+    const parsed = new URL(address, 'https://extension.invalid');
+    if (parsed.pathname !== PREVIEW_PATH) return '';
+    return parsed.searchParams.get('token') || '';
+  } catch {
+    return '';
+  }
+}
+
 /**
  * Registers an opaque preview token and returns the extension preview address.
+ * Tokens remain valid until removed via `revokePreview` (when their tile or list item goes away).
  * @param {string} url where the media bytes come from
  * @param {boolean} [cookies=false] whether the link requires the browser's cookies
- * @param {{allowPrivate?: boolean, store?: {get: Function, set: Function, delete?: Function, prune?: Function}, ttlMs?: number, now?: () => number}} [options]
+ * @param {{allowPrivate?: boolean, allowLocalProxyFallback?: boolean, store?: {get: Function, set: Function, delete?: Function, deleteMany?: Function}}} [options]
  * @returns {Promise<string>}
  */
 export async function previewAddress(
   url,
   cookies = false,
-  { allowPrivate = false, store, ttlMs = PREVIEW_TOKEN_TTL_MS, now = Date.now } = {},
+  { allowPrivate = false, allowLocalProxyFallback = false, store } = {},
 ) {
   const parsed = parseHttpUrl(url);
   const allowPrivateHost = allowPrivate === true;
@@ -112,32 +110,47 @@ export async function previewAddress(
 
   const activeStore = store || defaultStore();
   const token = generateToken();
-  const nowMs = now();
   const entry = {
     url,
     cookies: Boolean(cookies),
     allowPrivate: allowPrivateHost,
-    expiresAt: nowMs + ttlMs,
+    allowLocalProxyFallback: allowLocalProxyFallback === true,
   };
 
   try {
     await activeStore.set(token, entry);
   } catch {
-    try {
-      await activeStore.prune?.(nowMs);
-      await activeStore.set(token, entry);
-    } catch {
-      return PREVIEW_PATH;
-    }
-  }
-
-  writesSincePrune += 1;
-  if (writesSincePrune >= PRUNE_EVERY_N_WRITES) {
-    writesSincePrune = 0;
-    Promise.resolve(activeStore.prune?.(nowMs)).catch(() => {});
+    return PREVIEW_PATH;
   }
 
   return `${PREVIEW_PATH}?${new URLSearchParams({ token })}`;
+}
+
+/**
+ * Removes registered preview token(s) when their tile or picker list item goes away.
+ * @param {string|Iterable<string>} addresses one or more preview addresses
+ * @param {{store?: {delete?: Function, deleteMany?: Function}}} [options]
+ * @returns {Promise<void>}
+ */
+export async function revokePreview(addresses, { store } = {}) {
+  const list = typeof addresses === 'string' ? [addresses] : addresses;
+  if (!list) return;
+  const tokens = [];
+  for (const addr of list) {
+    const token = previewTokenFromAddress(addr);
+    if (token) tokens.push(token);
+  }
+  if (!tokens.length) return;
+  const activeStore = store || defaultStore();
+  try {
+    if (typeof activeStore.deleteMany === 'function') {
+      await activeStore.deleteMany(tokens);
+    } else if (typeof activeStore.delete === 'function') {
+      await Promise.all(tokens.map((token) => activeStore.delete(token)));
+    }
+  } catch {
+    // Best-effort cleanup.
+  }
 }
 
 /**
@@ -146,7 +159,7 @@ export async function previewAddress(
  * preview tokens bound to `isLocalPage(tabUrl)`. Non-HTTP(S) values only allow `data:` and `blob:`.
  * @param {string} rawUrl
  * @param {string} tabUrl
- * @param {{store?: {get: Function, set: Function, delete?: Function, prune?: Function}, ttlMs?: number, now?: () => number}} [options]
+ * @param {{allowLocalProxyFallback?: boolean, store?: {get: Function, set: Function, delete?: Function, deleteMany?: Function}}} [options]
  * @returns {Promise<string>}
  */
 export async function pickerPreviewUrl(rawUrl, tabUrl, options = {}) {
@@ -169,7 +182,7 @@ export async function pickerPreviewUrl(rawUrl, tabUrl, options = {}) {
   return '';
 }
 
-async function resolvePreview(request, address, { store, now = Date.now } = {}) {
+async function resolvePreview(request, address, { store } = {}) {
   const token = address.searchParams.get('token') || '';
   if (!token) return Response.error();
 
@@ -182,11 +195,6 @@ async function resolvePreview(request, address, { store, now = Date.now } = {}) 
   }
   if (!entry || typeof entry !== 'object') return Response.error();
 
-  if (typeof entry.expiresAt !== 'number' || entry.expiresAt <= now()) {
-    Promise.resolve(activeStore.delete?.(token)).catch(() => {});
-    return Response.error();
-  }
-
   const parsed = parseHttpUrl(entry.url);
   if (!parsed) return Response.error();
 
@@ -196,16 +204,29 @@ async function resolvePreview(request, address, { store, now = Date.now } = {}) 
   }
 
   const range = request.headers.get('range');
+  const headers = range ? { range } : {};
   const init = {
     credentials: entry.cookies === true ? 'include' : 'omit',
     redirect: 'error',
-    headers: range ? { range } : {},
+    headers,
     signal: request.signal,
   };
-  if (!allowPrivate) {
-    init.targetAddressSpace = 'public';
+  if (allowPrivate) {
+    return fetch(entry.url, init).catch(() => Response.error());
   }
-  return fetch(entry.url, init).catch(() => Response.error());
+  try {
+    return await fetch(entry.url, { ...init, targetAddressSpace: 'public' });
+  } catch {
+    if (request.signal?.aborted || entry.allowLocalProxyFallback !== true) {
+      return Response.error();
+    }
+    return fetch(entry.url, {
+      credentials: 'omit',
+      redirect: 'error',
+      headers,
+      signal: request.signal,
+    }).catch(() => Response.error());
+  }
 }
 
 function requestOrigin(address) {
@@ -220,7 +241,7 @@ function requestOrigin(address) {
  * The answer to a tile's or picker's preview request, or null when the request is for something else.
  * @param {Request} request
  * @param {string} origin the extension's own origin
- * @param {{store?: {get: Function, set: Function, delete?: Function}, now?: () => number}} [options]
+ * @param {{store?: {get: Function, set: Function, delete?: Function}}} [options]
  * @returns {Promise<Response>|null}
  */
 export function answerPreview(request, origin, options = {}) {
