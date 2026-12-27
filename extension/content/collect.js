@@ -564,69 +564,10 @@
   // Persistent live regions inside the closed shadow root so Chrome's
   // accessibility tree announces collect notices (ARIA22/ARIA19) without
   // exposing them to page scripts.
-  function createCollectAnnouncer() {
-    const wrapper = document.createElement('div');
-    wrapper.style.cssText = 'position:fixed;top:0;left:0;width:1px;height:1px;margin:0;padding:0;border:0;overflow:hidden;clip-path:inset(50%);white-space:nowrap;pointer-events:none;';
-    wrapper.setAttribute('data-tid-announcer', '');
-    const polite = document.createElement('div');
-    polite.setAttribute('role', 'status');
-    polite.setAttribute('aria-live', 'polite');
-    polite.setAttribute('aria-atomic', 'true');
-    const assertive = document.createElement('div');
-    assertive.setAttribute('role', 'alert');
-    assertive.setAttribute('aria-live', 'assertive');
-    assertive.setAttribute('aria-atomic', 'true');
-    wrapper.append(polite, assertive);
-    root.append(wrapper);
-
-    const regions = { polite, assertive };
-    const pending = { polite: null, assertive: null };
-    const lastMessage = { polite: '', assertive: '' };
-    let destroyed = false;
-
-    const cancelPending = (channel) => {
-      const handle = pending[channel];
-      if (!handle) return;
-      pending[channel] = null;
-      if (handle.raf) cancelAnimationFrame(handle.id);
-      else clearTimeout(handle.id);
-    };
-
-    return {
-      announce(message, priority = 'polite', opts = {}) {
-        if (destroyed) return false;
-        const channel = priority === 'assertive' ? 'assertive' : 'polite';
-        const text = typeof message === 'string' ? message.trim() : '';
-        if (!text) {
-          cancelPending(channel);
-          regions[channel].textContent = '';
-          lastMessage[channel] = '';
-          return false;
-        }
-        if (opts?.dedupe && text === lastMessage[channel]) return false;
-        cancelPending(channel);
-        const region = regions[channel];
-        region.textContent = '';
-        lastMessage[channel] = text;
-        const commit = () => {
-          pending[channel] = null;
-          if (!destroyed) region.textContent = text;
-        };
-        pending[channel] = typeof requestAnimationFrame === 'function' && !document.hidden
-          ? { raf: true, id: requestAnimationFrame(commit) }
-          : { raf: false, id: setTimeout(commit, 16) };
-        return true;
-      },
-      destroy() {
-        if (destroyed) return;
-        destroyed = true;
-        cancelPending('polite');
-        cancelPending('assertive');
-        wrapper.remove();
-      },
-    };
-  }
-  const announcer = createCollectAnnouncer();
+  const announcer = globalThis.__tidAnnounce?.createAnnouncer
+    ? globalThis.__tidAnnounce.createAnnouncer({ container: root })
+    : { announce: () => false, clear() {}, destroy() {}, regions: null, container: null };
+  announcer.container?.setAttribute('data-tid-announcer', '');
 
   /**
    * video element -> its player's box (null when none has an id), so that

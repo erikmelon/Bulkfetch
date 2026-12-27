@@ -357,8 +357,15 @@ import vm from 'node:vm';
 
 // The collector is a classic script for injection; outside an extension it
 // only exposes its pure helpers.
+const ANNOUNCE_CORE_SRC = readFileSync(new URL('../extension/lib/announce-core.js', import.meta.url), 'utf8');
+const COLLECT_SRC = readFileSync(new URL('../extension/content/collect.js', import.meta.url), 'utf8');
+function runCollectorInContext(ctx, { includeAnnouncer = true } = {}) {
+  vm.createContext(ctx);
+  if (includeAnnouncer) vm.runInContext(ANNOUNCE_CORE_SRC, ctx);
+  vm.runInContext(COLLECT_SRC, ctx);
+}
 const collectCtx = { URL, setTimeout, clearTimeout };
-vm.runInNewContext(readFileSync(new URL('../extension/content/collect.js', import.meta.url), 'utf8'), collectCtx);
+runCollectorInContext(collectCtx);
 const {
   parseSrcset,
   parseDescriptor,
@@ -2071,7 +2078,7 @@ function createCollectHarness() {
   ctx.window = ctx;
   ctx.globalThis = ctx;
 
-  vm.runInNewContext(readFileSync(new URL('../extension/content/collect.js', import.meta.url), 'utf8'), ctx);
+  runCollectorInContext(ctx);
 
   const flushRafs = () => {
     const fns = [...rafs.values()];
@@ -4733,7 +4740,7 @@ test('collect protocol: scan-page, highlight-item, and toggle-item support image
   ctx.window = ctx;
   ctx.globalThis = ctx;
 
-  vm.runInNewContext(readFileSync(new URL('../extension/content/collect.js', import.meta.url), 'utf8'), ctx);
+  runCollectorInContext(ctx);
   const send = (msg) => { for (const fn of msgListeners) fn(msg); };
 
   // 1. scan-page returns visible items in document order without eagerly probing srcset URLs.
@@ -4931,7 +4938,7 @@ test('collect protocol: scan-page filters tiny and checkVisibility-hidden items,
   ctx.window = ctx;
   ctx.globalThis = ctx;
 
-  vm.runInNewContext(readFileSync(new URL('../extension/content/collect.js', import.meta.url), 'utf8'), ctx);
+  runCollectorInContext(ctx);
   const send = (msg) => { for (const fn of msgListeners) fn(msg); };
 
   send({ type: 'scan-page', requestId: 1 });
@@ -5156,6 +5163,70 @@ test('collect DOM: mounts live regions inside closed shadow root, re-announces c
   assert.equal(h.shadowRoot().children.find((el) => el.getAttribute('data-tid-announcer') !== null), undefined);
 });
 
+test('announce-core: idempotent re-evaluation and shared identity with announce.js', () => {
+  assert.equal(createAnnouncer, globalThis.__tidAnnounce.createAnnouncer);
+  const ctx = {};
+  vm.createContext(ctx);
+  vm.runInContext(ANNOUNCE_CORE_SRC, ctx);
+  const firstRef = ctx.__tidAnnounce;
+  assert.equal(typeof firstRef?.createAnnouncer, 'function');
+  vm.runInContext(ANNOUNCE_CORE_SRC, ctx);
+  assert.strictEqual(ctx.__tidAnnounce, firstRef, 're-injecting announce-core.js must be idempotent');
+});
+
+test('collect DOM: falls back to a safe no-op announcer when announce-core.js is not loaded', () => {
+  const { document } = createMockAnnouncerDom();
+  const shadow = { children: [], innerHTML: '', append(...nodes) { this.children.push(...nodes); } };
+  const origCreate = document.createElement.bind(document);
+  document.createElement = (tag) => {
+    const el = origCreate(tag);
+    el.attachShadow = () => shadow;
+    el.getBoundingClientRect = () => ({ left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 });
+    return el;
+  };
+  document.elementsFromPoint = () => [];
+  document.addEventListener = () => {};
+  document.removeEventListener = () => {};
+  const msgListeners = [];
+  const discListeners = [];
+  const ctx = {
+    URL,
+    CustomEvent: class CustomEvent { constructor(type) { this.type = type; } },
+    innerWidth: 1200,
+    innerHeight: 800,
+    location: { href: 'https://site.test/' },
+    document,
+    chrome: {
+      runtime: {
+        id: 'test-ext',
+        lastError: null,
+        connect: () => ({
+          postMessage() {},
+          onMessage: { addListener: (fn) => msgListeners.push(fn) },
+          onDisconnect: { addListener: (fn) => discListeners.push(fn) },
+        }),
+      },
+    },
+    addEventListener() {},
+    removeEventListener() {},
+    dispatchEvent() {},
+    setInterval() { return 1; },
+    clearInterval() {},
+    setTimeout() { return 1; },
+    clearTimeout() {},
+    requestAnimationFrame() { return 1; },
+    cancelAnimationFrame() {},
+  };
+  ctx.window = ctx;
+  ctx.globalThis = ctx;
+
+  runCollectorInContext(ctx, { includeAnnouncer: false });
+  assert.equal(ctx.__tidAnnounce, undefined);
+  assert.equal(shadow.children.find((el) => el.getAttribute?.('data-tid-announcer') !== null), undefined);
+  for (const fn of msgListeners) fn({ type: 'refused', url: 'https://cdn.test/a.jpg', text: 'Busy' });
+  for (const fn of discListeners) fn();
+});
+
 test('collect protocol: scan-page prefers validated el.poster, defers posterless stills via toBlob without sync toDataURL, prioritizes viewport, and cancels stale batches', async () => {
   const posted = [];
   const msgListeners = [];
@@ -5362,7 +5433,7 @@ test('collect protocol: scan-page prefers validated el.poster, defers posterless
   ctx.window = ctx;
   ctx.globalThis = ctx;
 
-  vm.runInNewContext(readFileSync(new URL('../extension/content/collect.js', import.meta.url), 'utf8'), ctx);
+  runCollectorInContext(ctx);
   const send = (msg) => { for (const fn of msgListeners) fn(msg); };
   const flushNextTimer = async () => {
     const first = timers.entries().next();
