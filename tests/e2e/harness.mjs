@@ -142,6 +142,10 @@ export async function launchExtension({
       { timeout: 60000 },
     );
     const sw = await swTarget.worker();
+    // Until the background script is active, a panel that opens gets no previews.
+    await sw.evaluate(async () => {
+      while (self.registration.active?.state !== 'activated') await new Promise((r) => setTimeout(r, 20));
+    });
     const extId = new URL(swTarget.url()).host;
     return { browser, sw, extId, profileDir: userDataDir, close };
   } catch (err) {
