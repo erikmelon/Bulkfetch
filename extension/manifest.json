@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Bulkfetch",
-  "version": "1.11.1",
+  "version": "1.12.0",
   "description": "Save images and videos from selected tabs, or Alt+click or pick them from pages, into a folder named like House_01.jpg.",
   "minimum_chrome_version": "116",
   "permissions": ["tabs", "sidePanel", "scripting", "storage"],
