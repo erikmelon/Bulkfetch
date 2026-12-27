@@ -458,18 +458,22 @@
   };
   Response.prototype.text = hookedText;
   Response.prototype.json = hookedJson;
-  const pageSend = XMLHttpRequest.prototype.send;
+  const pageOpen = XMLHttpRequest.prototype.open;
   function onXhrLoad() {
     try {
       if (this.responseType === '' || this.responseType === 'text') scan(this.responseText, this.responseURL);
       else if (this.responseType === 'json' && this.response) scan(JSON.stringify(this.response), this.responseURL);
     } catch { /* not readable */ }
   }
-  const hookedSend = function send(...args) {
+  // Hooked on open, not send: a request the page's own policy blocks fails in
+  // send, and with our code in that call Chrome lists the error under the
+  // extension and doesn't tell the page, or its site, about the block.
+  const hookedOpen = function open(...args) {
+    const result = pageOpen.apply(this, args);
     if (reading()) this.addEventListener('load', onXhrLoad);
-    return pageSend.apply(this, args);
+    return result;
   };
-  XMLHttpRequest.prototype.send = hookedSend;
+  XMLHttpRequest.prototype.open = hookedOpen;
 
   /** Names of the media files the page has fetched, for breaking ties. */
   function fetchedNames() {
@@ -493,7 +497,7 @@
     // stop reading once no collector says it is alive.
     if (Response.prototype.text === hookedText) Response.prototype.text = pageText;
     if (Response.prototype.json === hookedJson) Response.prototype.json = pageJson;
-    if (XMLHttpRequest.prototype.send === hookedSend) XMLHttpRequest.prototype.send = pageSend;
+    if (XMLHttpRequest.prototype.open === hookedOpen) XMLHttpRequest.prototype.open = pageOpen;
     removeEventListener('tid-video-query', onQuery);
     removeEventListener('tid-video-stop', stop);
     removeEventListener('tid-video-alive', alive);
