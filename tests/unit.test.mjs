@@ -2911,6 +2911,14 @@ test('loader: loadTabImage blocks public-to-loopback redirects for images and co
     const privateHits = [];
     const extCalls = [];
     globalThis.chrome = {
+      tabs: {
+        get: async (id) => ({
+          id,
+          url: id === 2 ? 'https://public.example/tab-video' : 'https://public.example/tab-media',
+          discarded: false,
+          frozen: false,
+        }),
+      },
       scripting: {
         executeScript: async ({ target }) => [
           { result: { contentType: target.tabId === 2 ? 'video/mp4' : 'text/html' } },
@@ -2956,6 +2964,14 @@ test('loader: loadTabImage blocks public-to-loopback redirects for images and co
     let probeCalls = 0;
     extCalls.length = 0;
     globalThis.chrome = {
+      tabs: {
+        get: async (id) => ({
+          id,
+          url: id === 2 ? 'https://public.example/cookie-video' : 'https://public.example/tab-media',
+          discarded: false,
+          frozen: false,
+        }),
+      },
       scripting: {
         executeScript: async () => {
           probeCalls++;
@@ -3001,6 +3017,14 @@ test('loader: loadTabImage routes HTTP(S) video previews through /video-preview 
 
   try {
     globalThis.chrome = {
+      tabs: {
+        get: async (id) => ({
+          id,
+          url: id === 11 ? 'https://public.example/auth.mp4' : 'https://public.example/v.mp4',
+          discarded: false,
+          frozen: false,
+        }),
+      },
       scripting: {
         executeScript: async () => [{ result: { contentType: 'video/mp4' } }],
       },
@@ -3053,6 +3077,9 @@ test('loader: loadTabImage behind a local proxy loads image and video tabs throu
       throw new TypeError('Failed to fetch');
     };
     globalThis.chrome = {
+      tabs: {
+        get: async (id) => ({ id, url: 'https://public.example/photo.png', discarded: false, frozen: false }),
+      },
       scripting: {
         executeScript: async ({ func, args = [] }) => {
           const sandbox = {
@@ -3899,6 +3926,154 @@ test('loader: loadImageUrl / fetchInTab enforces pre-injection and in-tab origin
     assert.equal(rOk.kind, 'image');
     assert.equal(rOk.source, 'tab');
     assert.equal(inTabFetchCalls, 1);
+  } finally {
+    globalThis.fetch = origFetch;
+    if (prevChrome === undefined) delete globalThis.chrome;
+    else globalThis.chrome = prevChrome;
+  }
+});
+
+test('loader: loadTabImage / probeInTab enforces pre-injection and in-tab origin guards', async () => {
+  const prevChrome = globalThis.chrome;
+  const origFetch = globalThis.fetch;
+  const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]);
+  const pngDataUrl = `data:image/png;base64,${Buffer.from(png).toString('base64')}`;
+
+  try {
+    let directMode = '403';
+    // Direct extension fetches fail so loadTabImage falls back to probeInTab.
+    // data: URL fetches still decode the in-tab dataUrl into a Blob when allowed.
+    globalThis.fetch = async (url, init = {}) => {
+      if (String(url).startsWith('data:') && directMode !== 'fail-data') return origFetch(url, init);
+      if (directMode === 'network-error') throw new TypeError('Failed to fetch');
+      return new Response('forbidden', { status: 403, statusText: 'Forbidden' });
+    };
+
+    let executeCalls = 0;
+    let inTabFetchCalls = 0;
+    let mockTab = { id: 7, url: 'http://127.0.0.1:8080/marker.png', discarded: false, frozen: false };
+    let injectedLocation = new URL('http://127.0.0.1:8080/marker.png');
+
+    globalThis.chrome = {
+      tabs: { get: async () => ({ ...mockTab }) },
+      scripting: {
+        executeScript: async ({ func, args = [] }) => {
+          executeCalls++;
+          const sandbox = {
+            document: { contentType: 'image/png' },
+            location: injectedLocation,
+            FileReader: class {
+              readAsDataURL() {
+                this.result = pngDataUrl;
+                queueMicrotask(() => this.onload?.());
+              }
+            },
+            fetch: async () => {
+              inTabFetchCalls++;
+              return new Response(png, { status: 200, headers: { 'content-type': 'image/png' } });
+            },
+          };
+          const fn = vm.runInNewContext(`(${func.toString()})`, sandbox);
+          return [{ result: await fn(...args) }];
+        },
+      },
+    };
+
+    // 1. Pre-injection navigation: tab navigated to another origin -> refused before executeScript.
+    const preNav = await loadTabImage({ id: 7, url: 'https://public.example/photo.png' });
+    assert.equal(preNav.status, 'error');
+    assert.equal(executeCalls, 0);
+    assert.equal(inTabFetchCalls, 0);
+
+    // 2. Cross-origin pendingUrl -> refused before executeScript.
+    mockTab = {
+      id: 7,
+      url: 'https://public.example/photo.png',
+      pendingUrl: 'http://127.0.0.1:8080/marker.png',
+      discarded: false,
+      frozen: false,
+    };
+    const rPending = await loadTabImage({ id: 7, url: 'https://public.example/photo.png' });
+    assert.equal(rPending.status, 'error');
+    assert.equal(executeCalls, 0);
+    assert.equal(inTabFetchCalls, 0);
+
+    // 3. Discarded or frozen tab -> refused before executeScript.
+    mockTab = { id: 7, url: 'https://public.example/photo.png', discarded: true, frozen: false };
+    assert.equal((await loadTabImage({ id: 7, url: 'https://public.example/photo.png' })).status, 'error');
+    mockTab = { id: 7, url: 'https://public.example/photo.png', discarded: false, frozen: true };
+    assert.equal((await loadTabImage({ id: 7, url: 'https://public.example/photo.png' })).status, 'error');
+    assert.equal(executeCalls, 0);
+
+    // 4. Malformed HTTP(S) URL with empty origin -> refused before executeScript.
+    mockTab = { id: 7, url: 'https://[::1', discarded: false, frozen: false };
+    const rMalformed = await loadTabImage({ id: 7, url: 'https://[::1' });
+    assert.equal(rMalformed.status, 'error');
+    assert.equal(executeCalls, 0);
+
+    // 5. In-tab TOCTOU navigation: chrome.tabs.get matches, but live location is private.
+    mockTab = { id: 7, url: 'https://public.example/photo.png', discarded: false, frozen: false };
+    injectedLocation = new URL('http://127.0.0.1:8080/marker.png');
+    const toctouNav = await loadTabImage({ id: 7, url: 'https://public.example/photo.png' });
+    assert.equal(toctouNav.status, 'error');
+    assert.match(toctouNav.reason, /Origin mismatch/);
+    assert.equal(executeCalls, 1);
+    assert.equal(inTabFetchCalls, 0);
+
+    // Same TOCTOU check when direct fetch failed with a network error (httpStatus === 0).
+    directMode = 'network-error';
+    const toctouNet = await loadTabImage({ id: 7, url: 'https://public.example/photo.png' });
+    assert.equal(toctouNet.status, 'error');
+    assert.match(toctouNet.reason, /Origin mismatch/);
+    assert.equal(executeCalls, 2);
+    assert.equal(inTabFetchCalls, 0);
+    directMode = '403';
+
+    // 6. Valid same-origin tab (including same-origin pendingUrl) continues to work.
+    mockTab = {
+      id: 7,
+      url: 'https://public.example/other.png',
+      pendingUrl: 'https://public.example/next.png',
+      discarded: false,
+      frozen: false,
+    };
+    injectedLocation = new URL('https://public.example/other.png');
+    const sameOriginOk = await loadTabImage({ id: 7, url: 'https://public.example/photo.png' });
+    assert.equal(sameOriginOk.status, 'ready');
+    assert.equal(sameOriginOk.kind, 'image');
+    assert.equal(sameOriginOk.source, 'tab');
+    assert.equal(inTabFetchCalls, 1);
+
+    // 7. Valid user-opened local tab continues to work when origin matches.
+    mockTab = { id: 8, url: 'http://127.0.0.1:8080/photo.png', discarded: false, frozen: false };
+    injectedLocation = new URL('http://127.0.0.1:8080/photo.png');
+    const localOk = await loadTabImage({ id: 8, url: 'http://127.0.0.1:8080/photo.png' });
+    assert.equal(localOk.status, 'ready');
+    assert.equal(localOk.source, 'tab');
+    assert.equal(inTabFetchCalls, 2);
+
+    // 8. Opaque-origin tabs (file:) match exact expectedUrl and reject mismatched url/pendingUrl/location.
+    const fileUrl = 'file:///tmp/photo.png';
+    const otherFileUrl = 'file:///tmp/secret.png';
+    const callsBeforeFile = executeCalls;
+    mockTab = { id: 9, url: otherFileUrl, discarded: false, frozen: false };
+    assert.equal((await loadTabImage({ id: 9, url: fileUrl })).status, 'error');
+    mockTab = { id: 9, url: fileUrl, pendingUrl: otherFileUrl, discarded: false, frozen: false };
+    assert.equal((await loadTabImage({ id: 9, url: fileUrl })).status, 'error');
+    assert.equal(executeCalls, callsBeforeFile);
+
+    mockTab = { id: 9, url: fileUrl, discarded: false, frozen: false };
+    injectedLocation = new URL(otherFileUrl);
+    const fileToctou = await loadTabImage({ id: 9, url: fileUrl });
+    assert.equal(fileToctou.status, 'error');
+    assert.match(fileToctou.reason, /Origin mismatch/);
+    assert.equal(inTabFetchCalls, 2);
+
+    injectedLocation = new URL(fileUrl);
+    const fileOk = await loadTabImage({ id: 9, url: fileUrl });
+    assert.equal(fileOk.status, 'ready');
+    assert.equal(fileOk.source, 'tab');
+    assert.equal(inTabFetchCalls, 3);
   } finally {
     globalThis.fetch = origFetch;
     if (prevChrome === undefined) delete globalThis.chrome;

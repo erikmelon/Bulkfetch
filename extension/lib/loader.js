@@ -43,14 +43,18 @@ export async function loadTabImage(tab) {
   }
 
   const isHttp = scheme === 'http:' || scheme === 'https:';
+  const expectedOrigin = originOf(url);
   const guardOpts = { publicFailedReason: TAB_PUBLIC_FETCH_FAILED_REASON };
   const direct = await fetchDirect(url, isHttp ? notPrivate(withoutCookies, { url }, guardOpts) : withoutCookies);
   if (direct.status === 'ready') return isHttp ? playable(direct, false) : direct;
   if (direct.blocked || direct.redirected) return { status: 'error', reason: direct.reason };
 
-  const probe = await probeInTab(tab.id, { noRedirect: Boolean(direct.publicRejected) });
+  const probe = isHttp && !expectedOrigin
+    ? null
+    : await probeInTab(tab.id, { expectedOrigin, expectedUrl: url, noRedirect: Boolean(direct.publicRejected) });
   if (probe) {
     if (probe.redirected) return { status: 'error', reason: TAB_REDIRECT_BLOCKED_REASON };
+    if (probe.error) return { status: 'error', reason: describeFailure(url, direct, probe) };
     if (isVideoMime(probe.contentType)) {
       if (direct.publicRejected) {
         const throughTab = await fetchDirect(url, tabFetch({ id: tab.id, url }, { redirect: 'manual' }));
@@ -281,7 +285,14 @@ async function fetchDirect(url, fetchFile = withoutCookies) {
  * Runs inside the tab. Must be self-contained: it is serialized and injected.
  * Returns the document's content type and, for an image, its bytes as a data URL.
  */
-async function tabSideProbe(noRedirect = false) {
+async function tabSideProbe(expectedOrigin, expectedUrl, noRedirect = false) {
+  if (expectedOrigin) {
+    if (expectedOrigin === 'null' || location.origin !== expectedOrigin) {
+      return { error: 'Origin mismatch: the tab navigated away from the expected site' };
+    }
+  } else if (!expectedUrl || location.href !== expectedUrl) {
+    return { error: 'Origin mismatch: the tab navigated away from the expected site' };
+  }
   const out = { contentType: document.contentType || '' };
   if (!/^image\//i.test(out.contentType)) return out;
   try {
@@ -368,14 +379,28 @@ async function fetchInTab(tabId, url, expectedOrigin, { noRedirect = false } = {
   }
 }
 
-async function probeInTab(tabId, { noRedirect = false } = {}) {
+async function probeInTab(tabId, { expectedOrigin = '', expectedUrl = '', noRedirect = false } = {}) {
   if (typeof tabId !== 'number') return null;
+  if ((!expectedOrigin && !expectedUrl) || expectedOrigin === 'null') return null;
   try {
+    const tab = await chrome.tabs.get(tabId);
+    if (!tab || tab.discarded || tab.frozen) return null;
+    if (expectedOrigin) {
+      if (originOf(tab.url) !== expectedOrigin) return null;
+      if (tab.pendingUrl && originOf(tab.pendingUrl) !== expectedOrigin) return null;
+    } else {
+      if (tab.url !== expectedUrl) return null;
+      if (tab.pendingUrl && tab.pendingUrl !== expectedUrl) return null;
+    }
     // Chrome can freeze background tabs; an injection into one may not return
     // until the tab is unfrozen. Give up after a while so the tile can't stay
     // "loading" forever. The user can press Retry.
     const [injection] = await withTimeout(
-      chrome.scripting.executeScript({ target: { tabId }, func: tabSideProbe, args: [noRedirect] }),
+      chrome.scripting.executeScript({
+        target: { tabId },
+        func: tabSideProbe,
+        args: [expectedOrigin, expectedUrl, noRedirect],
+      }),
       PROBE_TIMEOUT_MS,
     );
     return injection?.result ?? null;
