@@ -23,7 +23,7 @@ const GALLERY_PATH = /^\/([A-Za-z0-9._-]+)\/gallery\/?$/;
 // Top-level paths that are site pages, not profiles.
 const RESERVED = new Set(['api', 'feed', 'search', 'user', 'spaces', 'discover', 'settings', 'studio']);
 
-export const THUMB_WIDTH = 480;
+const THUMB_WIDTH = 480;
 
 /** True if `url` is on a VSCO origin (vsco.co or www.vsco.co). */
 export function isVscoUrl(url) {
@@ -157,7 +157,7 @@ function jsLiteralToJson(src) {
  */
 
 /** @returns {VscoItem|null} */
-export function makeItem({ id, type, responsiveUrl, isVideo, width, height }) {
+function makeItem({ id, type, responsiveUrl, isVideo, width, height }) {
   if (!id) return null;
   const kind = type === 'image' && !isVideo ? 'image' : 'video';
   const orig = responsiveUrl ? originalUrl(responsiveUrl) : '';

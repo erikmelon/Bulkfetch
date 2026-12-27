@@ -74,7 +74,7 @@ export async function pickFolder(current) {
 }
 
 /** 'granted' | 'prompt' | 'denied' without asking the user. */
-export async function permissionState(handle) {
+async function permissionState(handle) {
   try {
     return await handle.queryPermission({ mode: 'readwrite' });
   } catch {

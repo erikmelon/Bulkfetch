@@ -132,10 +132,10 @@
     return { reps, singles, durations: [], ids: [], post: String(video.id || item?.id || '') };
   }
 
-  function walk(node, parent, out, base, depth = 0, chain = []) {
+  function walk(node, out, base, depth = 0, chain = []) {
     if (!node || typeof node !== 'object' || depth > 80) return;
     if (Array.isArray(node)) {
-      for (const x of node) walk(x, parent, out, base, depth + 1, chain);
+      for (const x of node) walk(x, out, base, depth + 1, chain);
       return;
     }
     const ancestors = [node, ...chain].slice(0, 5);
@@ -157,13 +157,13 @@
       }
       if (reps?.length) {
         const names = new Set(reps.map((r) => r.name));
-        const singles = [...singleFiles(node), ...singleFiles(parent)].filter((f) => !names.has(fileName(f.url)));
+        const singles = [...singleFiles(node), ...singleFiles(chain[0])].filter((f) => !names.has(fileName(f.url)));
         const meta = metaOf(ancestors);
         if (xmlDuration) meta.durations.push(xmlDuration);
         out.push({ reps, singles, ...meta });
       }
     }
-    for (const v of Object.values(node)) if (v && typeof v === 'object') walk(v, node, out, base, depth + 1, ancestors);
+    for (const v of Object.values(node)) if (v && typeof v === 'object') walk(v, out, base, depth + 1, ancestors);
   }
 
   /**
@@ -184,15 +184,15 @@
       return out;
     }
     try {
-      walk(JSON.parse(body), null, out, base);
+      walk(JSON.parse(body), out, base);
       return out;
     } catch { /* maybe one object per line */ }
     for (const line of body.split('\n')) {
       if (!/^\s*[{[]/.test(line)) continue;
-      try { walk(JSON.parse(line), null, out, base); } catch { /* not JSON */ }
+      try { walk(JSON.parse(line), out, base); } catch { /* not JSON */ }
     }
     // A script that assigns its data (window.__STATE__ = {...};).
-    if (!out.length) for (const value of jsonIn(body)) walk(value, null, out, base);
+    if (!out.length) for (const value of jsonIn(body)) walk(value, out, base);
     return out;
   }
 
@@ -453,7 +453,7 @@
   };
   const hookedJson = async function json() {
     const value = await pageJson.call(this);
-    if (reading()) try { const out = []; walk(value, null, out, this.url); remember(out); } catch { /* never the page's problem */ }
+    if (reading()) try { const out = []; walk(value, out, this.url); remember(out); } catch { /* never the page's problem */ }
     return value;
   };
   Response.prototype.text = hookedText;
