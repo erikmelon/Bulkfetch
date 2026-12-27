@@ -4,7 +4,7 @@ import {
 } from '../lib/naming.js';
 import { loadTabImage, loadImageUrl, loadVideoParts } from '../lib/loader.js';
 import { isAllowedCollectUrl, isScriptablePageUrl } from '../lib/collect-url.js';
-import { previewAddress } from '../lib/preview.js';
+import { pickerPreviewUrl, revokePreview } from '../lib/preview.js';
 import { joinTracks } from '../lib/mux.js';
 import { extensionFor, resolveType } from '../lib/imagetype.js';
 import * as folder from '../lib/folder.js';
@@ -163,6 +163,7 @@ const state = {
     open: false,
     scanning: false,
     tabId: null,
+    tabUrl: '',
     items: [],
     total: 0,
     truncated: false,
@@ -208,6 +209,7 @@ function pumpQueue() {
 
 function clearImage(entry) {
   if (entry.objectUrl) URL.revokeObjectURL(entry.objectUrl);
+  if (entry.playUrl) void revokePreview(entry.playUrl);
   if (entry.kind === 'video') entry.remoteUrl = '';
   Object.assign(entry, {
     playUrl: '', audioUrl: '', fetchAudio: null,
@@ -230,7 +232,10 @@ function startLoad(entry, load) {
     } catch (err) {
       result = { status: 'error', reason: err?.message || String(err) };
     }
-    if (!result || entry.loadToken !== token) return;
+    if (!result || entry.loadToken !== token) {
+      if (result?.playUrl) void revokePreview(result.playUrl);
+      return;
+    }
     await applyResult(entry, result);
     if (entry.loadToken === token) {
       updateTile(entry);
@@ -1761,7 +1766,14 @@ function clearPageHighlight(tabId = state.pagePicker.tabId) {
   }
 }
 
+function revokePickerPreviews(items = state.pagePicker.items) {
+  const urls = items.map((item) => item.safePreviewUrl).filter(Boolean);
+  if (urls.length) void revokePreview(urls);
+}
+
 function resetPagePickerItems() {
+  revokePickerPreviews();
+  state.pagePicker.tabUrl = '';
   state.pagePicker.items = [];
   state.pagePicker.total = 0;
   state.pagePicker.truncated = false;
@@ -1779,6 +1791,7 @@ function renderPagePicker() {
     if (state.pagePicker.open) {
       state.pagePicker.open = false;
       clearPageHighlight();
+      resetPagePickerItems();
     }
     return;
   }
@@ -1866,10 +1879,8 @@ function renderPagePickerList() {
     img.addEventListener('error', () => {
       if (img.hasAttribute('src')) img.removeAttribute('src');
     });
-    if (item.previewUrl) {
-      img.src = /^https?:\/\//i.test(item.previewUrl)
-        ? previewAddress(item.previewUrl, false)
-        : item.previewUrl;
+    if (item.safePreviewUrl) {
+      img.src = item.safePreviewUrl;
     } else {
       img.removeAttribute('src');
     }
@@ -1886,13 +1897,31 @@ function renderPagePickerList() {
   }
 }
 
-function handleScanResult(port, msg) {
+async function handleScanResult(port, msg) {
   if (msg.requestId !== state.pagePicker.scanRequestId || !state.pagePicker.open) return;
+  const requestId = msg.requestId;
+  const tabId = port.sender?.tab?.id ?? state.activeTab?.id ?? null;
+  const tabUrl = port.sender?.tab?.url || state.activeTab?.url || '';
+  const rawItems = Array.isArray(msg.items) ? msg.items : [];
+  const safePreviewUrls = await Promise.all(
+    rawItems.map((item) => pickerPreviewUrl(item.previewUrl, tabUrl, {
+      allowLocalProxyFallback: state.allowLocalProxyFallback,
+    })),
+  );
+  if (requestId !== state.pagePicker.scanRequestId || !state.pagePicker.open) {
+    void revokePreview(safePreviewUrls);
+    return;
+  }
+  revokePickerPreviews();
   const prevCount = state.pagePicker.items.length;
   const prevTotal = state.pagePicker.total;
   state.pagePicker.scanning = false;
-  state.pagePicker.tabId = port.sender?.tab?.id ?? state.activeTab?.id ?? null;
-  state.pagePicker.items = Array.isArray(msg.items) ? msg.items : [];
+  state.pagePicker.tabId = tabId;
+  state.pagePicker.tabUrl = tabUrl;
+  state.pagePicker.items = rawItems.map((item, i) => ({
+    ...item,
+    safePreviewUrl: safePreviewUrls[i],
+  }));
   state.pagePicker.total = Number(msg.total) || state.pagePicker.items.length;
   state.pagePicker.truncated = Boolean(msg.truncated);
   state.pagePicker.scanLimitReached = Boolean(msg.scanLimitReached);
@@ -1962,6 +1991,7 @@ function setupPagePicker() {
       void scanActivePage();
     } else {
       clearPageHighlight();
+      resetPagePickerItems();
       announcePickerStatus('');
     }
   });
@@ -2114,6 +2144,11 @@ async function init() {
   addEventListener('pagehide', () => {
     flushSettingsSave();
     stopVideoData();
+    const previewUrls = [
+      ...[...state.entries.values()].map((e) => e.playUrl),
+      ...state.pagePicker.items.map((item) => item.safePreviewUrl),
+    ].filter(Boolean);
+    if (previewUrls.length) void revokePreview(previewUrls);
   });
   await refresh();
   const [active] = await chrome.tabs.query({ windowId: state.windowId, active: true });
