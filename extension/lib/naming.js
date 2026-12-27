@@ -42,12 +42,12 @@ export function normalizeSettings(raw = {}) {
   };
 }
 
-export function formatNumber(n, digits) {
+function formatNumber(n, digits) {
   return String(n).padStart(digits, '0');
 }
 
 /** Name without extension for number n, e.g. "House_07". */
-export function stemFor(settings, n) {
+function stemFor(settings, n) {
   const num = formatNumber(n, settings.digits);
   return settings.prefix ? `${settings.prefix}${settings.separator}${num}` : num;
 }
@@ -69,17 +69,6 @@ function lowercaseSet(names) {
   const set = new Set();
   for (const n of names) set.add(n.toLowerCase());
   return set;
-}
-
-/**
- * Number in an existing file name that follows this naming pattern, any
- * extension and any number of digits (House_7.png, House_012.jpg ...).
- * Comparison ignores case, as the default macOS file system does.
- * @returns {number|null}
- */
-export function numberInName(name, settings) {
-  const m = namePattern(settings).exec(name);
-  return m ? Number.parseInt(m[1], 10) : null;
 }
 
 /** Highest number among existing names that follow the pattern, or null. */

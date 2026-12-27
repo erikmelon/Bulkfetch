@@ -3,7 +3,6 @@
 // flows in Chrome without using a pointer for page collection.
 // Setup: npm install   Run: node collect-keyboard-offline.mjs
 import http from 'node:http';
-import fs from 'node:fs/promises';
 import path from 'node:path';
 import {
   E2E_DIR,
@@ -17,7 +16,6 @@ import {
   sleep,
 } from './harness.mjs';
 
-const PROFILE = path.join(E2E_DIR, 'profile-collect-keyboard');
 const CHROME = await requireChrome();
 const runner = createRunner();
 const { check } = runner;
@@ -91,6 +89,57 @@ const scrollReplaceHtml = () => `<!doctype html><html lang="en"><head><title>Scr
 </script>
 </body></html>`;
 
+const videoPreviewsHtml = () => `<!doctype html><html lang="en"><head><title>Video Previews Page</title><style>
+  body { margin: 0; padding: 24px; display: grid; gap: 16px; }
+  video { width: 320px; height: 180px; background: #111; display: block; }
+</style></head><body>
+  <video id="poster-video" aria-label="Poster clip" poster="${IMG}/img/bg.png" muted playsinline></video>
+  <video id="missing-poster-video" aria-label="Missing poster clip" poster="${IMG}/img/missing-404.png" muted playsinline></video>
+  <video id="posterless-video" aria-label="Posterless clip" muted playsinline></video>
+<script>
+  function makeStream(color) {
+    const c = document.createElement('canvas');
+    c.width = 160; c.height = 90;
+    const g = c.getContext('2d');
+    g.fillStyle = color;
+    g.fillRect(0, 0, 160, 90);
+    g.fillStyle = '#fff';
+    g.fillRect(40, 20, 80, 50);
+    return c.captureStream(5);
+  }
+  const v1 = document.getElementById('poster-video');
+  v1.srcObject = makeStream('#8e44ad');
+  v1.play().catch(() => {});
+  const v2 = document.getElementById('missing-poster-video');
+  v2.srcObject = makeStream('#16a085');
+  v2.play().catch(() => {});
+  const v3 = document.getElementById('posterless-video');
+  v3.srcObject = makeStream('#e67e22');
+  v3.play().catch(() => {});
+</script>
+</body></html>`;
+
+const manyVideosHtml = () => `<!doctype html><html lang="en"><head><title>Many Videos Page</title><style>
+  body { margin: 0; padding: 16px; display: grid; grid-template-columns: repeat(5, 120px); gap: 8px; }
+  video { width: 120px; height: 68px; background: #111; display: block; }
+</style></head><body>
+  ${Array.from({ length: 25 }, (_, i) => `<video id="clip-${i + 1}" aria-label="Many clip ${i + 1}" muted playsinline></video>`).join('\n  ')}
+<script>
+  const c = document.createElement('canvas');
+  c.width = 120; c.height = 68;
+  const g = c.getContext('2d');
+  g.fillStyle = '#2980b9';
+  g.fillRect(0, 0, 120, 68);
+  g.fillStyle = '#fff';
+  g.fillRect(30, 14, 60, 40);
+  const stream = c.captureStream(5);
+  for (const v of document.querySelectorAll('video')) {
+    v.srcObject = stream;
+    v.play().catch(() => {});
+  }
+</script>
+</body></html>`;
+
 const server = http.createServer((req, res) => {
   const u = new URL(req.url, 'http://x');
   if (u.pathname === '/img/slow.jpg' && images.big) {
@@ -125,6 +174,14 @@ const server = http.createServer((req, res) => {
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
     return res.end(scrollReplaceHtml());
   }
+  if (u.pathname === '/videos-page') {
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+    return res.end(videoPreviewsHtml());
+  }
+  if (u.pathname === '/many-videos-page') {
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+    return res.end(manyVideosHtml());
+  }
   res.writeHead(404, { 'content-type': 'text/plain' });
   res.end('not found');
 });
@@ -158,7 +215,7 @@ async function readFocusRing(page) {
   }
 }
 
-const { browser, sw, extId, close } = await launchExtension({ chrome: CHROME, profileDir: PROFILE });
+const { browser, sw, extId, close } = await launchExtension({ chrome: CHROME });
 
 try {
   const painter = await browser.newPage();
@@ -231,12 +288,20 @@ try {
 
   const items = await panel.$$eval('#page-picker-list .picker-item-btn', (els) => els.map((e) => ({
     id: e.dataset.itemId,
-    label: e.getAttribute('aria-label'),
+    hasAriaLabel: e.hasAttribute('aria-label'),
     pressed: e.getAttribute('aria-pressed'),
     name: e.querySelector('.picker-name').textContent,
+    details: e.querySelector('.picker-details').textContent,
   })));
   check('Enter opens Pick from page and lists 3 page items in document order',
     items.length === 3 && items[0].name === 'Red studio sample' && items[1].name === 'Green backdrop',
+    JSON.stringify(items));
+  check('picker item buttons use native visible name and details without an aria-label override',
+    items.length === 3
+      && items.every((it) => !it.hasAriaLabel && it.name.length > 0 && it.details.length > 0)
+      && /^Image · \d+ × \d+$/.test(items[0].details)
+      && /^Image · \d+ × \d+$/.test(items[1].details)
+      && /^Video(?: · \d+ × \d+)?$/.test(items[2].details),
     JSON.stringify(items));
   check('1x1 pixel, 12x12 icon, and image in a transparent parent are left out of the list',
     !items.some((it) => /Tracker pixel|Tiny icon|Transparent parent/.test(it.name)),
@@ -450,6 +515,71 @@ try {
     statusChangesDuringScroll.length === 0,
     JSON.stringify(statusChangesDuringScroll));
 
+  // Video poster preference, fallback still on missing (404) poster, and deferred still capture for posterless videos.
+  await site.goto(`${SITE}/videos-page`, { waitUntil: 'load' });
+  await site.waitForFunction(() => {
+    const v1 = document.getElementById('poster-video');
+    const v2 = document.getElementById('missing-poster-video');
+    const v3 = document.getElementById('posterless-video');
+    return v1?.videoWidth > 0 && v2?.videoWidth > 0 && v3?.videoWidth > 0;
+  }, { timeout: 10000 });
+  await panel.waitForFunction(() => {
+    const btns = [...document.querySelectorAll('#page-picker-list .picker-item-btn')];
+    if (btns.length !== 3) return false;
+    const imgs = btns.map((b) => b.querySelector('img'));
+    return imgs[0]?.complete && imgs[0]?.naturalWidth > 0
+      && /^data:image\/jpeg;base64,/i.test(imgs[1]?.getAttribute('src') || '') && imgs[1]?.complete && imgs[1]?.naturalWidth > 0
+      && /^data:image\/jpeg;base64,/i.test(imgs[2]?.getAttribute('src') || '') && imgs[2]?.complete && imgs[2]?.naturalWidth > 0;
+  }, { timeout: 10000 }).catch(() => {});
+  const videoPreviewItems = await panel.$$eval('#page-picker-list .picker-item-btn', (els) => els.map((e) => {
+    const img = e.querySelector('img');
+    return {
+      name: e.querySelector('.picker-name')?.textContent || '',
+      src: img?.getAttribute('src') || '',
+      loaded: Boolean(img?.complete && img?.naturalWidth > 0),
+    };
+  }));
+  check('video with poster loads poster thumbnail while posterless video receives deferred JPEG still preview',
+    videoPreviewItems.length === 3
+      && videoPreviewItems[0].name === 'Poster clip'
+      && videoPreviewItems[0].loaded
+      && !/^data:/i.test(videoPreviewItems[0].src)
+      && videoPreviewItems[2].name === 'Posterless clip'
+      && videoPreviewItems[2].loaded
+      && /^data:image\/jpeg;base64,/i.test(videoPreviewItems[2].src),
+    JSON.stringify(videoPreviewItems));
+  check('video whose poster returns 404 falls back to a deferred JPEG still thumbnail',
+    videoPreviewItems.length === 3
+      && videoPreviewItems[1].name === 'Missing poster clip'
+      && videoPreviewItems[1].loaded
+      && /^data:image\/jpeg;base64,/i.test(videoPreviewItems[1].src),
+    JSON.stringify(videoPreviewItems[1]));
+
+  // More than 20 videos without a poster all receive deferred JPEG still thumbnails.
+  await site.goto(`${SITE}/many-videos-page`, { waitUntil: 'load' });
+  await site.waitForFunction(() => {
+    const vids = [...document.querySelectorAll('video')];
+    return vids.length === 25 && vids.every((v) => v.videoWidth > 0);
+  }, { timeout: 10000 });
+  await panel.waitForFunction(() => {
+    const btns = [...document.querySelectorAll('#page-picker-list .picker-item-btn')];
+    return btns.length === 25 && btns.every((b) => {
+      const img = b.querySelector('img');
+      return /^data:image\/jpeg;base64,/i.test(img?.getAttribute('src') || '') && img?.complete && img?.naturalWidth > 0;
+    });
+  }, { timeout: 15000 }).catch(() => {});
+  const manyVideoThumbs = await panel.$$eval('#page-picker-list .picker-item-btn', (els) => els.map((e) => {
+    const img = e.querySelector('img');
+    return {
+      isDataJpeg: /^data:image\/jpeg;base64,/i.test(img?.getAttribute('src') || ''),
+      loaded: Boolean(img?.complete && img?.naturalWidth > 0),
+    };
+  }));
+  const loadedManyCount = manyVideoThumbs.filter((x) => x.isDataJpeg && x.loaded).length;
+  check('more than 20 posterless videos all receive deferred JPEG still thumbnails',
+    manyVideoThumbs.length === 25 && loadedManyCount === 25,
+    `total=${manyVideoThumbs.length} loaded=${loadedManyCount}`);
+
   // Unscriptable page (chrome://version) disables Pick from page and explains why in plain text.
   await sw.evaluate(async (winId) => {
     await chrome.tabs.create({ windowId: winId, url: 'chrome://version', active: true });
@@ -467,7 +597,6 @@ try {
 } finally {
   await close();
   server.close();
-  await fs.rm(PROFILE, { recursive: true, force: true }).catch(() => {});
 }
 
 runner.finish();
