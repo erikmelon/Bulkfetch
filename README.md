@@ -8,10 +8,10 @@ Website: https://erikmelon.github.io/Bulkfetch/
 
 Needs Chrome 116 or later on a computer.
 
-1. [Download the ZIP](https://github.com/erikmelon/Bulkfetch/archive/refs/heads/main.zip) and unzip it somewhere you'll keep it (or clone the repo). Chrome runs the extension from that folder.
+1. [Download the ZIP](https://github.com/erikmelon/Bulkfetch/releases/latest/download/Bulkfetch.zip) and unzip it somewhere you'll keep it (or clone the repo). Chrome runs the extension from that folder. The ZIP is the latest version on the [Releases](https://github.com/erikmelon/Bulkfetch/releases) page.
 2. Open `chrome://extensions` in Chrome.
 3. Turn on **Developer mode** (top right).
-4. Click **Load unpacked** and choose the `extension` folder in this project.
+4. Click **Load unpacked** and choose the `extension` folder inside the unzipped one.
 5. Optional: pin the extension from the puzzle-piece menu so its icon stays in the toolbar.
 
 No build step is needed, and there is nothing else to install: the one library it uses, [Mediabunny](extension/vendor/mediabunny/README.md), is included.
@@ -129,6 +129,7 @@ PRIVACY.md               privacy policy, permissions, local storage and network 
 ACCESSIBILITY.md         keyboard use, screen readers, known limits and how to report a problem
 tools/icons/             the icon drawings: one for 48 and 128 px, one each for 32 and 16 px
 tools/make_icons.mjs     renders them to extension/icons (needs Chrome)
+tools/release-notes.mjs  prints the changelog entry for the current version, for its release
 tools/collect-probe.js   console script: lists every size a page offers for an Alt+clicked image
 tools/video-probe.js     console script: inspects video elements, fetched media files, and page-data quality lists
 CHANGELOG.md             release history
@@ -136,6 +137,7 @@ GLOSSARY.md              terms used for what the side panel shows and saves
 LICENSE                  GNU General Public License v3.0
 package.json             marks the repo as ES modules for Node tests
 .github/workflows/test.yml  CI workflow: runs the unit tests and the offline browser tests on pull requests and pushes to main
+.github/workflows/release.yml  publishes a release when the version in manifest.json changes on main
 ```
 
 ## Tests
