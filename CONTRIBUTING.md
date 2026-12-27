@@ -40,6 +40,8 @@ node tools/check-guardrails.mjs
 - Do not change `version` in `extension/manifest.json` unless you are making a release.
 - **When making a release,** collect the entries from the pull requests merged since the last version, together with anything under `## Unreleased`.
 - When `version` in `extension/manifest.json` is bumped, add a matching heading at the top of `CHANGELOG.md` in the same commit using the format `## X.Y.Z — YYYY-MM-DD`. A unit test verifies this.
+- **Merging a version bump publishes the release.** `.github/workflows/release.yml` tags it `vX.Y.Z` and adds `Bulkfetch.zip`, which the download links give. If that fails, run the workflow again from the **Actions** tab.
+- Other merged changes reach users with the next release, so make one soon after merging a security fix.
 - **Describe collect mode without naming specific sites** in `CHANGELOG.md`, changelog entries in pull requests, documentation, and templates.
 
 ## Privacy and user promises

@@ -6,6 +6,7 @@ import {
   resolvePlan, highestNumber,
 } from '../extension/lib/naming.js';
 import { sniffImageType, extensionFor, resolveType } from '../extension/lib/imagetype.js';
+import { releaseNotes } from '../tools/release-notes.mjs';
 import { signedLinkExpiry, withTimeout } from '../extension/lib/loader.js';
 
 const S = normalizeSettings({ prefix: 'House', separator: '_', start: 1, digits: 2 });
@@ -349,6 +350,26 @@ test('changelog: the newest version is the manifest\'s, with a date and text', (
   assert.match(heading, /^\d+(\.\d+)+ — \d{4}-\d{2}-\d{2}$/);
   assert.equal(heading.split(' ')[0], version, `CHANGELOG.md has no entry for ${version} at the top`);
   assert.ok(body.join('').trim(), `the entry for ${version} is empty`);
+});
+
+test('release notes: the version\'s own changelog entry, with links to files at its tag', () => {
+  const changelog = '# Changelog\r\n\r\n## Unreleased\r\n\r\n- Later.\r\n\r\n## 1.2.0 — 2026-01-02\r\n\r\n- **New:** a [page](PAGE.md) and a [site](https://example.com/).\r\n\r\n## 1.1.0 — 2026-01-01\r\n\r\n- Old.\r\n';
+  assert.equal(
+    releaseNotes(changelog, '1.2.0'),
+    '- **New:** a [page](https://github.com/erikmelon/Bulkfetch/blob/v1.2.0/PAGE.md) and a [site](https://example.com/).',
+  );
+  assert.equal(releaseNotes(changelog, '1.1.0'), '- Old.');
+  assert.throws(() => releaseNotes(changelog, '1.2'), /no entry for 1\.2$/);
+});
+
+test('download links: give the ZIP that the release workflow publishes, never the main branch', () => {
+  const read = (file) => readFileSync(new URL(`../${file}`, import.meta.url), 'utf8');
+  assert.match(read('.github/workflows/release.yml'), /gh release create "\$tag" Bulkfetch\.zip /);
+  for (const file of ['README.md', 'docs/index.html']) {
+    const links = read(file).match(/https:[^\s"')]+\.zip/g) ?? [];
+    assert.ok(links.length, `${file} has a download link`);
+    for (const link of links) assert.equal(link, 'https://github.com/erikmelon/Bulkfetch/releases/latest/download/Bulkfetch.zip', file);
+  }
 });
 
 // ------------------------------------------------------------ collect mode (content/collect.js)

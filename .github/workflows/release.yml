@@ -1,0 +1,41 @@
+name: Release
+
+# Publishes a release when a new version in extension/manifest.json reaches main.
+# The download links in README.md and docs/index.html always give the latest release.
+on:
+  push:
+    branches: [main]
+    paths: [extension/manifest.json]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency: release
+
+jobs:
+  release:
+    name: Publish the release
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(jq -r .version extension/manifest.json)
+          tag="v$version"
+          if gh release view "$tag" > /dev/null 2>&1; then
+            echo "$tag is already released."
+            exit 0
+          fi
+          node tools/release-notes.mjs > notes.md
+          git archive --format=zip --prefix=Bulkfetch/ --output=Bulkfetch.zip HEAD extension LICENSE
+          gh release create "$tag" Bulkfetch.zip --target "$GITHUB_SHA" --title "Bulkfetch $version" --notes-file notes.md --latest
