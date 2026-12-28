@@ -6976,5 +6976,638 @@ test('sidepanel: shared reorder popover moves tiles, enforces boundaries, handle
   }
 });
 
+test('naming: resolvePlan honors firstNumber and returns assigned numbers across overwrite, skip, and continue', () => {
+  const s = normalizeSettings({ prefix: 'Shot', separator: '_', start: 1, digits: 3 });
+  const items = [{ ext: 'jpg' }, { ext: 'png' }, { ext: 'jpg' }];
+  const existing = ['Shot_001.jpg', 'Shot_002.jpg', 'Shot_006.jpg'];
+
+  assert.deepEqual(
+    resolvePlan(items, s, existing, 'overwrite', { firstNumber: 6 }).map((p) => [p.name, p.number, p.action]),
+    [['Shot_006.jpg', 6, 'write'], ['Shot_007.png', 7, 'write'], ['Shot_008.jpg', 8, 'write']],
+  );
+  assert.deepEqual(
+    resolvePlan(items, s, existing, 'skip', { firstNumber: 6 }).map((p) => [p.name, p.number, p.action]),
+    [['Shot_006.jpg', 6, 'skip'], ['Shot_007.png', 7, 'write'], ['Shot_008.jpg', 8, 'write']],
+  );
+  assert.deepEqual(
+    resolvePlan(items, s, existing, 'continue', { firstNumber: 6 }).map((p) => [p.name, p.number, p.action]),
+    [['Shot_007.jpg', 7, 'write'], ['Shot_008.png', 8, 'write'], ['Shot_009.jpg', 9, 'write']],
+  );
+  assert.deepEqual(
+    resolvePlan(items, s, ['Shot_001.jpg'], 'continue', { firstNumber: 6 }).map((p) => [p.name, p.number, p.action]),
+    [['Shot_006.jpg', 6, 'write'], ['Shot_007.png', 7, 'write'], ['Shot_008.jpg', 8, 'write']],
+  );
+});
+
+test('sidepanel: saved tile CSS meets WCAG AA contrast in light and dark themes and defines forced-colors rules', () => {
+  const css = readFileSync(new URL('../extension/sidepanel/sidepanel.css', import.meta.url), 'utf8');
+  assert.match(css, /\.tile\.saved\s*\{[^}]*border-color:\s*var\(--color-success\)/s);
+  assert.match(css, /\.tile\.saved\s+\.fname\s*\{[^}]*color:\s*var\(--color-success\)[^}]*text-decoration:\s*none/s);
+  assert.match(css, /@media\s*\(forced-colors:\s*active\)\s*\{[\s\S]*\.tile\.saved\s*\{[^}]*border-color:\s*Highlight/s);
+  assert.match(css, /@media\s*\(forced-colors:\s*active\)\s*\{[\s\S]*\.tile\.saved\s+\.fname\s*\{[^}]*color:\s*CanvasText[^}]*text-decoration:\s*none/s);
+
+  const hexToLum = (hex) => {
+    const [r, g, b] = [1, 3, 5].map((i) => Number.parseInt(hex.slice(i, i + 2), 16) / 255)
+      .map((c) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const ratio = (a, b) => {
+    const l1 = Math.max(hexToLum(a), hexToLum(b));
+    const l2 = Math.min(hexToLum(a), hexToLum(b));
+    return (l1 + 0.05) / (l2 + 0.05);
+  };
+  const lightSuccess = /--color-success:\s*(#[0-9a-f]{6})/i.exec(css)?.[1];
+  const lightSurface = /--color-surface-container:\s*(#[0-9a-f]{6})/i.exec(css)?.[1];
+  const darkBlock = /@media\s*\(prefers-color-scheme:\s*dark\)\s*\{([\s\S]*?)\n\}/.exec(css)?.[1] || '';
+  const darkSuccess = /--color-success:\s*(#[0-9a-f]{6})/i.exec(darkBlock)?.[1];
+  const darkSurface = /--color-surface-container:\s*(#[0-9a-f]{6})/i.exec(darkBlock)?.[1];
+
+  assert.ok(lightSuccess && lightSurface && darkSuccess && darkSurface);
+  assert.ok(ratio(lightSuccess, lightSurface) >= 4.5, `light contrast ${ratio(lightSuccess, lightSurface)} < 4.5`);
+  assert.ok(ratio(darkSuccess, darkSurface) >= 4.5, `dark contrast ${ratio(darkSuccess, darkSurface)} < 4.5`);
+});
+
+test('sidepanel: Collection auto-unticks written items, continues high-water numbering in round 2, preserves failed/skipped items, resets on triggers, and leaves tabs unchanged', async () => {
+  const savedGlobals = new Map();
+  const setGlobal = (key, value) => {
+    if (!savedGlobals.has(key)) savedGlobals.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
+    Object.defineProperty(globalThis, key, { value, configurable: true, writable: true });
+  };
+
+  let activeEl = null;
+  class MockClassList {
+    constructor() { this.set = new Set(); }
+    add(...cls) { for (const c of cls) this.set.add(c); }
+    remove(...cls) { for (const c of cls) this.set.delete(c); }
+    toggle(c, force) {
+      const next = force === undefined ? !this.set.has(c) : !!force;
+      if (next) this.set.add(c); else this.set.delete(c);
+      return next;
+    }
+    contains(c) { return this.set.has(c); }
+  }
+
+  class MockEl {
+    constructor(tag, id = '') {
+      this.tagName = tag.toUpperCase();
+      this.id = id;
+      this.dataset = {};
+      this.style = { setProperty() {} };
+      this.classList = new MockClassList();
+      this.attrs = new Map();
+      this.listeners = new Map();
+      this.children = [];
+      this.parentNode = null;
+      this.textContent = '';
+      this.hidden = false;
+      this.disabled = false;
+      this.checked = false;
+      this.draggable = false;
+      this.title = '';
+      this.value = '';
+      this.offsetHeight = 80;
+      this._popoverOpen = false;
+      this.open = false;
+      this.returnValue = '';
+    }
+    get firstElementChild() { return this.children[0] || null; }
+    get nextElementSibling() {
+      if (!this.parentNode) return null;
+      const i = this.parentNode.children.indexOf(this);
+      return i >= 0 ? this.parentNode.children[i + 1] || null : null;
+    }
+    setAttribute(k, v) { this.attrs.set(k, String(v)); }
+    getAttribute(k) { return this.attrs.has(k) ? this.attrs.get(k) : null; }
+    hasAttribute(k) { return this.attrs.has(k); }
+    removeAttribute(k) { this.attrs.delete(k); }
+    addEventListener(type, fn, opts) {
+      if (!this.listeners.has(type)) this.listeners.set(type, []);
+      this.listeners.get(type).push({ fn, once: Boolean(opts?.once) });
+    }
+    dispatchEvent(ev) {
+      const target = ev.target || this;
+      const list = [...(this.listeners.get(ev.type) || [])];
+      for (const item of list) {
+        if (item.once) {
+          const cur = this.listeners.get(ev.type) || [];
+          const idx = cur.indexOf(item);
+          if (idx >= 0) cur.splice(idx, 1);
+        }
+        item.fn({ ...ev, target });
+      }
+    }
+    click() {
+      if (this.disabled) return;
+      this.dispatchEvent({ type: 'click', target: this, stopPropagation() {}, preventDefault() {} });
+    }
+    focus() { if (!this.disabled) activeEl = this; }
+    scrollIntoView() {}
+    getBoundingClientRect() { return { left: 20, top: 80, right: 44, bottom: 104, width: 200, height: 150 }; }
+    contains(node) {
+      let cur = node;
+      while (cur) {
+        if (cur === this) return true;
+        cur = cur.parentNode;
+      }
+      return false;
+    }
+    closest(sel) {
+      let cur = this;
+      while (cur) {
+        if (sel === '.num-button' && cur.classList.contains('num-button')) return cur;
+        if (sel === '.tile' && cur.classList.contains('tile')) return cur;
+        if (sel === 'button, input, label' && ['BUTTON', 'INPUT', 'LABEL'].includes(cur.tagName)) return cur;
+        cur = cur.parentNode;
+      }
+      return null;
+    }
+    showPopover() {
+      this._popoverOpen = true;
+      this.dispatchEvent({ type: 'toggle', newState: 'open', oldState: 'closed' });
+    }
+    hidePopover() {
+      if (!this._popoverOpen) return;
+      this._popoverOpen = false;
+      this.dispatchEvent({ type: 'toggle', newState: 'closed', oldState: 'open' });
+    }
+    showModal() {
+      this.open = true;
+      if (this._onShowModal) this._onShowModal(this);
+    }
+    close(val = '') {
+      this.returnValue = val;
+      this.open = false;
+      this.dispatchEvent({ type: 'close', target: this });
+    }
+    matches(sel) { return sel === ':popover-open' ? this._popoverOpen : false; }
+    append(...nodes) { for (const n of nodes) this.insertBefore(n, null); }
+    insertBefore(child, ref) {
+      if (child.parentNode) child.remove();
+      child.parentNode = this;
+      if (!ref) this.children.push(child);
+      else {
+        const idx = this.children.indexOf(ref);
+        if (idx >= 0) this.children.splice(idx, 0, child);
+        else this.children.push(child);
+      }
+      return child;
+    }
+    remove() {
+      if (!this.parentNode) return;
+      const i = this.parentNode.children.indexOf(this);
+      if (i >= 0) this.parentNode.children.splice(i, 1);
+      this.parentNode = null;
+    }
+    replaceChildren(...nodes) {
+      for (const c of [...this.children]) c.remove();
+      for (const n of nodes) this.insertBefore(n, null);
+    }
+    load() {}
+    cloneNode() {
+      const tile = new MockEl('li');
+      tile.classList.add('tile');
+      const img = new MockEl('img');
+      const video = new MockEl('video');
+      const checkbox = new MockEl('input');
+      checkbox.checked = true;
+      const info = new MockEl('span');
+      info.classList.add('info');
+      const retry = new MockEl('button');
+      retry.classList.add('retry');
+      retry.hidden = true;
+      const fname = new MockEl('span');
+      fname.classList.add('fname');
+      const numButton = new MockEl('button');
+      numButton.classList.add('num-button');
+      const num = new MockEl('span');
+      num.classList.add('num');
+      numButton.insertBefore(num, null);
+      for (const child of [img, video, checkbox, info, retry, fname, numButton]) {
+        tile.insertBefore(child, null);
+      }
+      tile._refs = { img, video, checkbox, info, retry, fname, numButton, num };
+      tile.querySelector = (sel) => ({
+        img, video, 'input[type=checkbox]': checkbox, '.info': info,
+        '.retry': retry, '.fname': fname, '.num-button': numButton, '.num': num,
+      }[sel] || null);
+      return tile;
+    }
+  }
+
+  function createMockDir(name, initialFiles = []) {
+    const files = new Map(initialFiles.map((f) => [f, new Uint8Array([1, 2, 3])]));
+    const failNames = new Set();
+    return {
+      name,
+      files,
+      failNames,
+      async queryPermission() { return 'granted'; },
+      async requestPermission() { return 'granted'; },
+      async *entries() {
+        for (const key of files.keys()) yield [key, { kind: 'file', name: key }];
+      },
+      async getFileHandle(fileName, opts = {}) {
+        if (!files.has(fileName) && !opts.create) {
+          const err = new Error('not found');
+          err.name = 'NotFoundError';
+          throw err;
+        }
+        return {
+          async getFile() {
+            const bytes = files.get(fileName) || new Uint8Array(0);
+            return { size: bytes.byteLength };
+          },
+          async createWritable() {
+            let buf = new Uint8Array(0);
+            return {
+              async write(data) {
+                if (failNames.has(fileName)) {
+                  const err = new Error('disk full');
+                  err.name = 'QuotaExceededError';
+                  throw err;
+                }
+                buf = data instanceof Blob ? new Uint8Array(await data.arrayBuffer()) : new Uint8Array(data);
+              },
+              async close() { files.set(fileName, buf); },
+              async abort() {},
+            };
+          },
+        };
+      },
+      async removeEntry(fileName) { files.delete(fileName); },
+    };
+  }
+
+  // Minimal in-memory IndexedDB stub for folder.js.
+  const idbData = new Map();
+  const mockIndexedDB = {
+    open() {
+      const req = { result: null, onupgradeneeded: null, onsuccess: null, onerror: null };
+      queueMicrotask(() => {
+        req.result = {
+          createObjectStore() {},
+          close() {},
+          transaction() {
+            const tx = { oncomplete: null, onerror: null, onabort: null };
+            tx.objectStore = () => ({
+              get(k) {
+                const r = { result: idbData.get(k) };
+                queueMicrotask(() => tx.oncomplete?.());
+                return r;
+              },
+              put(v, k) {
+                idbData.set(k, v);
+                queueMicrotask(() => tx.oncomplete?.());
+                return {};
+              },
+            });
+            return tx;
+          },
+        };
+        req.onsuccess?.();
+      });
+      return req;
+    },
+  };
+
+  const byId = new Map();
+  const makeEl = (tag, id) => {
+    const el = new MockEl(tag, id);
+    byId.set(id, el);
+    return el;
+  };
+  for (const id of [
+    'counts', 'source', 'use-all', 'use-all-label', 'grid-section', 'grid', 'empty',
+    'tile-reorder-menu', 'tile-reorder-item', 'reorder-earlier', 'reorder-later',
+    'reorder-first', 'reorder-last', 'reorder-position', 'toggle-all', 'reset-order', 'help-button',
+    'prefix', 'separator', 'name-preview', 'name-warning', 'folder-name', 'folder-hint',
+    'choose-folder', 'numbering-button', 'numbering', 'allow-local-proxy-fallback',
+    'actions', 'download', 'progress', 'progress-bar', 'progress-fill', 'progress-text',
+    'conflict-dialog', 'conflict-text', 'conflict-list', 'conflict-continue',
+    'summary-dialog', 'summary-title', 'summary-text', 'summary-list',
+    'vsco', 'vsco-title', 'vsco-hint', 'vsco-collect', 'vsco-cancel', 'vsco-exit',
+    'vsco-status', 'vsco-note', 'picks', 'picks-clear',
+    'page-picker', 'page-picker-toggle', 'page-picker-refresh', 'page-picker-unavailable',
+    'page-picker-status', 'page-picker-panel', 'page-picker-list',
+  ]) makeEl('div', id);
+
+  const tileTemplate = makeEl('template', 'tile-template');
+  tileTemplate.content = { firstElementChild: new MockEl('li') };
+  const pickerItemTemplate = makeEl('template', 'picker-item-template');
+  pickerItemTemplate.content = { firstElementChild: new MockEl('li') };
+  const startRadios = [0, 1].map((v) => Object.assign(new MockEl('input'), { name: 'start', value: String(v), checked: v === 1 }));
+  const digitRadios = [1, 2, 3].map((v) => Object.assign(new MockEl('input'), { name: 'digits', value: String(v), checked: v === 3 }));
+
+  const bodyEl = new MockEl('body');
+  const announcements = [];
+  const docEl = { style: { setProperty() {} }, classList: new MockClassList() };
+
+  const folderA = createMockDir('FolderA');
+  const folderB = createMockDir('FolderB');
+  idbData.set('lastFolder', folderA);
+  let nextPickedFolder = folderB;
+
+  const currentTabs = [
+    { id: 1, windowId: 1, index: 0, highlighted: true, active: true, status: 'complete', url: 'https://cdn.example/tab1.png', title: 'Tab 1' },
+    { id: 2, windowId: 1, index: 1, highlighted: true, active: false, status: 'complete', url: 'https://cdn.example/tab2.png', title: 'Tab 2' },
+  ];
+  const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13]);
+  let onConnectListener = null;
+  const postedLabels = [];
+
+  const conflictDialog = byId.get('conflict-dialog');
+  let conflictOpens = 0;
+  let nextConflictChoice = 'cancel';
+  conflictDialog._onShowModal = (dlg) => {
+    conflictOpens++;
+    queueMicrotask(() => dlg.close(nextConflictChoice));
+  };
+
+  try {
+    setGlobal('indexedDB', mockIndexedDB);
+    setGlobal('window', {
+      showDirectoryPicker: async () => nextPickedFolder,
+    });
+    setGlobal('document', {
+      documentElement: docEl,
+      body: bodyEl,
+      get activeElement() { return activeEl || bodyEl; },
+      getElementById: (id) => byId.get(id) || null,
+      createElement: (tag) => {
+        const el = new MockEl(tag);
+        Object.defineProperty(el, 'textContent', {
+          get() { return this._txt || ''; },
+          set(v) {
+            this._txt = String(v ?? '');
+            if (this.getAttribute('aria-live') === 'polite' && this._txt) announcements.push(this._txt);
+          },
+          configurable: true,
+        });
+        el._txt = '';
+        return el;
+      },
+      querySelector: (sel) => {
+        let m = /^input\[name=start\]\[value="(\d+)"\]$/.exec(sel);
+        if (m) return startRadios.find((r) => r.value === m[1]) || null;
+        m = /^input\[name=digits\]\[value="(\d+)"\]$/.exec(sel);
+        if (m) return digitRadios.find((r) => r.value === m[1]) || null;
+        if (sel === 'input[name=start]:checked') return startRadios.find((r) => r.checked) || null;
+        if (sel === 'input[name=digits]:checked') return digitRadios.find((r) => r.checked) || null;
+        return null;
+      },
+      querySelectorAll: (sel) => (sel === 'input[name=start], input[name=digits]' ? [...startRadios, ...digitRadios] : []),
+      addEventListener() {},
+    });
+    setGlobal('location', { search: '?windowId=1' });
+    setGlobal('navigator', { platform: 'Linux', userAgent: 'Chrome', storage: { getDirectory: async () => ({}) } });
+    setGlobal('innerWidth', 360);
+    setGlobal('innerHeight', 700);
+    setGlobal('getComputedStyle', () => ({ fontSize: '16px', overflowY: 'auto', getPropertyValue: () => '10' }));
+    setGlobal('addEventListener', () => {});
+    setGlobal('ResizeObserver', class { observe() {} disconnect() {} });
+    setGlobal('Option', class { constructor(label, value) { this.label = label; this.value = value; this.parentNode = null; } remove() {} });
+    setGlobal('Image', class {
+      constructor() { this.naturalWidth = 100; this.naturalHeight = 100; }
+      async decode() {}
+    });
+    setGlobal('URL', Object.assign(URL, {
+      createObjectURL: () => 'blob:mock',
+      revokeObjectURL: () => {},
+    }));
+    setGlobal('requestAnimationFrame', (cb) => setTimeout(cb, 0));
+    setGlobal('cancelAnimationFrame', (id) => clearTimeout(id));
+    setGlobal('fetch', async () => new Response(pngBytes, { status: 200, headers: { 'content-type': 'image/png' } }));
+    setGlobal('chrome', {
+      windows: { getCurrent: async () => ({ id: 1 }) },
+      storage: {
+        local: {
+          get: async () => ({ settings: { prefix: 'Set', separator: '_', start: 1, digits: 3 } }),
+          set: async () => {},
+        },
+        session: { get: async () => ({}), set: async () => {}, remove: async () => {} },
+      },
+      tabs: {
+        query: async () => currentTabs,
+        onHighlighted: { addListener() {} },
+        onActivated: { addListener() {} },
+        onCreated: { addListener() {} },
+        onMoved: { addListener() {} },
+        onAttached: { addListener() {} },
+        onDetached: { addListener() {} },
+        onRemoved: { addListener() {} },
+        onUpdated: { addListener() {} },
+      },
+      scripting: {
+        executeScript: async () => [],
+        registerContentScripts: async () => {},
+        unregisterContentScripts: async () => {},
+      },
+      runtime: {
+        id: 'test-ext',
+        onConnect: { addListener: (fn) => { onConnectListener = fn; } },
+        sendMessage: async () => ({}),
+        getURL: (p) => `chrome-extension://test-ext/${p}`,
+      },
+    });
+
+    await import(`../extension/sidepanel/sidepanel.js?autountick-unit=${Date.now()}`);
+    const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
+    await sleepMs(40);
+
+    const grid = byId.get('grid');
+    const summaryText = byId.get('summary-text');
+    const summaryDialog = byId.get('summary-dialog');
+    const downloadBtn = byId.get('download');
+    const toggleAllBtn = byId.get('toggle-all');
+    const prefixEl = byId.get('prefix');
+
+    // 1. Selected tabs mode stays ticked after saving, with no unticked summary note.
+    assert.equal(grid.children.length, 2);
+    announcements.length = 0;
+    downloadBtn.click();
+    await sleepMs(50);
+    assert.equal(summaryDialog.open, true);
+    assert.equal(summaryText.textContent, '2 of 2 saved into “FolderA”.');
+    assert.equal(announcements.length, 0, 'summary dialog does not duplicate live-region announcement');
+    assert.equal(grid.children.every((t) => t.querySelector('input[type=checkbox]').checked), true, 'tabs stay ticked');
+    assert.equal(grid.children.every((t) => !t.classList.contains('saved')), true, 'tabs are not marked saved');
+    summaryDialog.close('close');
+    folderA.files.clear();
+
+    // Connect a mock collect port and collect 5 items (A-E).
+    let onMsg = null;
+    const port = {
+      name: 'tid-collect',
+      sender: { tab: { id: 1, windowId: 1, url: 'https://gallery.example/page' } },
+      onDisconnect: { addListener() {} },
+      onMessage: { addListener: (fn) => { onMsg = fn; } },
+      postMessage(msg) { if (msg.type === 'labels') postedLabels.push(msg.labels); },
+      disconnect() {},
+    };
+    onConnectListener(port);
+
+    const pick = (name) => onMsg({
+      type: 'pick',
+      url: `https://cdn.example/${name}.png`,
+      pageUrl: 'https://gallery.example/page',
+      pageTitle: `Item ${name.toUpperCase()}`,
+    });
+    for (const ch of ['a', 'b', 'c', 'd', 'e']) pick(ch);
+    await sleepMs(60);
+    assert.equal(grid.children.length, 5);
+    assert.deepEqual(
+      grid.children.map((t) => t.querySelector('.fname').textContent),
+      ['Set_001.png', 'Set_002.png', 'Set_003.png', 'Set_004.png', 'Set_005.png'],
+    );
+
+    // 2. Round 1 save in Collection mode: auto-unticks all 5, marks Saved, mutes badges, reports in #summary-text.
+    announcements.length = 0;
+    conflictOpens = 0;
+    downloadBtn.click();
+    await sleepMs(60);
+    assert.equal(conflictOpens, 0);
+    assert.deepEqual(
+      [...folderA.files.keys()].sort(),
+      ['Set_001.png', 'Set_002.png', 'Set_003.png', 'Set_004.png', 'Set_005.png'],
+    );
+    assert.equal(summaryText.textContent, '5 of 5 saved into “FolderA”. Saved items were unticked.');
+    assert.equal(announcements.length, 0, 'no duplicate announcer call for summary');
+    assert.equal(grid.children.every((t) => !t.querySelector('input[type=checkbox]').checked), true);
+    assert.equal(grid.children.every((t) => t.classList.contains('saved') && t.classList.contains('excluded')), true);
+    assert.equal(grid.children.every((t) => t.querySelector('.fname').textContent === 'Saved'), true);
+    assert.equal(toggleAllBtn.textContent, 'Tick all', 'Tick all / Untick all stays unchanged');
+    assert.equal(
+      grid.children[0].querySelector('.num-button').getAttribute('aria-label'),
+      'Change save order, Item A (gallery.example), position 1 of 5.',
+      'numButton aria-label treats Saved as status rather than filename',
+    );
+    // Open reorder menu on saved tile -> uses title, not "Saved".
+    grid.dispatchEvent({ type: 'click', target: grid.children[0].querySelector('.num-button'), preventDefault() {}, stopPropagation() {} });
+    assert.equal(byId.get('tile-reorder-item').textContent, 'Item A (gallery.example) — position 1 of 5');
+    byId.get('tile-reorder-menu').hidePopover();
+    assert.deepEqual(postedLabels.at(-1), {
+      'https://cdn.example/a.png': '–',
+      'https://cdn.example/b.png': '–',
+      'https://cdn.example/c.png': '–',
+      'https://cdn.example/d.png': '–',
+      'https://cdn.example/e.png': '–',
+    });
+    summaryDialog.close('close');
+
+    // 3. Round 2: collect F-H -> preview 006-008, badges 6-8, save directly with zero conflict dialogs.
+    for (const ch of ['f', 'g', 'h']) pick(ch);
+    await sleepMs(60);
+    assert.equal(grid.children.length, 8);
+    assert.deepEqual(
+      grid.children.slice(5).map((t) => t.querySelector('.fname').textContent),
+      ['Set_006.png', 'Set_007.png', 'Set_008.png'],
+    );
+    assert.deepEqual(
+      grid.children.slice(5).map((t) => t.querySelector('.num').textContent),
+      ['6', '7', '8'],
+    );
+    assert.equal(postedLabels.at(-1)['https://cdn.example/f.png'], '6');
+    assert.equal(postedLabels.at(-1)['https://cdn.example/g.png'], '7');
+    assert.equal(postedLabels.at(-1)['https://cdn.example/h.png'], '8');
+    assert.equal(toggleAllBtn.textContent, 'Untick all', 'Untick all stays unchanged when new items are ticked');
+
+    downloadBtn.click();
+    await sleepMs(60);
+    assert.equal(conflictOpens, 0, 'round 2 saves without conflict dialog');
+    assert.deepEqual(
+      [...folderA.files.keys()].sort(),
+      ['Set_001.png', 'Set_002.png', 'Set_003.png', 'Set_004.png', 'Set_005.png', 'Set_006.png', 'Set_007.png', 'Set_008.png'],
+    );
+    assert.equal(grid.children.every((t) => t.classList.contains('saved')), true);
+    summaryDialog.close('close');
+
+    // 4. Failed item stays ticked and gets next number (does not fill gap).
+    pick('i');
+    pick('j');
+    await sleepMs(50);
+    folderA.failNames.add('Set_009.png');
+    downloadBtn.click();
+    await sleepMs(60);
+    folderA.failNames.delete('Set_009.png');
+    assert.equal(summaryText.textContent, '1 of 2 saved into “FolderA”. The saved item was unticked. 1 failed.');
+    const tileI = grid.children[8];
+    const tileJ = grid.children[9];
+    assert.equal(tileI.querySelector('input[type=checkbox]').checked, true, 'failed item stays ticked');
+    assert.equal(tileI.classList.contains('saved'), false, 'failed item is not marked saved');
+    assert.equal(tileI.querySelector('.fname').textContent, 'Set_011.png', 'failed item gets next number, not gap 009');
+    assert.equal(tileJ.classList.contains('saved'), true, 'succeeded item unticked and saved');
+    summaryDialog.close('close');
+
+    // 5. External conflict in round 3 triggers conflict dialog; skipped item stays ticked & unsaved.
+    folderA.files.set('Set_011.png', new Uint8Array([9, 9, 9]));
+    nextConflictChoice = 'skip';
+    conflictOpens = 0;
+    downloadBtn.click();
+    await sleepMs(60);
+    assert.equal(conflictOpens, 1, 'external file triggers conflict dialog');
+    assert.equal(tileI.querySelector('input[type=checkbox]').checked, true, 'conflict-skipped item stays ticked');
+    assert.equal(tileI.classList.contains('saved'), false, 'conflict-skipped item is not marked saved');
+    summaryDialog.close('close');
+
+    // 6. Re-ticking a saved item clears saved state; manually unticking it again shows Skipped.
+    const tileACheckbox = grid.children[0].querySelector('input[type=checkbox]');
+    tileACheckbox.checked = true;
+    tileACheckbox.dispatchEvent({ type: 'change', target: tileACheckbox });
+    assert.equal(grid.children[0].classList.contains('saved'), false);
+    assert.equal(grid.children[0].querySelector('.fname').textContent, 'Set_011.png');
+    tileACheckbox.checked = false;
+    tileACheckbox.dispatchEvent({ type: 'change', target: tileACheckbox });
+    assert.equal(grid.children[0].classList.contains('saved'), false);
+    assert.equal(grid.children[0].querySelector('.fname').textContent, 'Skipped');
+
+    // 7. Reset triggers: prefix change, start change, folder change, and clearing collection.
+    // Prefix change resets high-water to start (1).
+    prefixEl.value = 'Other';
+    prefixEl.dispatchEvent({ type: 'input', target: prefixEl });
+    await sleepMs(30);
+    assert.equal(tileI.querySelector('.fname').textContent, 'Other_001.png', 'changing prefix resets high-water');
+
+    // Save tileI under Other -> high-water = 1, re-tick it -> previews Other_002.png, then change start -> resets to 0.
+    downloadBtn.click();
+    await sleepMs(50);
+    summaryDialog.close('close');
+    const tileICheckbox = tileI.querySelector('input[type=checkbox]');
+    tileICheckbox.checked = true;
+    tileICheckbox.dispatchEvent({ type: 'change', target: tileICheckbox });
+    assert.equal(tileI.querySelector('.fname').textContent, 'Other_002.png');
+    startRadios[0].checked = true;
+    startRadios[1].checked = false;
+    startRadios[0].dispatchEvent({ type: 'input', target: startRadios[0] });
+    assert.equal(tileI.querySelector('.fname').textContent, 'Other_000.png', 'changing start resets high-water');
+
+    // Save tileI -> high-water = 0, re-tick -> previews Other_001.png, then change folder -> resets to Other_000.png.
+    downloadBtn.click();
+    await sleepMs(50);
+    summaryDialog.close('close');
+    tileICheckbox.checked = true;
+    tileICheckbox.dispatchEvent({ type: 'change', target: tileICheckbox });
+    assert.equal(tileI.querySelector('.fname').textContent, 'Other_001.png');
+    nextPickedFolder = folderB;
+    byId.get('choose-folder').click();
+    await sleepMs(40);
+    assert.equal(tileI.querySelector('.fname').textContent, 'Other_000.png', 'changing folder resets high-water');
+
+    // Save tileI in FolderB -> high-water = 0, clear collection, pick a new item -> resets to Other_000.png.
+    downloadBtn.click();
+    await sleepMs(50);
+    summaryDialog.close('close');
+    byId.get('picks-clear').click();
+    await sleepMs(40);
+    pick('z');
+    await sleepMs(50);
+    assert.equal(grid.children[0].querySelector('.fname').textContent, 'Other_000.png', 'clearing collection resets high-water');
+  } finally {
+    for (const [key, desc] of savedGlobals.entries()) {
+      if (desc) Object.defineProperty(globalThis, key, desc);
+      else delete globalThis[key];
+    }
+  }
+});
+
 
 

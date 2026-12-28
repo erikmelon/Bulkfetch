@@ -50,6 +50,14 @@ const page = () => `<!doctype html><html><head><title>Test post</title><style>
   document.getElementById('layer').addEventListener('dblclick', () => { likes++; show(); });
 </script></body></html>`;
 
+const round2Page = () => `<!doctype html><html><head><title>Round 2</title><style>
+  body { margin: 0; display: flex; gap: 20px; padding: 20px; }
+  img { width: 240px; height: 240px; object-fit: cover; display: block; }
+</style></head><body>
+<img id="r2a" src="${IMG}/img/mid.jpg">
+<img id="r2b" src="${IMG}/img/tiny.jpg">
+</body></html>`;
+
 const responsivePage = () => `<!doctype html><html><head><title>Responsive test</title><style>
   body { margin: 0; font: 14px sans-serif; display: grid; grid-template-columns: 400px 400px; gap: 20px; padding: 20px; }
   img { width: 400px; height: 300px; object-fit: cover; display: block; }
@@ -99,6 +107,7 @@ async function handle(req, res) {
     return;
   }
   if (u.pathname === '/page' || u.pathname === '/page2') return send(200, 'text/html', page());
+  if (u.pathname === '/round2') return send(200, 'text/html', round2Page());
   if (u.pathname === '/responsive') return send(200, 'text/html', responsivePage());
   if (u.pathname === '/elsewhere') return send(200, 'text/html', '<title>elsewhere</title>followed the link');
   send(404, 'text/plain', 'not found');
@@ -162,7 +171,8 @@ try {
 
   const tiles = () => panel.$$eval('#grid .tile', (els) => els.map((e) => ({
     key: e.dataset.key, fname: e.querySelector('.fname').textContent, info: e.querySelector('.info').textContent,
-    ready: e.classList.contains('ready'),
+    ready: e.classList.contains('ready'), saved: e.classList.contains('saved'),
+    checked: e.querySelector('input[type=checkbox]').checked,
   })));
   const pageCounts = () => site.$eval('#counts', (e) => e.textContent);
   const centre = (sel, p = site) => p.$eval(sel, (e) => {
@@ -318,12 +328,58 @@ try {
   await panel.click('#summary-dialog button[value=close]');
   const files = await readOpfsHashes(panel, 'Collected');
   check('3 images saved', /Saved 3 images/.test(summary) && Object.keys(files).length === 3, Object.keys(files).sort().join(','));
+  check('summary reports that saved items were unticked', /Saved items were unticked\./.test(summary), summary);
   check('saved bytes are the full-size photo, not the shown one',
     files['Post_03.jpg'] === hashes.big && files['Post_01.png'] === hashes.bg && files['Post_02.jpg'] === hashes.other);
   check('images were not downloaded again to save them', log.images.length === 0, log.images.join(','));
+  t = await tiles();
+  check('saved collection items are unticked and labeled Saved',
+    t.length === 3 && t.every((x) => !x.checked && x.saved && x.fname === 'Saved'), JSON.stringify(t));
+  await sleep(700);
+  check('saved collection badges show muted dashes', (await badges()).join(',') === '–,–,–', (await badges()).join(','));
+
+  // ---------------------------------------------------------------- round 2 continuous numbering
+  await site2.goto(`${SITE}/round2`, { waitUntil: 'networkidle0' });
+  await site2.waitForFunction(() => [...document.documentElement.children].some((e) => e.style?.zIndex === '2147483647'), { timeout: 10000 }).catch(() => {});
+  await site2.evaluate(() => Promise.all([...document.images].map((i) => i.decode().catch(() => {}))));
+  await altClick('#r2a', 1, site2);
+  await waitTiles(4);
+  await altClick('#r2b', 1, site2);
+  await waitTiles(5);
+  t = await tiles();
+  check('round 2 items preview continuous numbers 04 and 05',
+    t.slice(3).map((x) => x.fname).join(',') === 'Post_04.jpg,Post_05.jpg', t.map((x) => x.fname).join(','));
+  await sleep(700);
+  const r2Badges = (await readCollectorOverlay(site2)).badges;
+  check('round 2 page badges show 4 and 5', r2Badges.join(',') === '4,5', r2Badges.join(','));
+  await panel.click('#download');
+  await panel.waitForSelector('#summary-dialog[open]', { timeout: 60000 });
+  const r2Summary = await panel.$eval('#summary-dialog', (d) => d.innerText);
+  await panel.click('#summary-dialog button[value=close]');
+  const filesR2 = await readOpfsHashes(panel, 'Collected');
+  check('round 2 saves Post_04 and Post_05 directly without conflict dialog',
+    /Saved 2 images/.test(r2Summary) && filesR2['Post_04.jpg'] === hashes.mid && filesR2['Post_05.jpg'] === hashes.tiny,
+    Object.keys(filesR2).sort().join(','));
+  // Remove the 2 round-2 picks and return site2 to /page2 for the remaining checks.
+  await altClick('#r2a', 1, site2);
+  await waitTiles(4);
+  await altClick('#r2b', 1, site2);
+  await waitTiles(3);
+  await site2.goto(`${SITE}/page2`, { waitUntil: 'networkidle0' });
+  await site2.waitForFunction(() => [...document.documentElement.children].some((e) => e.style?.zIndex === '2147483647'), { timeout: 10000 }).catch(() => {});
 
   // ---------------------------------------------------------------- removing while the panel is busy
-  // Saving again stops at the existing-files question, and the panel stays busy until it is answered.
+  // An external file matching the next planned name (Post_06.png) still opens the conflict dialog,
+  // and the panel stays busy until it is answered.
+  await panel.evaluate(async () => {
+    const dir = await (await navigator.storage.getDirectory()).getDirectoryHandle('Collected', { create: true });
+    const fh = await dir.getFileHandle('Post_06.png', { create: true });
+    const w = await fh.createWritable();
+    await w.write(new Uint8Array([1, 2, 3]));
+    await w.close();
+  });
+  await panel.click('#grid .tile:nth-child(1) .check input');
+  await nextFrame();
   await panel.click('#download');
   await panel.waitForSelector('#conflict-dialog[open]', { timeout: 10000 });
   await altClick('#bg');
@@ -331,7 +387,7 @@ try {
   t = await tiles();
   const busy = await overlay();
   check('while the panel is busy, Alt+click on a collected photo keeps it', t.length === 3, t.map((x) => x.key).join(' '));
-  check('… and its badge stays', busy.badges.join(',') === '1,2,3', busy.badges.join(','));
+  check('… and its badge stays', busy.badges.join(',') === '6,–,–', busy.badges.join(','));
   check('… and the page says to wait for the download', busy.notes.some((n) => /wait until the download has finished/i.test(n)), JSON.stringify(busy.notes));
   await panel.click('#conflict-dialog button[value=cancel]');
   await sleep(300);
