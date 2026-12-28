@@ -149,17 +149,18 @@ package.json             marks the repo as ES modules for Node tests
 ## Tests
 
 - **Unit tests** (naming, conflict handling, image and video type detection, VSCO parsing, collect-mode helpers, reading streamed videos' page data and picking the clicked one, streamed saves): `node --test tests/unit.test.mjs`. GitHub Actions runs them, and every offline browser test below, on each pull request and on pushes to `main`. The browser tests run there in the Chrome that comes with GitHub's Linux runner, or its macOS runner for the two that record AAC sound, which Chrome on Linux can't do.
-- **End-to-end:** needs Node 22.12 or later. In `tests/e2e`, run `npm install`, then `python3 make_fixtures.py`, then `node e2e.mjs`.
-  - The test starts a local image server. It launches Chrome headless, with the extension loaded and a new profile in the system temp folder. The offline tests below do the same, so several can run at once. Three at a time is a good limit: on a busy computer they can fail.
+- **End-to-end:** needs Node 22.12 or later. In `tests/e2e`, run `npm install`, then `python3 make_fixtures.py` (needs Pillow), then `npm test` to run all offline suites (at most three at a time; more can make them fail on a busy computer).
+  - To run only some suites, pass name filters: `npm test -- panel collect`. Subsets that don't use the test images (such as `npm test -- panel collect-offline`) work without `python3 make_fixtures.py`; if a chosen suite needs missing images, the runner stops up front and prints how to create them.
+  - On computers where Chrome cannot record AAC sound (such as Linux), the runner lists the two AAC suites (`collect-streamed-offline.mjs` and `collect-tabfetch-offline.mjs`) as **not run** with the reason, still runs the others, and notes in the summary that not every suite ran.
+  - Each suite starts a local server and launches Chrome headless, with the extension loaded and a new profile in the system temp folder. You can also run any single suite directly (for example `node e2e.mjs`).
   - **Which Chrome:** the first one installed among Google Chrome, Chrome Beta, Chrome Dev and Chrome Canary in `/Applications`. To test a different one, set `CHROME_PATH`, for example:
 
     ```bash
-    CHROME_PATH="/Applications/Google Chrome Beta.app/Contents/MacOS/Google Chrome Beta" node e2e.mjs
+    CHROME_PATH="/Applications/Google Chrome Beta.app/Contents/MacOS/Google Chrome Beta" npm test
     ```
 
-    The first line of output shows the version tested.
-  - **What it checks:** the main user flows. Most use the panel page opened in a normal window. Four open the real side panel from the toolbar icon.
-  - **How it tests:** it uses Instagram-style signed URLs that return 403 if any parameter changes. The macOS folder dialog can't be automated, so an origin-private folder stands in for it. The drag test sends synthetic drag events.
+    Each suite prints the Chrome version it tested.
+  - **Main suite (`node e2e.mjs`):** checks the main user flows. Most use the panel page opened in a normal window. Four open the real side panel from the toolbar icon. It uses Instagram-style signed URLs that return 403 if any parameter changes. The macOS folder dialog can't be automated, so an origin-private folder stands in for it. The drag test sends synthetic drag events.
 - **VSCO, offline:** `node vsco-offline.mjs` in `tests/e2e` (needs `npm install`, `python3 make_fixtures.py` with Pillow, and `openssl`). It serves a fake vsco.co and im.vsco.co over local HTTPS, and Chrome is pointed at it with `--host-resolver-rules`, so nothing reaches VSCO. Checks cover a 3-page gallery with videos and a repeated photo, cookie-protected API pages, pauses between requests, originals rather than thumbnails, ticking and reordering, the prefix suggestion, leaving VSCO mode, the page-scroll fallback (structure changed, and API failing mid-way), unknown and empty accounts, and streamed saves (a slow 40 MB original with progress, a download cut off mid-way, an original that turns out to be a web page, and a WebP behind a `.jpg` link, saved twice).
 - **VSCO, live:** `node vsco-live.mjs <smallGalleryUser> <largeGalleryUser>` in `tests/e2e` runs against the real vsco.co in a visible Chrome window. Choose two public galleries yourself: one that fits on its first page, and one with more than 14 photos. It saves the whole small gallery and checks that the files are full size. It collects all pages of the large one and saves 2 files. In a headless test run VSCO answered HTTP 403, so this one is run by hand.
   - **Last runs** (before the accounts became arguments): a small gallery passed in full, with all 5 photos at full size. On 2026-12-05 a live run on a large gallery collected all 66 photos across several pages, with no errors and no HTTP 403.
