@@ -121,6 +121,7 @@ let lastVscoNote = '';
  * @property {string} title
  * @property {'loading'|'ready'|'not-image'|'error'} status
  * @property {boolean} included
+ * @property {boolean} [saved]
  * @property {Blob} [blob]
  * @property {string} [ext]
  * @property {number} [width]
@@ -158,6 +159,8 @@ const state = {
   mode: 'tabs',
   /** @type {string[]} keys of the collected images, in the order they were collected */
   picks: [],
+  /** @type {{folder: FileSystemDirectoryHandle|null, prefix: string, start: number, highWater: number}|null} */
+  picksNumbering: null,
   /** @type {{tabId: number, username: string}|null} the single selected tab, when it is a VSCO gallery */
   vscoOffer: null,
   /** VSCO mode state, null in tabs mode. */
@@ -228,7 +231,7 @@ function clearImage(entry) {
   Object.assign(entry, {
     playUrl: '', audioUrl: '', fetchAudio: null,
     blob: null, ext: '', width: 0, height: 0, objectUrl: '', reason: '',
-    kind: 'image', fetchFile: null, size: 0, duration: 0, noPreview: false,
+    kind: 'image', fetchFile: null, size: 0, duration: 0, noPreview: false, saved: false,
   });
 }
 
@@ -429,7 +432,7 @@ function createEntry(key, tabId) {
   const num = el.querySelector('.num');
   /** @type {Entry} */
   const entry = {
-    url: '', title: '', status: 'loading', included: true,
+    url: '', title: '', status: 'loading', included: true, saved: false,
     el, img, video, checkbox, info, retry, fname, numButton, num,
   };
   video.addEventListener('loadedmetadata', () => {
@@ -449,6 +452,7 @@ function createEntry(key, tabId) {
   });
   checkbox.addEventListener('change', (e) => {
     entry.included = e.target.checked;
+    if (entry.included) entry.saved = false;
     updateTile(entry);
     updateDerived();
   });
@@ -496,7 +500,7 @@ function updateNumButtonLabel(entry, index, total) {
   if (!entry.numButton) return;
   const numText = (entry.num?.textContent || '').trim();
   const fname = entry.fname.textContent;
-  const name = fname && !['Skipped', 'Waiting…', 'Not an image', 'Can’t load'].includes(fname)
+  const name = fname && !['Skipped', 'Saved', 'Waiting…', 'Not an image', 'Can’t load'].includes(fname)
     ? fname
     : (entry.title || entry.url);
   const parts = numText ? [numText, 'change save order'] : ['Change save order'];
@@ -534,6 +538,8 @@ function updateTile(entry) {
   }
   const excluded = !entry.included && entry.status === 'ready';
   if (el.classList.contains('excluded') !== excluded) el.classList.toggle('excluded', excluded);
+  const saved = excluded && Boolean(entry.saved);
+  if (el.classList.contains('saved') !== saved) el.classList.toggle('saved', saved);
   const draggable = !state.busy;
   if (el.draggable !== draggable) el.draggable = draggable;
 
@@ -589,6 +595,22 @@ function updateTile(entry) {
     const target = tileFocusTarget(entry);
     if (target && document.activeElement !== target) target.focus();
   }
+}
+
+/** First save number for the current source: continues from the session high-water mark in Collection mode. */
+function picksFirstNumber() {
+  const s = state.settings;
+  const n = state.picksNumbering;
+  if (
+    state.mode === 'picks'
+    && n
+    && n.folder === state.folder
+    && n.prefix === s.prefix
+    && n.start === s.start
+  ) {
+    return Math.max(s.start, n.highWater + 1);
+  }
+  return s.start;
 }
 
 /** Items that will be saved, in grid order. */
@@ -663,7 +685,8 @@ function updateDerived() {
     }
   }
 
-  const names = planNames(items, state.settings);
+  const firstNumber = picksFirstNumber();
+  const names = planNames(items, state.settings, firstNumber);
   const needNameMap = state.mode === 'picks' && collectPorts.size > 0;
   const nameOf = needNameMap ? new Map() : null;
   let itemIdx = 0;
@@ -673,7 +696,7 @@ function updateDerived() {
     let numText = '';
     let fnameText;
     if (entry.status === 'ready' && entry.included) {
-      const number = state.settings.start + itemIdx;
+      const number = firstNumber + itemIdx;
       const name = names[itemIdx++];
       numText = String(number);
       fnameText = name;
@@ -681,7 +704,7 @@ function updateDerived() {
     } else if (entry.status === 'loading') {
       fnameText = entry.included ? 'Waiting…' : 'Skipped';
     } else if (entry.status === 'ready') {
-      fnameText = 'Skipped';
+      fnameText = entry.saved ? 'Saved' : 'Skipped';
     } else if (entry.status === 'not-image') {
       fnameText = 'Not an image';
     } else {
@@ -733,7 +756,7 @@ function updateDerived() {
   const s = state.settings;
   let previewText;
   if (items.length === 0) {
-    previewText = `e.g. ${fileNameFor(s, s.start, 'jpg')}`;
+    previewText = `e.g. ${fileNameFor(s, firstNumber, 'jpg')}`;
   } else if (items.length === 1) {
     previewText = `${names[0]}  (1 file)`;
   } else {
@@ -745,7 +768,7 @@ function updateDerived() {
   if (els.prefix.value && sanitizePrefix(els.prefix.value) !== els.prefix.value.trim()) {
     warnings.push('Characters that can’t be used in file names (/ : \\ * ? " < > |) are left out.');
   }
-  const lastNumber = s.start + items.length - 1;
+  const lastNumber = firstNumber + items.length - 1;
   const maxForDigits = 10 ** s.digits - 1;
   if (items.length && lastNumber > maxForDigits) {
     warnings.push(`Numbers above ${maxForDigits} use more than ${s.digits} digit${s.digits === 1 ? '' : 's'}, so Finder may sort them out of order.`);
@@ -830,7 +853,7 @@ function syncReorderMenu({ reposition = false, preserveFocus = false } = {}) {
   const total = state.order.length;
   if (els.tileReorderItem) {
     const fname = entry.fname.textContent;
-    const itemName = fname && !['Skipped', 'Waiting…', 'Not an image', 'Can’t load'].includes(fname)
+    const itemName = fname && !['Skipped', 'Saved', 'Waiting…', 'Not an image', 'Can’t load'].includes(fname)
       ? fname
       : (entry.title || entry.url);
     els.tileReorderItem.textContent = itemName
@@ -1074,6 +1097,7 @@ function setupReordering() {
     const anyIncluded = shown.some((e) => e.included && e.status !== 'not-image' && e.status !== 'error');
     for (const e of shown) {
       e.included = !anyIncluded;
+      if (e.included) e.saved = false;
       updateTile(e);
     }
     updateDerived();
@@ -1157,12 +1181,16 @@ function flushSettingsSave() {
 }
 
 function saveSettings({ defer = false } = {}) {
+  const prev = state.settings;
   state.settings = normalizeSettings({
     prefix: els.prefix.value,
     separator: els.separator.value,
     start: document.querySelector('input[name=start]:checked')?.value,
     digits: document.querySelector('input[name=digits]:checked')?.value,
   });
+  if (state.settings.prefix !== prev.prefix || state.settings.start !== prev.start) {
+    state.picksNumbering = null;
+  }
   if (defer) {
     scheduleDerived();
     scheduleSettingsSave();
@@ -1208,8 +1236,10 @@ async function chooseFolder() {
     const handle = await folder.pickFolder(state.folder);
     if (!handle) return null;
     state.folder = handle;
+    state.picksNumbering = null;
     await folder.saveFolder(handle);
     renderFolder();
+    updateDerived();
     return handle;
   } catch (err) {
     console.error(err);
@@ -1250,9 +1280,9 @@ function showProgress(done, total, text) {
   els.progressText.textContent = text;
 }
 
-function askConflict(conflicts, highest, folderName) {
+function askConflict(conflicts, highest, folderName, firstNumber = state.settings.start) {
   const s = state.settings;
-  const first = highest === null ? s.start : Math.max(s.start, highest + 1);
+  const first = highest === null ? firstNumber : Math.max(firstNumber, highest + 1);
   els.conflictText.textContent = conflicts.length === 1
     ? `This name already exists in “${folderName}”:`
     : `${conflicts.length} of these names already exist in “${folderName}”:`;
@@ -1320,7 +1350,7 @@ function tabLabel(entry) {
   return t.length > 90 ? `${t.slice(0, 87)}…` : t;
 }
 
-function showSummary({ saved, attempted, failures, skippedExisting, notImages, videos = 0, noun = 'image', folderName, cancelledMessage }) {
+function showSummary({ saved, attempted, failures, skippedExisting, notImages, videos = 0, unticked = 0, noun = 'image', folderName, cancelledMessage }) {
   if (cancelledMessage) {
     els.summaryTitle.textContent = 'Nothing saved';
     els.summaryText.textContent = cancelledMessage;
@@ -1329,6 +1359,9 @@ function showSummary({ saved, attempted, failures, skippedExisting, notImages, v
       ? `Saved ${saved} ${noun}${saved === 1 ? '' : 's'}`
       : `Saved ${saved} · Failed ${failures.length}`;
     const lines = [`${saved} of ${attempted} saved into “${folderName}”.`];
+    if (unticked) {
+      lines.push(unticked === 1 ? 'The saved item was unticked.' : 'Saved items were unticked.');
+    }
     if (failures.length) lines.push(`${failures.length} failed.`);
     if (skippedExisting) lines.push(`${skippedExisting} skipped because the name already existed.`);
     if (notImages) {
@@ -1384,11 +1417,12 @@ async function onDownload() {
       await Promise.all(waiting.map((e) => e.loading));
     }
 
-    const shown = state.order.map((id) => state.entries.get(id));
+    const shown = state.order.map((key) => ({ key, entry: state.entries.get(key) }));
     // Snapshot, so closing a tab mid-download cannot pull the bytes away.
     const items = shown
-      .filter((e) => e.included && e.status === 'ready')
-      .map((e) => ({
+      .filter(({ entry: e }) => e.included && e.status === 'ready')
+      .map(({ key, entry: e }) => ({
+        key,
         blob: e.blob, remoteUrl: e.remoteUrl, kind: e.kind === 'video' ? 'video' : 'image', fetchFile: e.fetchFile,
         audioUrl: e.audioUrl, fetchAudio: e.fetchAudio, size: e.size,
         ext: e.ext, title: e.title, url: e.url,
@@ -1396,11 +1430,11 @@ async function onDownload() {
         extMayChange: !e.blob && e.kind !== 'video',
       }));
     const failures = shown
-      .filter((e) => e.included && e.status === 'error')
-      .map((e) => ({ label: tabLabel(e), reason: e.reason || 'Could not load the image' }));
-    const notImages = shown.filter((e) => e.status === 'not-image').length;
+      .filter(({ entry: e }) => e.included && e.status === 'error')
+      .map(({ entry: e }) => ({ label: tabLabel(e), reason: e.reason || 'Could not load the image' }));
+    const notImages = shown.filter(({ entry: e }) => e.status === 'not-image').length;
     const videos = state.mode === 'vsco' ? state.vsco.videos : 0;
-    const summaryBase = { saved: 0, attempted: items.length + failures.length, failures, skippedExisting: 0, notImages, videos, noun: itemNoun(items), folderName: dir.name };
+    const summaryBase = { saved: 0, attempted: items.length + failures.length, failures, skippedExisting: 0, notImages, videos, unticked: 0, noun: itemNoun(items), folderName: dir.name };
 
     if (!items.length) {
       showSummary({ ...summaryBase, cancelledMessage: failures.length ? 'None of the selected images could be loaded.' : 'No images are ticked.' });
@@ -1417,22 +1451,25 @@ async function onDownload() {
       return;
     }
 
-    const names = planNames(items, state.settings);
+    const firstNumber = picksFirstNumber();
+    const names = planNames(items, state.settings, firstNumber);
     const conflicts = findConflicts(names, existing, items);
     let choice = 'overwrite';
     let highest;
     if (conflicts.length) {
       highest = highestNumber(existing, state.settings);
-      choice = await askConflict(conflicts, highest, dir.name);
+      choice = await askConflict(conflicts, highest, dir.name, firstNumber);
       if (choice === 'cancel') return;
     }
-    const plan = resolvePlan(items, state.settings, existing, choice, { highest });
+    const plan = resolvePlan(items, state.settings, existing, choice, { highest, firstNumber });
 
     let saved = 0;
+    let unticked = 0;
+    let maxWritten = null;
     let skippedExisting = 0;
     let fetched = 0;
     for (let i = 0; i < plan.length; i++) {
-      const { item, name, action } = plan[i];
+      const { item, name, number, action } = plan[i];
       if (action === 'skip') {
         skippedExisting++;
         continue;
@@ -1486,6 +1523,15 @@ async function onDownload() {
           },
         });
         saved++;
+        if (state.mode === 'picks') {
+          if (maxWritten === null || number > maxWritten) maxWritten = number;
+          const entry = state.entries.get(item.key);
+          if (entry) {
+            entry.included = false;
+            entry.saved = true;
+            unticked++;
+          }
+        }
       } catch (err) {
         console.error('Write failed', saveName, err);
         failures.push({ label: `${saveName} (${tabLabel(item)})`, reason: describeWriteError(err) });
@@ -1493,7 +1539,20 @@ async function onDownload() {
         idle?.done();
       }
     }
-    showSummary({ ...summaryBase, saved, failures, skippedExisting });
+    if (state.mode === 'picks' && maxWritten !== null) {
+      const prev = state.picksNumbering;
+      const sameKey = prev
+        && prev.folder === dir
+        && prev.prefix === state.settings.prefix
+        && prev.start === state.settings.start;
+      state.picksNumbering = {
+        folder: dir,
+        prefix: state.settings.prefix,
+        start: state.settings.start,
+        highWater: sameKey ? Math.max(prev.highWater, maxWritten) : maxWritten,
+      };
+    }
+    showSummary({ ...summaryBase, saved, failures, skippedExisting, unticked });
   } catch (err) {
     console.error(err);
     // No dialog follows this one, so it goes in the message line.
@@ -1839,7 +1898,8 @@ function currentLabels(nameOf = null) {
   if (state.mode !== 'picks') return labels;
   if (!nameOf) {
     const items = saveItems();
-    nameOf = new Map(items.map((e, i) => [e, state.settings.start + i]));
+    const firstNumber = picksFirstNumber();
+    nameOf = new Map(items.map((e, i) => [e, firstNumber + i]));
   }
   for (const key of state.picks) {
     const entry = state.entries.get(key);
@@ -1923,6 +1983,7 @@ const pickKey = (url) => `pick:${url}`;
 function enterPicks() {
   state.mode = 'picks';
   state.picks = [];
+  state.picksNumbering = null;
   state.customOrder = false;
   setNaturalOrder([]);
 }
@@ -1930,6 +1991,7 @@ function enterPicks() {
 function exitPicks() {
   for (const key of state.picks) forgetEntry(key);
   state.picks = [];
+  state.picksNumbering = null;
   state.mode = 'tabs';
   state.customOrder = false;
   state.order = [];

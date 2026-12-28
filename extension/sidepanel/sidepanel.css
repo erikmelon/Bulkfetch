@@ -1,6 +1,6 @@
 :root {
   color-scheme: light dark;
-  --color-success: #2e7d32;
+  --color-success: #256d29;
   --color-warning: #8a5000;
   --color-primary: #4f5d8c;
   --color-on-primary: #faf8ff;
@@ -443,6 +443,10 @@ button:disabled { cursor: default; }
 .tile.excluded .thumb img, .tile.excluded .thumb video { opacity: 0.35; filter: grayscale(1); }
 .tile.excluded .fname { color: var(--color-on-surface-variant); text-decoration: line-through; }
 
+.tile.saved { border-color: var(--color-success); }
+.tile.saved .thumb img, .tile.saved .thumb video { opacity: 0.6; filter: none; }
+.tile.saved .fname { color: var(--color-success); text-decoration: none; }
+
 .tile.loading .thumb::after {
   content: ""; width: 22px; height: 22px; border-radius: 50%;
   border: 3px solid var(--color-outline-variant); border-top-color: var(--color-primary);
@@ -620,4 +624,6 @@ dialog .secondary { background: var(--color-surface-container-highest); }
     forced-color-adjust: none; background: Highlight; color: HighlightText; border-color: Highlight; opacity: 1;
   }
   .picker-item-btn[aria-pressed="true"] .picker-check::after { border-color: HighlightText; }
+  .tile.saved { border-color: Highlight; }
+  .tile.saved .fname { color: CanvasText; text-decoration: none; }
 }

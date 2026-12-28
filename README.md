@@ -53,6 +53,7 @@ While the panel is open, **Alt+click** (⌥-click on a Mac) an image on a page t
 - **The page doesn't see the click.** An Alt+click doesn't follow links or count as a double-click, so collecting a photo never likes it. Normal clicks work as usual.
 - **Badges** on the page show each image's number in the save order, or – when it is unticked in the panel.
 - **The grid** shows the collected images in the order you clicked them. Ticking, reordering, the name settings, the folder and the existing-file prompt work as for tabs. **Clear and go back to tabs** ends collect mode.
+- **Saved items are unticked** and marked **Saved**, so you can collect more and press **Download** again. Items that failed or were skipped stay ticked. Numbering continues after the last saved number until you change the folder, the prefix or the start number, clear the collection or close the panel. Tick a saved item to save it again.
 - Collecting works in the active tab of the panel's window. Switching tabs keeps the collection and moves the collector to the new tab. Closing the panel removes it from every page it ran in.
 - The image is downloaded by the panel: directly, then with the browser's cookies, then from inside the page it came from. When the page is public, the panel refuses links and redirects to addresses on your own computer or private network.
 - **Third-party code:** joining picture and sound uses [Mediabunny](https://github.com/Vanilagy/mediabunny) 1.66.8 (MPL-2.0), unmodified in `extension/vendor/mediabunny` with its license and a note on where it came from.

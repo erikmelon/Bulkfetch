@@ -231,12 +231,15 @@ try {
   await sw.evaluate((u) => chrome.windows.create({ url: u, width: 500, height: 500, focused: false }), `${site()}/other?second`);
   const second = await (await browser.waitForTarget((x) => x.url().endsWith('/other?second'))).page();
   await tab.goto(`http://127.0.0.1:${PORT}/other`); // another site
-  await download({ numbering: true });
+  // Saving unticked both videos: tick them again. The numbering continues without a question.
+  await panel.click('#toggle-all');
+  await download();
   text = await summary();
   check('with its tab on another site, another tab of the video\'s site is used', /Saved 2 videos/.test(text), text);
   await second.close();
   await sleep(500);
-  await download({ numbering: true });
+  await panel.click('#toggle-all');
+  await download();
   text = await summary();
   check('with no tab of the site left, saving fails and says which site to open', /Saved 0 · Failed 2/.test(text) && (text.match(/www\.tt\.localhost/g) || []).length >= 2, text);
   files = await readFiles();

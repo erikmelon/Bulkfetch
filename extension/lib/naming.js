@@ -128,24 +128,35 @@ export function findConflicts(names, existingNames, items = []) {
 /**
  * Final write plan after the user's answer to the existing-files prompt.
  * @param {'overwrite'|'skip'|'continue'} choice
- * @param {{ highest?: number|null }} [options]
- * @returns {{item: any, name: string, action: 'write'|'skip'}[]}
+ * @param {{ highest?: number|null, firstNumber?: number }} [options]
+ * @returns {{item: any, name: string, number: number, action: 'write'|'skip'}[]}
  */
-export function resolvePlan(items, settings, existingNames, choice, { highest } = {}) {
+export function resolvePlan(items, settings, existingNames, choice, { highest, firstNumber = settings.start } = {}) {
   if (choice === 'continue') {
     const max = highest === undefined ? highestNumber(existingNames, settings) : highest;
-    const first = max === null ? settings.start : Math.max(settings.start, max + 1);
-    return planNames(items, settings, first).map((name, i) => ({ item: items[i], name, action: 'write' }));
+    const first = max === null ? firstNumber : Math.max(firstNumber, max + 1);
+    return planNames(items, settings, first).map((name, i) => ({
+      item: items[i],
+      name,
+      number: first + i,
+      action: 'write',
+    }));
   }
   if (choice === 'skip') {
     const existing = existingFinder(existingNames);
-    return planNames(items, settings).map((name, i) => ({
+    return planNames(items, settings, firstNumber).map((name, i) => ({
       item: items[i],
       name,
+      number: firstNumber + i,
       action: existing(name, items[i]).length ? 'skip' : 'write',
     }));
   }
-  return planNames(items, settings).map((name, i) => ({ item: items[i], name, action: 'write' }));
+  return planNames(items, settings, firstNumber).map((name, i) => ({
+    item: items[i],
+    name,
+    number: firstNumber + i,
+    action: 'write',
+  }));
 }
 
 /** "0:42", "1:05", "1:02:03"; '' when the duration is unknown. */
