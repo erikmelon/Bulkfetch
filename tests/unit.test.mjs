@@ -6833,6 +6833,44 @@ test('sidepanel: shared reorder popover moves tiles, enforces boundaries, handle
     const firstBtn = firstTile.querySelector('.num-button');
     assert.ok(firstBtn.classList.contains('numbered'), 'ticked ready tile has numbered class');
     assert.equal(firstTile.querySelector('.num').textContent, '1');
+    assert.equal(firstBtn.getAttribute('aria-label'), '1, change save order, House_01.png, position 1 of 3.');
+
+    // Start at 0 -> visible save number prefixes aria-label for every numbered tile (WCAG 2.5.3).
+    startRadios[1].checked = false;
+    startRadios[0].checked = true;
+    startRadios[0].dispatchEvent({ type: 'input' });
+    assert.deepEqual(
+      grid.children.map((t) => [t.querySelector('.num').textContent, t.querySelector('.num-button').getAttribute('aria-label')]),
+      [
+        ['0', '0, change save order, House_00.png, position 1 of 3.'],
+        ['1', '1, change save order, House_01.png, position 2 of 3.'],
+        ['2', '2, change save order, House_02.png, position 3 of 3.'],
+      ],
+      'Start at 0 prefixes each numbered .num-button aria-label with its visible .num text',
+    );
+    startRadios[0].checked = false;
+    startRadios[1].checked = true;
+    startRadios[1].dispatchEvent({ type: 'input' });
+
+    // Unticking tile 1 -> skipped tile omits number prefix, later tiles prefix with their shifted save number.
+    const firstCheckbox = firstTile.querySelector('input[type=checkbox]');
+    firstCheckbox.checked = false;
+    firstCheckbox.dispatchEvent({ type: 'change', target: firstCheckbox });
+    assert.equal(firstTile.querySelector('.num').textContent, '');
+    assert.equal(firstBtn.classList.contains('numbered'), false);
+    assert.equal(firstBtn.getAttribute('aria-label'), 'Change save order, Alpha, position 1 of 3.');
+    assert.equal(grid.children[1].querySelector('.num').textContent, '1');
+    assert.equal(
+      grid.children[1].querySelector('.num-button').getAttribute('aria-label'),
+      '1, change save order, House_01.png, position 2 of 3.',
+    );
+    assert.equal(grid.children[2].querySelector('.num').textContent, '2');
+    assert.equal(
+      grid.children[2].querySelector('.num-button').getAttribute('aria-label'),
+      '2, change save order, House_02.png, position 3 of 3.',
+    );
+    firstCheckbox.checked = true;
+    firstCheckbox.dispatchEvent({ type: 'change', target: firstCheckbox });
 
     // Open popover on slot 1 -> boundary buttons disabled, focus inside popover.
     grid.dispatchEvent({ type: 'click', target: firstBtn, preventDefault() {}, stopPropagation() {} });
