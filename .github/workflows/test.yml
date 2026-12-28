@@ -29,10 +29,8 @@ jobs:
       - run: node tools/check-guardrails.mjs
 
   # Lists the offline suites from the files, so a new one runs without a change here.
-  # Suites that record AAC sound (mp4a) run on macOS: Chrome on Linux can't encode it.
-  # On Intel, because jobs for the arm64 machines (macos-latest) can wait until they are cancelled.
-  # On macOS 15, because macos-26-intel machines sometimes freeze, even before the suite starts, and the
-  # log is lost: https://github.com/actions/runner-images/issues/15596. macOS 15 machines go away in November 2027.
+  # Suites that record AAC sound (mp4a) run on Windows: Chrome on Linux can't encode it.
+  # Not on macOS: jobs there were sometimes cancelled after 15 minutes without getting a machine.
   # Python and Pillow draw the test images, only for suites that mention fixtures outside the comment at the top.
   browser-suites:
     name: List browser suites
@@ -48,7 +46,7 @@ jobs:
         working-directory: tests/e2e
         run: |
           items=$(for suite in e2e.mjs *-offline.mjs; do
-            if grep -q mp4a "$suite"; then os=macos-15-intel; else os=ubuntu-latest; fi
+            if grep -q mp4a "$suite"; then os=windows-latest; else os=ubuntu-latest; fi
             if grep -q '^[^/].*fixtures' "$suite"; then fixtures=true; else fixtures=false; fi
             printf '{"suite":"%s","os":"%s","fixtures":%s},' "$suite" "$os" "$fixtures"
           done)
@@ -65,6 +63,7 @@ jobs:
         include: ${{ fromJSON(needs.browser-suites.outputs.suites) }}
     defaults:
       run:
+        shell: bash
         working-directory: tests/e2e
     steps:
       - uses: actions/checkout@v7
