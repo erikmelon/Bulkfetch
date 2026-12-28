@@ -7609,5 +7609,195 @@ test('sidepanel: Collection auto-unticks written items, continues high-water num
   }
 });
 
+// ------------------------------------------------------------ e2e offline suite runner
+import {
+  E2E_DIR,
+  EXPECTED_FIXTURES,
+  MAX_CONCURRENCY,
+  discoverSuites,
+  extractErrorSnippet,
+  filterSuites,
+  findMissingFixtures,
+  needsAac,
+  needsFixtures,
+  parseFailedChecks,
+  runPool,
+  summarizeResults,
+} from './e2e/run.mjs';
+
+test('e2e runner: discovers e2e.mjs and all *-offline.mjs suites, excluding vsco-live.mjs and helpers', () => {
+  const realSuites = discoverSuites(E2E_DIR);
+  assert.equal(realSuites[0], 'e2e.mjs');
+  assert.equal(realSuites.length, 10);
+  assert.ok(realSuites.includes('panel-offline.mjs'));
+  assert.ok(realSuites.includes('collect-streamed-offline.mjs'));
+  assert.ok(realSuites.includes('collect-tabfetch-offline.mjs'));
+  assert.ok(!realSuites.includes('vsco-live.mjs'));
+  assert.ok(!realSuites.includes('run.mjs'));
+  assert.ok(!realSuites.includes('harness.mjs'));
+  assert.ok(!realSuites.includes('chrome.mjs'));
+
+  const dir = mkdtempSync(path.join(tmpdir(), 'bulkfetch-runner-discover-'));
+  try {
+    writeFileSync(path.join(dir, 'z-offline.mjs'), '');
+    writeFileSync(path.join(dir, 'a-offline.mjs'), '');
+    writeFileSync(path.join(dir, 'e2e.mjs'), '');
+    writeFileSync(path.join(dir, 'vsco-live.mjs'), '');
+    writeFileSync(path.join(dir, 'helper.mjs'), '');
+    mkdirSync(path.join(dir, 'dir-offline.mjs'));
+    assert.deepEqual(discoverSuites(dir), ['e2e.mjs', 'a-offline.mjs', 'z-offline.mjs']);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('e2e runner: filters suites case-insensitively and returns empty array when nothing matches', () => {
+  const suites = ['e2e.mjs', 'collect-offline.mjs', 'panel-offline.mjs', 'vsco-offline.mjs'];
+  assert.deepEqual(filterSuites(suites, []), suites);
+  assert.deepEqual(filterSuites(suites, ['PANEL', 'vsco']), ['panel-offline.mjs', 'vsco-offline.mjs']);
+  assert.deepEqual(filterSuites(suites, ['collect']), ['collect-offline.mjs']);
+  assert.deepEqual(filterSuites(suites, ['nonexistent']), []);
+});
+
+test('e2e runner: detects fixture and AAC requirements accurately across all offline suites', () => {
+  const suites = discoverSuites(E2E_DIR);
+  const withFixtures = suites.filter((s) => needsFixtures(readFileSync(path.join(E2E_DIR, s), 'utf8')));
+  const withAac = suites.filter((s) => needsAac(readFileSync(path.join(E2E_DIR, s), 'utf8')));
+
+  assert.deepEqual(withFixtures, [
+    'e2e.mjs',
+    'collect-private-offline.mjs',
+    'collect-video-offline.mjs',
+    'video-tabs-offline.mjs',
+    'vsco-offline.mjs',
+  ]);
+  assert.equal(needsFixtures('// no fixtures are needed\nconst x = 1;'), false);
+  assert.equal(needsFixtures('  // still a comment about fixtures\n'), false);
+  assert.equal(needsFixtures("const FIX = path.join(E2E_DIR, 'fixtures');"), true);
+
+  assert.deepEqual(withAac, [
+    'collect-streamed-offline.mjs',
+    'collect-tabfetch-offline.mjs',
+  ]);
+  assert.equal(needsAac("const t = 'audio/mp4;codecs=mp4a.40.2';"), true);
+  assert.equal(needsAac("const t = 'video/webm;codecs=vp9';"), false);
+});
+
+test('e2e runner: findMissingFixtures detects missing folder, partial fixtures, and complete fixtures', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'bulkfetch-runner-fixtures-'));
+  try {
+    const missingDir = path.join(dir, 'fixtures');
+    assert.deepEqual(findMissingFixtures(missingDir), EXPECTED_FIXTURES);
+
+    mkdirSync(missingDir);
+    for (const name of EXPECTED_FIXTURES.slice(0, -2)) {
+      writeFileSync(path.join(missingDir, name), 'x');
+    }
+    assert.deepEqual(findMissingFixtures(missingDir), EXPECTED_FIXTURES.slice(-2));
+
+    for (const name of EXPECTED_FIXTURES.slice(-2)) {
+      writeFileSync(path.join(missingDir, name), 'x');
+    }
+    assert.deepEqual(findMissingFixtures(missingDir), []);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('e2e runner: parses FAIL lines and includes exit code and error output when a suite crashes without FAIL lines', () => {
+  const stdout = [
+    'Testing Chrome/140.0.0.0 (/usr/bin/google-chrome)',
+    'PASS  loads gallery',
+    'FAIL  saves full size  — expected 1080x1350, got 640x480',
+    ' FAIL   checks badge color  — wrong fill',
+    '',
+    '2 check(s) failed',
+  ].join('\n');
+  assert.deepEqual(parseFailedChecks(stdout), [
+    'saves full size  — expected 1080x1350, got 640x480',
+    'checks badge color  — wrong fill',
+  ]);
+
+  assert.deepEqual(
+    extractErrorSnippet('No Chrome found. Set CHROME_PATH to the Chrome executable.\n', ''),
+    ['No Chrome found. Set CHROME_PATH to the Chrome executable.'],
+  );
+
+  const summary = summarizeResults([
+    { suite: 'e2e.mjs', status: 'passed' },
+    {
+      suite: 'vsco-offline.mjs',
+      status: 'failed',
+      exitCode: 1,
+      failedChecks: ['saves full size  — expected 1080x1350, got 640x480'],
+      errorLines: [],
+    },
+    {
+      suite: 'panel-offline.mjs',
+      status: 'failed',
+      exitCode: 2,
+      failedChecks: [],
+      errorLines: ['No Chrome found. Set CHROME_PATH to the Chrome executable.'],
+    },
+  ]);
+  assert.equal(summary.passed, 1);
+  assert.equal(summary.failed, 2);
+  assert.equal(summary.notRun, 0);
+  assert.equal(summary.exitCode, 1);
+  assert.match(summary.text, /PASS\s+e2e\.mjs/);
+  assert.match(summary.text, /FAIL\s+vsco-offline\.mjs \(exit code 1\)/);
+  assert.match(summary.text, /saves full size/);
+  assert.match(summary.text, /FAIL\s+panel-offline\.mjs \(exit code 2\)/);
+  assert.match(summary.text, /No Chrome found/);
+});
+
+test('e2e runner: handles not-run suites for both 0-ran (exits non-zero) and partial-ran (exits 0)', () => {
+  // Case (a): none of the selected suites ran -> exits non-zero.
+  const noneRan = summarizeResults([
+    { suite: 'collect-streamed-offline.mjs', status: 'not run', reason: 'Chrome cannot record AAC' },
+    { suite: 'collect-tabfetch-offline.mjs', status: 'not run', reason: 'Chrome cannot record AAC' },
+  ]);
+  assert.equal(noneRan.passed, 0);
+  assert.equal(noneRan.failed, 0);
+  assert.equal(noneRan.notRun, 2);
+  assert.equal(noneRan.ran, 0);
+  assert.equal(noneRan.exitCode, 1);
+  assert.match(noneRan.text, /NOT RUN\s+collect-streamed-offline\.mjs — Chrome cannot record AAC/);
+  assert.match(noneRan.text, /NOT RUN\s+collect-tabfetch-offline\.mjs — Chrome cannot record AAC/);
+  assert.match(noneRan.text, /0 passed, 0 failed, 2 not run/);
+  assert.match(noneRan.text, /Not every suite ran/);
+
+  // Case (b): some suites ran and passed while others were not run -> exits 0, does not count not-run as passed, states clearly not every suite ran.
+  const partialRan = summarizeResults([
+    { suite: 'panel-offline.mjs', status: 'passed' },
+    { suite: 'collect-offline.mjs', status: 'passed' },
+    { suite: 'collect-streamed-offline.mjs', status: 'not run', reason: 'Chrome cannot record AAC' },
+  ]);
+  assert.equal(partialRan.passed, 2);
+  assert.equal(partialRan.failed, 0);
+  assert.equal(partialRan.notRun, 1);
+  assert.equal(partialRan.ran, 2);
+  assert.equal(partialRan.exitCode, 0);
+  assert.match(partialRan.text, /2 passed, 0 failed, 1 not run/);
+  assert.match(partialRan.text, /Not every suite ran \(1 not run\)/);
+});
+
+test('e2e runner: runPool enforces concurrency cap of 3 and preserves input order', async () => {
+  assert.equal(MAX_CONCURRENCY, 3);
+  let active = 0;
+  let peak = 0;
+  const items = [1, 2, 3, 4, 5, 6, 7];
+  const out = await runPool(items, MAX_CONCURRENCY, async (n) => {
+    active += 1;
+    peak = Math.max(peak, active);
+    await new Promise((r) => setTimeout(r, (8 - n) * 5));
+    active -= 1;
+    return n * 10;
+  });
+  assert.ok(peak <= 3, `expected peak concurrency <= 3, got ${peak}`);
+  assert.equal(peak, 3);
+  assert.deepEqual(out, [10, 20, 30, 40, 50, 60, 70]);
+});
+
 
 
