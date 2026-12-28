@@ -384,9 +384,42 @@ try {
     check(`[new] counts line is whole at ${width} px, in one bar with "Reset order"`, fit.reset && fit.sameBar && fit.whole, `${JSON.stringify(fit)} ${await text('#counts')}`);
   }
   await size(360);
-  await panel.click('#reset-order');
+  await panel.focus('#reset-order');
+  await panel.keyboard.press('Enter');
   const resetAnnouncement = await politeAnnouncement();
+  const afterReset = await panel.evaluate(() => ({
+    resetHidden: document.querySelector('#reset-order').hidden,
+    activeId: document.activeElement?.id || null,
+  }));
   check('[new] Reset order is announced', resetAnnouncement === 'Order reset.', JSON.stringify(resetAnnouncement));
+  check('[new] Reset order via keyboard hides itself and moves focus to #toggle-all',
+    afterReset.resetHidden && afterReset.activeId === 'toggle-all',
+    JSON.stringify(afterReset));
+
+  await checkSteps('[new] holding Enter on Reset order does not press #toggle-all as well', async () => {
+    const ticked = () => panel.$$eval('#grid input[type=checkbox]:checked', (els) => els.length);
+    await panel.focus('#grid .tile:nth-child(1) input[type=checkbox]');
+    await panel.keyboard.down('Alt');
+    await panel.keyboard.press('ArrowRight');
+    await panel.keyboard.up('Alt');
+    await nextFrame();
+    const before = await ticked();
+    await panel.focus('#reset-order');
+    // A second down without an up is what a held key sends.
+    await panel.keyboard.down('Enter');
+    await panel.keyboard.down('Enter');
+    await panel.keyboard.up('Enter');
+    await nextFrame();
+    const after = await ticked();
+    const resetHidden = await panel.$eval('#reset-order', (e) => e.hidden);
+    const activeId = await panel.evaluate(() => document.activeElement?.id);
+    // Leave every item ticked for the checks that follow, even when this one fails.
+    if (after === 0) await panel.click('#toggle-all');
+    return {
+      ok: before === 12 && after === before && resetHidden && activeId === 'toggle-all',
+      detail: JSON.stringify({ before, after, resetHidden, activeId }),
+    };
+  });
 
   await panel.focus('#grid .tile:nth-child(1) input[type=checkbox]');
   await panel.keyboard.down('Alt');
