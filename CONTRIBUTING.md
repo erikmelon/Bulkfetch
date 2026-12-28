@@ -45,7 +45,7 @@ node tools/check-guardrails.mjs
 
 - `npm test` runs `node --test tests/unit.test.mjs` and is required to pass before merging.
 - **Bug fixes must include a regression test** that fails without the fix and passes with it.
-- When browser behavior changes, run the matching offline end-to-end test in `tests/e2e/` (see `README.md` for setup) and state in your pull request which tests you ran.
+- When browser behavior changes, run `npm test` in `tests/e2e`, which runs every offline suite (see `README.md` for setup), and state the result in your pull request.
 
 ## Changelog
 

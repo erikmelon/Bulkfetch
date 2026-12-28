@@ -8,11 +8,11 @@
 
 ## Tests run
 
-<!-- List the commands you ran and their results (including any offline E2E tests in tests/e2e/ if browser behavior changed). -->
+<!-- List the commands you ran and their results (including the offline suites in tests/e2e/ if browser behavior changed, and any that could not run). -->
 
 - [ ] `npm test` (`node --test tests/unit.test.mjs`)
 - [ ] `node tools/check-guardrails.mjs`
-- [ ] Matching offline E2E test(s) in `tests/e2e/` (if browser behavior changed): `...`
+- [ ] `npm test` in `tests/e2e`, which runs every offline suite (if browser behavior changed): `...`
 
 ## Checklist
 
