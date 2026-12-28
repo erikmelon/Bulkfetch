@@ -70,12 +70,16 @@ export function parseFailedChecks(output) {
   return failed;
 }
 
-/** Extract a concise error snippet from stderr (or stdout if stderr is empty) for non-zero exits without FAIL lines. */
+/**
+ * Extract a concise error snippet from stderr (or stdout if stderr is empty) for non-zero exits without FAIL lines.
+ * Starts at the error message, because a long stack trace follows it.
+ */
 export function extractErrorSnippet(stderr, stdout = '', maxLines = 8) {
   const source = String(stderr || '').trim() || String(stdout || '').trim();
   if (!source) return [];
   const lines = source.split(/\r?\n/).map((line) => line.trimEnd()).filter(Boolean);
-  return lines.slice(-maxLines);
+  const message = lines.findIndex((line) => /^(Uncaught )?[A-Za-z]*Error\b.*:/.test(line));
+  return message === -1 ? lines.slice(-maxLines) : lines.slice(message, message + maxLines);
 }
 
 /** Run `worker` over `items` with at most `limit` concurrent invocations, preserving input order. */
