@@ -564,6 +564,46 @@ try {
     return { ok, detail: JSON.stringify({ before, firstKey }) };
   });
 
+  await checkSteps('[new] numbered .num-button aria-label starts with visible .num text under Start at 0 and after unticking tile 1', async () => {
+    const inspectLabels = () => panel.evaluate(() => {
+      const numbered = [...document.querySelectorAll('#grid .num-button.numbered')];
+      const mismatches = numbered
+        .map((btn) => ({ num: btn.querySelector('.num').textContent.trim(), label: btn.getAttribute('aria-label') || '' }))
+        .filter(({ num, label }) => !num || !label.startsWith(`${num}, `));
+      const unnumbered = [...document.querySelectorAll('#grid .num-button:not(.numbered)')]
+        .map((btn) => ({ num: btn.querySelector('.num').textContent.trim(), label: btn.getAttribute('aria-label') || '' }));
+      return { numberedCount: numbered.length, mismatches, unnumbered };
+    });
+
+    await panel.click('#numbering-button');
+    await panel.click('input[name=start][value="0"]');
+    await closeMenus();
+    await nextFrame();
+    const startAt0 = await inspectLabels();
+
+    await panel.click('#grid .tile:nth-child(1) input[type=checkbox]');
+    await nextFrame();
+    const startAt0Unticked = await inspectLabels();
+
+    await panel.click('#numbering-button');
+    await panel.click('input[name=start][value="1"]');
+    await closeMenus();
+    await nextFrame();
+    const startAt1Unticked = await inspectLabels();
+
+    await panel.click('#grid .tile:nth-child(1) input[type=checkbox]');
+    await nextFrame();
+
+    const ok = startAt0.numberedCount === 12 && startAt0.mismatches.length === 0 && startAt0.unnumbered.length === 0
+      && startAt0Unticked.numberedCount === 11 && startAt0Unticked.mismatches.length === 0
+      && startAt0Unticked.unnumbered.length === 1 && startAt0Unticked.unnumbered[0].num === ''
+      && startAt0Unticked.unnumbered[0].label.startsWith('Change save order, ')
+      && startAt1Unticked.numberedCount === 11 && startAt1Unticked.mismatches.length === 0
+      && startAt1Unticked.unnumbered.length === 1 && startAt1Unticked.unnumbered[0].num === ''
+      && startAt1Unticked.unnumbered[0].label.startsWith('Change save order, ');
+    return { ok, detail: JSON.stringify({ startAt0, startAt0Unticked, startAt1Unticked }) };
+  });
+
   await checkSteps('[new] .num-button and #tile-reorder-menu controls meet 24x24px target size across 2, 3, and 4 columns', async () => {
     const results = {};
     for (const width of [380, 460, 700]) {

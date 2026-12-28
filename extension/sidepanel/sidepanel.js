@@ -493,11 +493,12 @@ function renderGrid({ deferDerived = false } = {}) {
 
 function updateNumButtonLabel(entry, index, total) {
   if (!entry.numButton) return;
+  const numText = (entry.num?.textContent || '').trim();
   const fname = entry.fname.textContent;
   const name = fname && !['Skipped', 'Waiting…', 'Not an image', 'Can’t load'].includes(fname)
     ? fname
     : (entry.title || entry.url);
-  const parts = ['Change save order'];
+  const parts = numText ? [numText, 'change save order'] : ['Change save order'];
   if (name) parts.push(name);
   if (total > 0) parts.push(`position ${index + 1} of ${total}`);
   const label = `${parts.join(', ')}.`;
