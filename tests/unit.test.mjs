@@ -6698,7 +6698,7 @@ test('sidepanel: shared reorder popover moves tiles, enforces boundaries, handle
     'counts', 'source', 'use-all', 'use-all-label', 'grid-section', 'grid', 'empty',
     'tile-reorder-menu', 'tile-reorder-item', 'reorder-earlier', 'reorder-later',
     'reorder-first', 'reorder-last', 'reorder-position',
-    'toggle-all', 'reset-order', 'prefix', 'separator', 'name-preview', 'name-warning',
+    'toggle-all', 'reset-order', 'help-button', 'prefix', 'separator', 'name-preview', 'name-warning',
     'folder-name', 'folder-hint', 'choose-folder', 'numbering-button', 'numbering',
     'actions', 'download', 'progress', 'progress-bar', 'progress-fill', 'progress-text',
     'conflict-dialog', 'conflict-text', 'conflict-list', 'conflict-continue',
@@ -6790,7 +6790,10 @@ test('sidepanel: shared reorder popover moves tiles, enforces boundaries, handle
     }));
     setGlobal('requestAnimationFrame', (cb) => setTimeout(cb, 0));
     setGlobal('cancelAnimationFrame', (id) => clearTimeout(id));
-    setGlobal('fetch', async () => new Response(pngBytes, { status: 200, headers: { 'content-type': 'image/png' } }));
+    let fetchMode = 'png';
+    setGlobal('fetch', async () => (fetchMode === 'png'
+      ? new Response(pngBytes, { status: 200, headers: { 'content-type': 'image/png' } })
+      : new Response('<html>not an image</html>', { status: 200, headers: { 'content-type': 'text/html' } })));
     setGlobal('chrome', {
       windows: { getCurrent: async () => ({ id: 1 }) },
       storage: {
@@ -6917,6 +6920,25 @@ test('sidepanel: shared reorder popover moves tiles, enforces boundaries, handle
     assert.equal(menu.matches(':popover-open'), false);
     assert.equal(activeEl, firstBtn, 'closing popover on Escape restores focus to triggering .num-button');
 
+    // Activating Reset order while focused moves focus to #toggle-all and announces reset.
+    grid.dispatchEvent({ type: 'keydown', target: firstBtn, altKey: true, key: 'ArrowRight', preventDefault() {} });
+    assert.equal(byId.get('reset-order').hidden, false, 'Reset order visible after Alt+ArrowRight');
+    announcements.length = 0;
+    byId.get('reset-order').focus();
+    byId.get('reset-order').click();
+    await sleepMs(20);
+    assert.equal(byId.get('reset-order').hidden, true, 'Reset order hides itself after activation');
+    assert.equal(activeEl, byId.get('toggle-all'), 'Reset order moves focus to #toggle-all when visible');
+    assert.deepEqual(announcements, ['Order reset.'], 'Reset order announces once');
+
+    // Programmatic click on Reset order when another control has focus does not steal focus.
+    grid.dispatchEvent({ type: 'keydown', target: firstBtn, altKey: true, key: 'ArrowRight', preventDefault() {} });
+    assert.equal(byId.get('reset-order').hidden, false);
+    byId.get('prefix').focus();
+    byId.get('reset-order').click();
+    assert.equal(byId.get('reset-order').hidden, true);
+    assert.equal(activeEl, byId.get('prefix'), 'programmatic Reset order click preserves existing focus');
+
     // Single-item grid disables all popover controls.
     currentTabs = [currentTabs[0]];
     onHighlighted({ windowId: 1 });
@@ -6928,6 +6950,24 @@ test('sidepanel: shared reorder popover moves tiles, enforces boundaries, handle
       assert.equal(byId.get(id).disabled, true, `${id} disabled in single-item grid`);
     }
     menu.hidePopover();
+
+    // When all tiles are non-toggleable (#toggle-all hidden), Reset order falls back to #help-button.
+    fetchMode = 'html';
+    currentTabs = [
+      { id: 4, windowId: 1, index: 0, highlighted: true, active: true, status: 'complete', url: 'https://cdn.example/page-a', title: 'Page A' },
+      { id: 5, windowId: 1, index: 1, highlighted: true, active: false, status: 'complete', url: 'https://cdn.example/page-b', title: 'Page B' },
+    ];
+    onHighlighted({ windowId: 1 });
+    await sleepMs(180);
+    assert.equal(grid.children.length, 2);
+    assert.equal(byId.get('toggle-all').hidden, true, '#toggle-all hidden when no tiles are toggleable');
+    const nonImgBtn = grid.children[0].querySelector('.num-button');
+    grid.dispatchEvent({ type: 'keydown', target: nonImgBtn, altKey: true, key: 'ArrowRight', preventDefault() {} });
+    assert.equal(byId.get('reset-order').hidden, false, 'Reset order visible after reordering non-image tiles');
+    byId.get('reset-order').focus();
+    byId.get('reset-order').click();
+    assert.equal(byId.get('reset-order').hidden, true);
+    assert.equal(activeEl, byId.get('help-button'), 'Reset order falls back to #help-button when #toggle-all is hidden');
   } finally {
     for (const [key, desc] of savedGlobals.entries()) {
       if (desc) Object.defineProperty(globalThis, key, desc);

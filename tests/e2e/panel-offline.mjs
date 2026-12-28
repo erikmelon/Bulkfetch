@@ -384,9 +384,17 @@ try {
     check(`[new] counts line is whole at ${width} px, in one bar with "Reset order"`, fit.reset && fit.sameBar && fit.whole, `${JSON.stringify(fit)} ${await text('#counts')}`);
   }
   await size(360);
-  await panel.click('#reset-order');
+  await panel.focus('#reset-order');
+  await panel.keyboard.press('Enter');
   const resetAnnouncement = await politeAnnouncement();
+  const afterReset = await panel.evaluate(() => ({
+    resetHidden: document.querySelector('#reset-order').hidden,
+    activeId: document.activeElement?.id || null,
+  }));
   check('[new] Reset order is announced', resetAnnouncement === 'Order reset.', JSON.stringify(resetAnnouncement));
+  check('[new] Reset order via keyboard hides itself and moves focus to #toggle-all',
+    afterReset.resetHidden && afterReset.activeId === 'toggle-all',
+    JSON.stringify(afterReset));
 
   await panel.focus('#grid .tile:nth-child(1) input[type=checkbox]');
   await panel.keyboard.down('Alt');

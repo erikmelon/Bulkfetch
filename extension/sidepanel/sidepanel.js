@@ -51,6 +51,7 @@ const els = {
   reorderPosition: $('reorder-position'),
   toggleAll: $('toggle-all'),
   resetOrder: $('reset-order'),
+  helpButton: $('help-button'),
   prefix: $('prefix'),
   separator: $('separator'),
   namePreview: $('name-preview'),
@@ -1049,9 +1050,16 @@ function setupReordering() {
   addEventListener('resize', repositionOpenReorderMenu);
 
   els.resetOrder.addEventListener('click', () => {
+    const hadFocus = document.activeElement === els.resetOrder;
     state.customOrder = false;
     state.order = [...state.tabStripOrder];
     renderGrid();
+    if (hadFocus) {
+      const focusTarget = (!els.toggleAll.hidden && !els.toggleAll.disabled && els.toggleAll)
+        || (els.helpButton && !els.helpButton.hidden && !els.helpButton.disabled && els.helpButton)
+        || tileFocusTarget(state.entries.get(state.order[0]));
+      focusTarget?.focus?.();
+    }
     announcer.announce('Order reset.', 'polite');
   });
 

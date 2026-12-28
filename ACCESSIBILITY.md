@@ -41,7 +41,6 @@ This page is about the extension: its side panel, and what it draws on a web pag
 ## Known limits
 
 - **Not tested with a screen reader.** We check the names, roles and messages that Chrome passes on, not how NVDA, JAWS, VoiceOver or Narrator read them. Reports are very welcome.
-- **Reset order** disappears when you use it, and the focus isn't moved to another control. The next Tab goes to the button after it.
 - **Pick from page** shows at most 60 items at a time, those in view first. It leaves out images smaller than 16 × 16 pixels, and on very long pages it can miss background images.
 - **Tab by tab:** going past a long list in **Pick from page** takes one press for each item.
 - The panel is only in English.
