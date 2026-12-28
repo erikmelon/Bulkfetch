@@ -1063,6 +1063,12 @@ function setupReordering() {
     announcer.announce('Order reset.', 'polite');
   });
 
+  // Reset order moves the focus here while Enter may still be down. Without this,
+  // the repeated key press would untick every item.
+  els.toggleAll.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && e.repeat) e.preventDefault();
+  });
+
   els.toggleAll.addEventListener('click', () => {
     const shown = state.order.map((id) => state.entries.get(id));
     const anyIncluded = shown.some((e) => e.included && e.status !== 'not-image' && e.status !== 'error');
