@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.13.0 — 2026-12-29
+
+- **New: saved items are unticked for you.** After you save a collection, the saved items are unticked and labeled **Saved**, so you can keep collecting and save only what's new. Items that failed or were skipped stay ticked. New items continue the numbering from the last saved one, and Bulkfetch still asks before it replaces a file.
+- **Keyboard:** when a button you just used goes away, the focus now moves to one nearby instead of being lost. This covers **Reset order**, clearing a collection, starting, stopping and leaving a VSCO gallery, and closing the summary after a save. Holding Enter doesn't press the next button as well.
+- **Voice control:** saying the number shown under an item to open its save order menu now also works when the numbering starts at 0 or an earlier item is unticked.
+- **Fixed: website errors listed under Bulkfetch.** When a website's own security rules block one of its requests, Chrome no longer lists the error under Bulkfetch, and the website is told about it as usual.
+- No new permissions.
+- **Tests:** `panel-offline.mjs` now has 74 checks, `collect-offline.mjs` 47 and `collect-streamed-offline.mjs` 42. A new command runs every offline browser suite, and there are 178 unit tests.
+
 ## 1.12.0 — 2026-12-27
 
 - **New: change the order without dragging.** Click an item's number in the panel to open a menu. There you can move the item earlier, later, first or last, or choose its position. The menu also works with the keyboard.
