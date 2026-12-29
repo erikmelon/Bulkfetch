@@ -1070,9 +1070,9 @@ try {
 
     await panel.focus('#picks-clear');
     await panel.keyboard.down('Enter');
-    await panel.keyboard.down('Enter');
-    await panel.keyboard.up('Enter');
     await panel.waitForFunction(() => document.querySelector('#picks').hidden && document.activeElement?.id === 'page-picker-toggle', { timeout: 5000 });
+    await panel.keyboard.down('Enter'); // the repeat reaches the button that got the focus
+    await panel.keyboard.up('Enter');
     const announcement = await politeAnnouncement();
     const res = await panel.evaluate(() => ({
       picksHidden: document.querySelector('#picks').hidden,
@@ -1145,7 +1145,8 @@ try {
         return window.__origTabsGet(id);
       };
       chrome.scripting.executeScript = async (opts) => {
-        if (opts?.func) {
+        // Only the gallery read waits: a tab preview loading at the same time must not replace its resolve.
+        if (opts?.func?.name === 'tabReadStateScript') {
           return await new Promise((resolve) => { window.__releaseVsco = resolve; });
         }
         return [];
@@ -1158,13 +1159,18 @@ try {
         && !document.querySelector('#vsco-collect').disabled, { timeout: 10000 });
 
       // #vsco-collect -> #vsco-cancel via held Enter (must not immediately cancel).
+      await panel.evaluate(() => {
+        window.__cancelClicks = 0;
+        document.querySelector('#vsco-cancel').addEventListener('click', () => { window.__cancelClicks++; });
+      });
       await panel.focus('#vsco-collect');
       await panel.keyboard.down('Enter');
-      await panel.keyboard.down('Enter');
-      await panel.keyboard.up('Enter');
       await panel.waitForFunction(() => document.querySelector('#vsco-collect').hidden
-        && !document.querySelector('#vsco-cancel').hidden, { timeout: 5000 });
+        && document.activeElement?.id === 'vsco-cancel', { timeout: 5000 });
+      await panel.keyboard.down('Enter'); // the repeat reaches the button that got the focus
+      await panel.keyboard.up('Enter');
       const onCancel = await panel.evaluate(() => ({
+        cancelClicks: window.__cancelClicks,
         activeTag: document.activeElement?.tagName,
         activeId: document.activeElement?.id || null,
       }));
@@ -1209,7 +1215,7 @@ try {
         activeId: document.activeElement?.id || null,
       }));
 
-      const ok = onCancel.activeTag !== 'BODY' && onCancel.activeId === 'vsco-cancel'
+      const ok = onCancel.activeTag !== 'BODY' && onCancel.activeId === 'vsco-cancel' && onCancel.cancelClicks === 0
         && backToCollect.activeTag !== 'BODY' && backToCollect.activeId === 'vsco-collect' && !backToCollect.exitHidden
         && !afterExitVisible.vscoHidden && afterExitVisible.activeTag !== 'BODY' && afterExitVisible.activeId === 'vsco-collect'
         && afterExitHidden.vscoHidden && afterExitHidden.activeTag !== 'BODY' && Boolean(afterExitHidden.activeId);
