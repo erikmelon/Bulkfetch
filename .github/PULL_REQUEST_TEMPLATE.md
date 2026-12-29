@@ -17,7 +17,7 @@
 ## Checklist
 
 - [ ] **Single-topic scope:** Changes are small, focused on one topic, and avoid unrelated edits.
-- [ ] **Regression test:** Added a regression test if this is a bug fix.
+- [ ] **Regression test:** If this is a bug fix, added a test and saw it fail with each part of the fix removed. Parts removed: `...`
 - [ ] **Changelog:** Wrote the entry above (or "None"), and left `CHANGELOG.md` and the version in `extension/manifest.json` unchanged unless this is a release.
 - [ ] **Privacy & security hygiene:** Uses only made-up accounts, IDs, and links; contains no personal OS paths, credentials, tokens, or unfixed exploit steps.
 - [ ] **Permissions & vendor limits:** Adds no new permissions in `extension/manifest.json` without owner approval and leaves `extension/vendor/` unmodified.
