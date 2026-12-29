@@ -7807,5 +7807,529 @@ test('e2e runner: runPool enforces concurrency cap of 3 and preserves input orde
   assert.deepEqual(out, [10, 20, 30, 40, 50, 60, 70]);
 });
 
+test('sidepanel: restores keyboard focus when controls hide or disable and guards held Enter', async () => {
+  const savedGlobals = new Map();
+  const setGlobal = (key, value) => {
+    savedGlobals.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
+    Object.defineProperty(globalThis, key, { value, writable: true, configurable: true });
+  };
+
+  class MockClassList {
+    constructor() { this.set = new Set(); }
+    add(...xs) { for (const x of xs) this.set.add(x); }
+    remove(...xs) { for (const x of xs) this.set.delete(x); }
+    toggle(x, force) {
+      if (force === undefined) {
+        if (this.set.has(x)) { this.set.delete(x); return false; }
+        this.set.add(x); return true;
+      }
+      if (force) this.set.add(x); else this.set.delete(x);
+      return Boolean(force);
+    }
+    contains(x) { return this.set.has(x); }
+  }
+
+  let activeEl = null;
+  class MockEl {
+    constructor(tag = 'div', id = '') {
+      this.tagName = tag.toUpperCase();
+      this.id = id;
+      this.children = [];
+      this.parentElement = null;
+      this.parentNode = null;
+      this.dataset = {};
+      this.attrs = new Map();
+      this.style = { setProperty() {}, removeProperty() {} };
+      this.classList = new MockClassList();
+      this.listeners = new Map();
+      this.hidden = false;
+      this.disabled = false;
+      this.checked = false;
+      this.value = '';
+      this.textContent = '';
+      this.open = false;
+      this.returnValue = '';
+      this.offsetHeight = 100;
+      this.scrollHeight = 100;
+      this.clientHeight = 100;
+    }
+    append(...nodes) {
+      for (const n of nodes) {
+        if (!n) continue;
+        this.children.push(n);
+        n.parentNode = this;
+        n.parentElement = this;
+      }
+    }
+    insertBefore(node, ref) {
+      if (!node) return node;
+      const existingIdx = this.children.indexOf(node);
+      if (existingIdx !== -1) this.children.splice(existingIdx, 1);
+      node.parentNode = this;
+      node.parentElement = this;
+      if (!ref) {
+        this.children.push(node);
+      } else {
+        const idx = this.children.indexOf(ref);
+        if (idx === -1) this.children.push(node);
+        else this.children.splice(idx, 0, node);
+      }
+      return node;
+    }
+    replaceChildren(...nodes) {
+      this.children = [];
+      this.append(...nodes);
+    }
+    remove() {
+      if (this.parentNode?.children) {
+        this.parentNode.children = this.parentNode.children.filter((c) => c !== this);
+      }
+      this.parentNode = null;
+      this.parentElement = null;
+    }
+    setAttribute(k, v) { this.attrs.set(k, String(v)); }
+    getAttribute(k) { return this.attrs.has(k) ? this.attrs.get(k) : null; }
+    hasAttribute(k) { return this.attrs.has(k); }
+    removeAttribute(k) { this.attrs.delete(k); }
+    addEventListener(type, fn, opts) {
+      if (!this.listeners.has(type)) this.listeners.set(type, []);
+      this.listeners.get(type).push({ fn, once: Boolean(opts?.once) });
+    }
+    dispatchEvent(event) {
+      const list = [...(this.listeners.get(event.type) || [])];
+      if (!event.target) event.target = this;
+      for (const item of list) {
+        if (item.once) {
+          this.listeners.set(event.type, (this.listeners.get(event.type) || []).filter((x) => x !== item));
+        }
+        item.fn(event);
+      }
+    }
+    click() {
+      if (this.disabled) return;
+      this.dispatchEvent({ type: 'click', target: this, preventDefault() {}, stopPropagation() {} });
+    }
+    focus() {
+      if (this.disabled) return;
+      for (let cur = this; cur; cur = cur.parentElement) {
+        if (cur.hidden) return;
+      }
+      activeEl = this;
+    }
+    contains(el) {
+      if (!el) return false;
+      if (el === this) return true;
+      return this.children.some((c) => c.contains?.(el));
+    }
+    matches() { return false; }
+    showModal() {
+      this.open = true;
+      activeEl = this;
+    }
+    close(val = '') {
+      this.open = false;
+      this.returnValue = val;
+      activeEl = bodyEl;
+      this.dispatchEvent({ type: 'close', target: this });
+    }
+    cloneNode() {
+      const tile = new MockEl('li');
+      const thumb = new MockEl('div'); thumb.classList.add('thumb');
+      const img = new MockEl('img');
+      const video = new MockEl('video'); video.load = () => {};
+      const numButton = new MockEl('button'); numButton.classList.add('num-button');
+      const num = new MockEl('span'); num.classList.add('num');
+      numButton.append(num);
+      const retry = new MockEl('button'); retry.classList.add('retry'); retry.hidden = true;
+      const checkbox = new MockEl('input'); checkbox.type = 'checkbox'; checkbox.checked = true;
+      const fname = new MockEl('span'); fname.classList.add('fname');
+      const info = new MockEl('span'); info.classList.add('info');
+      tile.append(thumb, img, video, numButton, retry, checkbox, fname, info);
+      tile.querySelector = (sel) => {
+        if (sel === '.thumb') return thumb;
+        if (sel === 'img') return img;
+        if (sel === 'video') return video;
+        if (sel === '.num-button') return numButton;
+        if (sel === '.num') return num;
+        if (sel === '.retry') return retry;
+        if (sel === 'input[type=checkbox]') return checkbox;
+        if (sel === '.fname') return fname;
+        if (sel === '.info') return info;
+        return null;
+      };
+      return tile;
+    }
+    querySelector() { return null; }
+    querySelectorAll() { return []; }
+  }
+
+  function createMockDir(name) {
+    const files = new Map();
+    return {
+      name,
+      files,
+      async queryPermission() { return 'granted'; },
+      async requestPermission() { return 'granted'; },
+      async *entries() { for (const k of files.keys()) yield [k, { kind: 'file', name: k }]; },
+      async getFileHandle(fileName, opts = {}) {
+        if (!files.has(fileName) && !opts.create) {
+          const err = new Error('not found');
+          err.name = 'NotFoundError';
+          throw err;
+        }
+        return {
+          async getFile() { return { size: (files.get(fileName) || new Uint8Array(0)).byteLength }; },
+          async createWritable() {
+            let buf = new Uint8Array(0);
+            return {
+              async write(data) { buf = data instanceof Blob ? new Uint8Array(await data.arrayBuffer()) : new Uint8Array(data); },
+              async close() { files.set(fileName, buf); },
+              async abort() {},
+            };
+          },
+        };
+      },
+      async removeEntry(fileName) { files.delete(fileName); },
+    };
+  }
+
+  const idbData = new Map();
+  const mockIndexedDB = {
+    open() {
+      const req = { result: null, onupgradeneeded: null, onsuccess: null, onerror: null };
+      queueMicrotask(() => {
+        req.result = {
+          createObjectStore() {},
+          close() {},
+          transaction() {
+            const tx = { oncomplete: null, onerror: null, onabort: null };
+            tx.objectStore = () => ({
+              get(k) {
+                const r = { result: idbData.get(k) };
+                queueMicrotask(() => tx.oncomplete?.());
+                return r;
+              },
+              put(v, k) {
+                idbData.set(k, v);
+                queueMicrotask(() => tx.oncomplete?.());
+                return {};
+              },
+            });
+            return tx;
+          },
+        };
+        req.onsuccess?.();
+      });
+      return req;
+    },
+  };
+
+  const byId = new Map();
+  const makeEl = (tag, id) => {
+    const el = new MockEl(tag, id);
+    byId.set(id, el);
+    return el;
+  };
+  for (const id of [
+    'counts', 'source', 'use-all', 'use-all-label', 'grid-section', 'grid', 'empty',
+    'tile-reorder-menu', 'tile-reorder-item', 'reorder-earlier', 'reorder-later',
+    'reorder-first', 'reorder-last', 'reorder-position', 'toggle-all', 'reset-order', 'help-button',
+    'prefix', 'separator', 'name-preview', 'name-warning', 'folder-name', 'folder-hint',
+    'choose-folder', 'numbering-button', 'numbering', 'allow-local-proxy-fallback',
+    'actions', 'download', 'progress', 'progress-bar', 'progress-fill', 'progress-text',
+    'conflict-dialog', 'conflict-text', 'conflict-list', 'conflict-continue',
+    'summary-dialog', 'summary-title', 'summary-text', 'summary-list',
+    'vsco', 'vsco-title', 'vsco-hint', 'vsco-collect', 'vsco-cancel', 'vsco-exit',
+    'vsco-status', 'vsco-note', 'picks', 'picks-clear',
+    'page-picker', 'page-picker-toggle', 'page-picker-refresh', 'page-picker-unavailable',
+    'page-picker-status', 'page-picker-panel', 'page-picker-list',
+  ]) makeEl('div', id);
+
+  // Wire section parentage so ancestor-hidden checks match real DOM.
+  byId.get('source').append(byId.get('use-all'));
+  byId.get('picks').append(byId.get('picks-clear'));
+  byId.get('page-picker').append(byId.get('page-picker-toggle'), byId.get('page-picker-refresh'), byId.get('page-picker-panel'));
+  byId.get('vsco').append(byId.get('vsco-collect'), byId.get('vsco-cancel'), byId.get('vsco-exit'));
+
+  const tileTemplate = makeEl('template', 'tile-template');
+  tileTemplate.content = { firstElementChild: new MockEl('li') };
+  const pickerItemTemplate = makeEl('template', 'picker-item-template');
+  pickerItemTemplate.content = { firstElementChild: new MockEl('li') };
+  const startRadios = [0, 1].map((v) => Object.assign(new MockEl('input'), { name: 'start', value: String(v), checked: v === 1 }));
+  const digitRadios = [1, 2, 3].map((v) => Object.assign(new MockEl('input'), { name: 'digits', value: String(v), checked: v === 2 }));
+
+  const bodyEl = new MockEl('body');
+  const announcements = [];
+  const docEl = { style: { setProperty() {} }, classList: new MockClassList() };
+  const savedFolder = createMockDir('FocusFolder');
+  idbData.set('lastFolder', savedFolder);
+
+  let currentTabs = [
+    { id: 1, windowId: 1, index: 0, highlighted: true, active: true, status: 'complete', url: 'https://gallery.example/page', title: 'Gallery' },
+    { id: 2, windowId: 1, index: 1, highlighted: false, active: false, status: 'complete', url: 'https://cdn.example/img1.png', title: 'Img 1' },
+  ];
+  const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13]);
+  let onHighlighted = null;
+  let onConnectListener = null;
+  let releaseVscoScript = null;
+
+  try {
+    setGlobal('indexedDB', mockIndexedDB);
+    setGlobal('window', { showDirectoryPicker: async () => savedFolder });
+    setGlobal('document', {
+      documentElement: docEl,
+      body: bodyEl,
+      get activeElement() { return activeEl || bodyEl; },
+      getElementById: (id) => byId.get(id) || null,
+      createElement: (tag) => {
+        const el = new MockEl(tag);
+        Object.defineProperty(el, 'textContent', {
+          get() { return this._txt || ''; },
+          set(v) {
+            this._txt = String(v ?? '');
+            if (this.getAttribute('aria-live') === 'polite' && this._txt) announcements.push(this._txt);
+          },
+          configurable: true,
+        });
+        el._txt = '';
+        return el;
+      },
+      querySelector: (sel) => {
+        let m = /^input\[name=start\]\[value="(\d+)"\]$/.exec(sel);
+        if (m) return startRadios.find((r) => r.value === m[1]) || null;
+        m = /^input\[name=digits\]\[value="(\d+)"\]$/.exec(sel);
+        if (m) return digitRadios.find((r) => r.value === m[1]) || null;
+        if (sel === 'input[name=start]:checked') return startRadios.find((r) => r.checked) || null;
+        if (sel === 'input[name=digits]:checked') return digitRadios.find((r) => r.checked) || null;
+        return null;
+      },
+      querySelectorAll: (sel) => (sel === 'input[name=start], input[name=digits]' ? [...startRadios, ...digitRadios] : []),
+      addEventListener() {},
+    });
+    setGlobal('location', { search: '?windowId=1' });
+    setGlobal('navigator', { platform: 'Linux', userAgent: 'Chrome', storage: { getDirectory: async () => ({}) } });
+    setGlobal('innerWidth', 360);
+    setGlobal('innerHeight', 700);
+    setGlobal('getComputedStyle', () => ({ fontSize: '16px', overflowY: 'auto', getPropertyValue: () => '10' }));
+    setGlobal('addEventListener', () => {});
+    setGlobal('ResizeObserver', class { observe() {} disconnect() {} });
+    setGlobal('Option', class { constructor(label, value) { this.label = label; this.value = value; this.parentNode = null; } remove() {} });
+    setGlobal('Image', class {
+      constructor() { this.naturalWidth = 100; this.naturalHeight = 100; }
+      async decode() {}
+    });
+    setGlobal('URL', Object.assign(URL, {
+      createObjectURL: () => 'blob:mock',
+      revokeObjectURL: () => {},
+    }));
+    setGlobal('requestAnimationFrame', (cb) => setTimeout(cb, 0));
+    setGlobal('cancelAnimationFrame', (id) => clearTimeout(id));
+    setGlobal('fetch', async () => new Response(pngBytes, { status: 200, headers: { 'content-type': 'image/png' } }));
+    setGlobal('chrome', {
+      windows: { getCurrent: async () => ({ id: 1 }) },
+      storage: {
+        local: {
+          get: async () => ({ settings: { prefix: 'Focus', separator: '_', start: 1, digits: 2 } }),
+          set: async () => {},
+        },
+        session: { get: async () => ({}), set: async () => {}, remove: async () => {} },
+      },
+      tabs: {
+        query: async () => currentTabs,
+        get: async (id) => currentTabs.find((t) => t.id === id) || currentTabs[0],
+        onHighlighted: { addListener: (fn) => { onHighlighted = fn; } },
+        onActivated: { addListener() {} },
+        onCreated: { addListener() {} },
+        onMoved: { addListener() {} },
+        onAttached: { addListener() {} },
+        onDetached: { addListener() {} },
+        onRemoved: { addListener() {} },
+        onUpdated: { addListener() {} },
+      },
+      scripting: {
+        executeScript: async (opts) => {
+          if (opts?.func) {
+            return await new Promise((resolve) => { releaseVscoScript = resolve; });
+          }
+          return [];
+        },
+        registerContentScripts: async () => {},
+        unregisterContentScripts: async () => {},
+      },
+      runtime: {
+        id: 'test-ext',
+        onConnect: { addListener: (fn) => { onConnectListener = fn; } },
+        sendMessage: async () => ({}),
+        getURL: (p) => `chrome-extension://test-ext/${p}`,
+      },
+    });
+
+    await import(`../extension/sidepanel/sidepanel.js?focus-restore-unit=${Date.now()}`);
+    const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
+    await sleepMs(40);
+
+    // Connect a mock collect port so we can enter Collection mode.
+    let onMsg = null;
+    onConnectListener({
+      name: 'tid-collect',
+      sender: { tab: { id: 1, windowId: 1, url: 'https://gallery.example/page' } },
+      onDisconnect: { addListener() {} },
+      onMessage: { addListener: (fn) => { onMsg = fn; } },
+      postMessage() {},
+      disconnect() {},
+    });
+    const pick = (name) => onMsg({
+      type: 'pick',
+      url: `https://cdn.example/${name}.png`,
+      pageUrl: 'https://gallery.example/page',
+      pageTitle: 'Gallery',
+      kind: 'image',
+    });
+
+    // 1. #picks-clear moves focus to #page-picker-toggle and announces politely.
+    pick('one');
+    await sleepMs(30);
+    assert.equal(byId.get('picks').hidden, false);
+    announcements.length = 0;
+    byId.get('picks-clear').focus();
+    byId.get('picks-clear').click();
+    await sleepMs(30);
+    assert.equal(byId.get('picks').hidden, true);
+    assert.equal(activeEl, byId.get('page-picker-toggle'), '#picks-clear moves focus to #page-picker-toggle');
+    assert.ok(announcements.includes('Collection cleared. Back to tabs.'), 'announces collection cleared');
+
+    // When active tab is not scriptable (#page-picker-toggle disabled), #picks-clear falls back to #use-all.
+    currentTabs = [
+      { id: 1, windowId: 1, index: 0, highlighted: true, active: true, status: 'complete', url: 'chrome://extensions', title: 'Extensions' },
+      { id: 2, windowId: 1, index: 1, highlighted: false, active: false, status: 'complete', url: 'https://cdn.example/img1.png', title: 'Img 1' },
+    ];
+    pick('two');
+    await sleepMs(30);
+    byId.get('picks-clear').focus();
+    byId.get('picks-clear').click();
+    await sleepMs(30);
+    assert.equal(byId.get('page-picker-toggle').disabled, true);
+    assert.equal(activeEl, byId.get('use-all'), '#picks-clear falls back to #use-all when #page-picker-toggle is disabled');
+
+    // Programmatic click on #picks-clear when focus is elsewhere does not steal focus.
+    pick('three');
+    await sleepMs(30);
+    byId.get('prefix').focus();
+    byId.get('picks-clear').click();
+    await sleepMs(30);
+    assert.equal(activeEl, byId.get('prefix'), 'programmatic #picks-clear preserves focus elsewhere');
+
+    // 2. Closing #summary-dialog when #download is disabled (Collection auto-untick) focuses #choose-folder.
+    pick('save-me');
+    await sleepMs(40);
+    assert.equal(byId.get('download').disabled, false);
+    byId.get('download').focus();
+    byId.get('download').click();
+    await sleepMs(50);
+    assert.equal(byId.get('summary-dialog').open, true);
+    assert.equal(byId.get('download').disabled, true, 'Collection auto-untick disables #download');
+    byId.get('summary-dialog').close('close');
+    assert.equal(activeEl, byId.get('choose-folder'), 'closing #summary-dialog with disabled #download focuses #choose-folder');
+
+    // Return to tabs and verify closing #summary-dialog with enabled #download restores focus to #download.
+    savedFolder.files.clear();
+    byId.get('picks-clear').click();
+    await sleepMs(30);
+    currentTabs = [
+      { id: 2, windowId: 1, index: 0, highlighted: true, active: true, status: 'complete', url: 'https://cdn.example/img1.png', title: 'Img 1' },
+    ];
+    onHighlighted({ windowId: 1 });
+    await sleepMs(160);
+    byId.get('download').focus();
+    byId.get('download').click();
+    await sleepMs(50);
+    assert.equal(byId.get('summary-dialog').open, true);
+    assert.equal(byId.get('download').disabled, false);
+    byId.get('summary-dialog').close('close');
+    assert.equal(activeEl, byId.get('download'), 'closing #summary-dialog with enabled #download restores focus to #download');
+
+    // 3. renderVsco() transfers focus between #vsco-collect and #vsco-cancel, and does not steal background focus.
+    currentTabs = [
+      { id: 3, windowId: 1, index: 0, highlighted: true, active: true, status: 'complete', url: 'https://vsco.co/testartist/gallery', title: 'VSCO' },
+    ];
+    onHighlighted({ windowId: 1 });
+    await sleepMs(160);
+    assert.equal(byId.get('vsco').hidden, false);
+    assert.equal(byId.get('vsco-collect').hidden, false);
+    assert.equal(byId.get('vsco-collect').disabled, false);
+
+    // Start collecting while focused on #vsco-collect -> focus transfers to #vsco-cancel.
+    byId.get('vsco-collect').focus();
+    byId.get('vsco-collect').click();
+    await sleepMs(20);
+    assert.equal(byId.get('vsco-collect').hidden, true);
+    assert.equal(byId.get('vsco-cancel').hidden, false);
+    assert.equal(activeEl, byId.get('vsco-cancel'), 'starting VSCO collect moves focus to #vsco-cancel');
+
+    // Stop collecting while focused on #vsco-cancel -> focus returns to #vsco-collect.
+    byId.get('vsco-cancel').click();
+    releaseVscoScript([{ result: { text: '', source: 'document', httpStatus: 200 } }]);
+    releaseVscoScript = null;
+    await sleepMs(30);
+    assert.equal(byId.get('vsco-cancel').hidden, true);
+    assert.equal(byId.get('vsco-collect').hidden, false);
+    assert.equal(activeEl, byId.get('vsco-collect'), 'stopping VSCO collect moves focus back to #vsco-collect');
+
+    // Background completion does not steal focus when another control is focused.
+    byId.get('prefix').focus();
+    byId.get('vsco-collect').click();
+    await sleepMs(20);
+    assert.equal(activeEl, byId.get('prefix'), 'background collect start preserves focus on #prefix');
+    byId.get('vsco-cancel').click();
+    releaseVscoScript([{ result: { text: '', source: 'document', httpStatus: 200 } }]);
+    releaseVscoScript = null;
+    await sleepMs(30);
+    assert.equal(activeEl, byId.get('prefix'), 'background collect end preserves focus on #prefix');
+
+    // 4. #vsco-exit moves focus to #vsco-collect when #vsco stays visible, and falls back when #vsco hides.
+    assert.equal(byId.get('vsco-exit').hidden, false);
+    announcements.length = 0;
+    byId.get('vsco-exit').focus();
+    byId.get('vsco-exit').click();
+    await sleepMs(30);
+    assert.equal(byId.get('vsco-exit').hidden, true);
+    assert.equal(byId.get('vsco').hidden, false);
+    assert.equal(activeEl, byId.get('vsco-collect'), '#vsco-exit moves focus to #vsco-collect while #vsco stays visible');
+    assert.ok(announcements.includes('Back to tabs.'), 'announces Back to tabs');
+
+    // Re-enter VSCO, then replace tab with a non-VSCO page before clicking #vsco-exit so #vsco hides.
+    byId.get('vsco-collect').click();
+    await sleepMs(20);
+    byId.get('vsco-cancel').click();
+    releaseVscoScript([{ result: { text: '', source: 'document', httpStatus: 200 } }]);
+    releaseVscoScript = null;
+    await sleepMs(30);
+    currentTabs = [
+      { id: 3, windowId: 1, index: 0, highlighted: true, active: true, status: 'complete', url: 'https://gallery.example/other', title: 'Other' },
+    ];
+    byId.get('vsco-exit').focus();
+    byId.get('vsco-exit').click();
+    await sleepMs(30);
+    assert.equal(byId.get('vsco').hidden, true);
+    assert.equal(activeEl, byId.get('page-picker-toggle'), '#vsco-exit falls back to #page-picker-toggle when #vsco hides');
+
+    // 5. Held-Enter repeat guard prevents repeated Enter on all focus-handoff target buttons.
+    for (const id of ['toggle-all', 'help-button', 'page-picker-toggle', 'vsco-collect', 'vsco-cancel', 'vsco-exit', 'choose-folder', 'download']) {
+      let preventedRepeat = false;
+      byId.get(id).dispatchEvent({ type: 'keydown', key: 'Enter', repeat: true, preventDefault() { preventedRepeat = true; } });
+      assert.equal(preventedRepeat, true, `repeated Enter is prevented on #${id}`);
+      let preventedFresh = false;
+      byId.get(id).dispatchEvent({ type: 'keydown', key: 'Enter', repeat: false, preventDefault() { preventedFresh = true; } });
+      assert.equal(preventedFresh, false, `non-repeat Enter is allowed on #${id}`);
+    }
+  } finally {
+    for (const [key, desc] of savedGlobals.entries()) {
+      if (desc) Object.defineProperty(globalThis, key, desc);
+      else delete globalThis[key];
+    }
+  }
+});
+
+
 
 

@@ -82,6 +82,10 @@ const server = http.createServer((req, res) => {
     res.writeHead(200, { 'content-type': 'image/png' });
     return res.end(images[0]);
   }
+  if (pathname === '/picker-page') {
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+    return res.end('<!doctype html><title>Picker page</title><img id="p1" alt="First sample" src="/img1.png" width="300" height="400">');
+  }
   if (pathname === '/large.mp4') {
     res.writeHead(200, { 'content-type': 'video/mp4', 'content-length': LARGE });
     let at = 0;
@@ -1042,6 +1046,188 @@ try {
   check('[new] indeterminate waiting progress omits aria-valuenow and exposes aria-valuetext',
     indeterminate.role === 'progressbar' && !indeterminate.hasNow && /Waiting for 1 image/.test(indeterminate.text),
     JSON.stringify(indeterminate));
+
+  // ---------------------------------------------------------------- keyboard focus restoration on hidden/disabled controls
+  const pickerTabIndex = await sw.evaluate(async (w, url) => {
+    const { id, index } = await chrome.tabs.create({ windowId: w, url, active: false });
+    const until = Date.now() + 10000;
+    while ((await chrome.tabs.get(id)).status !== 'complete') {
+      if (Date.now() > until) throw new Error('The picker-page tab did not finish loading.');
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    return index;
+  }, windowId, `${BASE}/picker-page`);
+  await highlight([pickerTabIndex]);
+  await panel.waitForFunction(() => !document.querySelector('#page-picker-toggle').disabled, { timeout: 10000 });
+
+  await checkSteps('[new] #picks-clear via held Enter hides #picks, moves focus to #page-picker-toggle without reopening picker, and announces', async () => {
+    await panel.click('#page-picker-toggle');
+    await panel.waitForSelector('#page-picker-list .picker-item-btn', { timeout: 10000 });
+    await panel.click('#page-picker-list .picker-item-btn');
+    await panel.waitForFunction(() => !document.querySelector('#picks').hidden, { timeout: 10000 });
+    await panel.click('#page-picker-toggle');
+    await panel.waitForFunction(() => document.querySelector('#page-picker-panel').hidden, { timeout: 5000 });
+
+    await panel.focus('#picks-clear');
+    await panel.keyboard.down('Enter');
+    await panel.waitForFunction(() => document.querySelector('#picks').hidden && document.activeElement?.id === 'page-picker-toggle', { timeout: 5000 });
+    await panel.keyboard.down('Enter'); // the repeat reaches the button that got the focus
+    await panel.keyboard.up('Enter');
+    const announcement = await politeAnnouncement();
+    const res = await panel.evaluate(() => ({
+      picksHidden: document.querySelector('#picks').hidden,
+      pickerOpen: !document.querySelector('#page-picker-panel').hidden,
+      activeTag: document.activeElement?.tagName,
+      activeId: document.activeElement?.id || null,
+    }));
+    return {
+      ok: res.picksHidden && !res.pickerOpen && res.activeTag !== 'BODY' && res.activeId === 'page-picker-toggle'
+        && announcement === 'Collection cleared. Back to tabs.',
+      detail: JSON.stringify({ ...res, announcement }),
+    };
+  });
+
+  await checkSteps('[new] closing #summary-dialog after Collection auto-untick disables #download moves focus to #choose-folder', async () => {
+    await panel.click('#page-picker-toggle');
+    await panel.waitForSelector('#page-picker-list .picker-item-btn', { timeout: 10000 });
+    await panel.click('#page-picker-list .picker-item-btn');
+    await panel.waitForFunction(() => document.querySelectorAll('#grid .tile.ready').length === 1
+      && !document.querySelector('#download').disabled, { timeout: 10000 });
+    await setPrefix('CollectionFocus');
+    await panel.focus('#download');
+    await panel.keyboard.press('Enter');
+    await panel.waitForSelector('#summary-dialog[open]', { timeout: 15000 });
+    const beforeClose = await panel.evaluate(() => ({
+      downloadDisabled: document.querySelector('#download').disabled,
+      inDialog: document.querySelector('#summary-dialog').contains(document.activeElement),
+    }));
+    await panel.keyboard.press('Enter');
+    await panel.waitForFunction(() => !document.querySelector('#summary-dialog').open, { timeout: 5000 });
+    await nextFrame();
+    const afterClose = await panel.evaluate(() => ({
+      downloadDisabled: document.querySelector('#download').disabled,
+      activeTag: document.activeElement?.tagName,
+      activeId: document.activeElement?.id || null,
+    }));
+    await panel.click('#picks-clear');
+    await panel.waitForFunction(() => document.querySelector('#picks').hidden, { timeout: 5000 });
+    return {
+      ok: beforeClose.downloadDisabled && beforeClose.inDialog
+        && afterClose.downloadDisabled && afterClose.activeTag !== 'BODY' && afterClose.activeId === 'choose-folder',
+      detail: JSON.stringify({ beforeClose, afterClose }),
+    };
+  });
+
+  await checkSteps('[new] VSCO collect/cancel swaps and #vsco-exit preserve keyboard focus without dropping to BODY', async () => {
+    // Stub chrome.tabs.query and chrome.scripting.executeScript inside the panel to exercise VSCO UI offline.
+    await panel.evaluate(() => {
+      window.__origTabsQuery = chrome.tabs.query.bind(chrome.tabs);
+      window.__origTabsGet = chrome.tabs.get.bind(chrome.tabs);
+      window.__origExecScript = chrome.scripting.executeScript.bind(chrome.scripting);
+      window.__vscoMode = 'gallery';
+      window.__releaseVsco = null;
+      const fakeVscoTab = (windowId = 1) => ({
+        id: 999999,
+        windowId,
+        index: 0,
+        highlighted: true,
+        active: true,
+        status: 'complete',
+        url: 'https://vsco.co/testartist/gallery',
+        title: 'VSCO',
+      });
+      chrome.tabs.query = async (queryInfo) => {
+        if (window.__vscoMode === 'gallery') return [fakeVscoTab(queryInfo?.windowId || 1)];
+        return window.__origTabsQuery(queryInfo);
+      };
+      chrome.tabs.get = async (id) => {
+        if (id === 999999) return fakeVscoTab();
+        return window.__origTabsGet(id);
+      };
+      chrome.scripting.executeScript = async (opts) => {
+        // Only the gallery read waits: a tab preview loading at the same time must not replace its resolve.
+        if (opts?.func?.name === 'tabReadStateScript') {
+          return await new Promise((resolve) => { window.__releaseVsco = resolve; });
+        }
+        return [];
+      };
+    });
+    try {
+      await highlight([0]);
+      await panel.waitForFunction(() => !document.querySelector('#vsco').hidden
+        && !document.querySelector('#vsco-collect').hidden
+        && !document.querySelector('#vsco-collect').disabled, { timeout: 10000 });
+
+      // #vsco-collect -> #vsco-cancel via held Enter (must not immediately cancel).
+      await panel.evaluate(() => {
+        window.__cancelClicks = 0;
+        document.querySelector('#vsco-cancel').addEventListener('click', () => { window.__cancelClicks++; });
+      });
+      await panel.focus('#vsco-collect');
+      await panel.keyboard.down('Enter');
+      await panel.waitForFunction(() => document.querySelector('#vsco-collect').hidden
+        && document.activeElement?.id === 'vsco-cancel', { timeout: 5000 });
+      await panel.keyboard.down('Enter'); // the repeat reaches the button that got the focus
+      await panel.keyboard.up('Enter');
+      const onCancel = await panel.evaluate(() => ({
+        cancelClicks: window.__cancelClicks,
+        activeTag: document.activeElement?.tagName,
+        activeId: document.activeElement?.id || null,
+      }));
+
+      // #vsco-cancel -> #vsco-collect via Enter.
+      await panel.keyboard.press('Enter');
+      await panel.evaluate(() => window.__releaseVsco?.([{ result: { text: '', source: 'document', httpStatus: 200 } }]));
+      await panel.waitForFunction(() => document.querySelector('#vsco-cancel').hidden
+        && !document.querySelector('#vsco-collect').hidden, { timeout: 5000 });
+      const backToCollect = await panel.evaluate(() => ({
+        activeTag: document.activeElement?.tagName,
+        activeId: document.activeElement?.id || null,
+        exitHidden: document.querySelector('#vsco-exit').hidden,
+      }));
+
+      // #vsco-exit while #vsco stays visible -> #vsco-collect.
+      await panel.focus('#vsco-exit');
+      await panel.keyboard.press('Enter');
+      await panel.waitForFunction(() => document.querySelector('#vsco-exit').hidden
+        && document.activeElement?.id === 'vsco-collect', { timeout: 5000 });
+      const afterExitVisible = await panel.evaluate(() => ({
+        vscoHidden: document.querySelector('#vsco').hidden,
+        activeTag: document.activeElement?.tagName,
+        activeId: document.activeElement?.id || null,
+      }));
+
+      // Re-enter VSCO, then leave the VSCO tab before activating #vsco-exit so #vsco hides -> nearby control.
+      await panel.focus('#vsco-collect');
+      await panel.keyboard.press('Enter');
+      await panel.waitForFunction(() => !document.querySelector('#vsco-cancel').hidden, { timeout: 5000 });
+      await panel.keyboard.press('Enter');
+      await panel.evaluate(() => window.__releaseVsco?.([{ result: { text: '', source: 'document', httpStatus: 200 } }]));
+      await panel.waitForFunction(() => !document.querySelector('#vsco-exit').hidden, { timeout: 5000 });
+      await panel.evaluate(() => { window.__vscoMode = 'tabs'; });
+      await panel.focus('#vsco-exit');
+      await panel.keyboard.press('Enter');
+      await panel.waitForFunction(() => document.querySelector('#vsco').hidden, { timeout: 5000 });
+      await nextFrame();
+      const afterExitHidden = await panel.evaluate(() => ({
+        vscoHidden: document.querySelector('#vsco').hidden,
+        activeTag: document.activeElement?.tagName,
+        activeId: document.activeElement?.id || null,
+      }));
+
+      const ok = onCancel.activeTag !== 'BODY' && onCancel.activeId === 'vsco-cancel' && onCancel.cancelClicks === 0
+        && backToCollect.activeTag !== 'BODY' && backToCollect.activeId === 'vsco-collect' && !backToCollect.exitHidden
+        && !afterExitVisible.vscoHidden && afterExitVisible.activeTag !== 'BODY' && afterExitVisible.activeId === 'vsco-collect'
+        && afterExitHidden.vscoHidden && afterExitHidden.activeTag !== 'BODY' && Boolean(afterExitHidden.activeId);
+      return { ok, detail: JSON.stringify({ onCancel, backToCollect, afterExitVisible, afterExitHidden }) };
+    } finally {
+      await panel.evaluate(() => {
+        if (window.__origTabsQuery) chrome.tabs.query = window.__origTabsQuery;
+        if (window.__origTabsGet) chrome.tabs.get = window.__origTabsGet;
+        if (window.__origExecScript) chrome.scripting.executeScript = window.__origExecScript;
+      });
+    }
+  });
 } finally {
   await close();
   server.closeAllConnections();

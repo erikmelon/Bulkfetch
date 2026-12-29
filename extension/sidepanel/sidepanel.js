@@ -529,6 +529,41 @@ function tileFocusTarget(entry) {
   return null;
 }
 
+function isHiddenInTree(el) {
+  for (let cur = el; cur; cur = cur.parentElement) {
+    if (cur.hidden) return true;
+  }
+  return false;
+}
+
+function isFocusableControl(el) {
+  if (!el || el.disabled) return false;
+  if (isHiddenInTree(el)) return false;
+  return typeof el.focus === 'function';
+}
+
+function firstFocusableControl(candidates) {
+  for (const candidate of candidates) {
+    if (isFocusableControl(candidate)) return candidate;
+  }
+  return null;
+}
+
+function nearbyStripFallback() {
+  return firstFocusableControl([
+    els.pagePicker?.hidden ? null : els.pagePickerToggle,
+    els.source?.hidden ? null : els.useAll,
+    els.toggleAll,
+    els.helpButton,
+  ]);
+}
+
+function ignoreRepeatEnter(el) {
+  el?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && e.repeat) e.preventDefault();
+  });
+}
+
 function updateTile(entry) {
   const { el, img, video, checkbox, info, retry } = entry;
   const hadFocus = Boolean(el.contains?.(document.activeElement));
@@ -1088,9 +1123,7 @@ function setupReordering() {
 
   // Reset order moves the focus here while Enter may still be down. Without this,
   // the repeated key press would untick every item.
-  els.toggleAll.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter' && e.repeat) e.preventDefault();
-  });
+  ignoreRepeatEnter(els.toggleAll);
 
   els.toggleAll.addEventListener('click', () => {
     const shown = state.order.map((id) => state.entries.get(id));
@@ -1665,9 +1698,13 @@ function addVscoItems(v, items) {
 function renderVsco() {
   const offer = state.vscoOffer;
   const v = state.vsco;
+  const active = document.activeElement;
+  const collectHadFocus = Boolean(els.vscoCollect && active === els.vscoCollect);
+  const cancelHadFocus = Boolean(els.vscoCancel && active === els.vscoCancel);
   els.vsco.hidden = state.mode === 'picks' || (!offer && !v);
   if (els.vsco.hidden) {
     lastVscoNote = '';
+    if (collectHadFocus || cancelHadFocus) nearbyStripFallback()?.focus?.();
     return;
   }
   const user = v?.username || offer.username;
@@ -1678,6 +1715,12 @@ function renderVsco() {
   els.vscoCollect.disabled = state.busy || !offer;
   els.vscoCancel.hidden = !v?.collecting;
   els.vscoExit.hidden = !v || v.collecting || state.busy;
+
+  if (collectHadFocus && (els.vscoCollect.hidden || els.vscoCollect.disabled)) {
+    firstFocusableControl([els.vscoCancel, els.vscoExit, nearbyStripFallback()])?.focus?.();
+  } else if (cancelHadFocus && (els.vscoCancel.hidden || els.vscoCancel.disabled)) {
+    firstFocusableControl([els.vscoCollect, els.vscoExit, nearbyStripFallback()])?.focus?.();
+  }
 
   let status = '';
   if (v?.error) status = v.error;
@@ -2503,18 +2546,61 @@ async function init() {
   new ResizeObserver(updateLayoutMetrics).observe(els.actions);
   addEventListener('resize', updateLayoutMetrics);
   updateLayoutMetrics();
+  for (const el of [els.helpButton, els.pagePickerToggle, els.vscoCollect, els.vscoCancel, els.vscoExit, els.chooseFolder, els.download]) {
+    ignoreRepeatEnter(el);
+  }
+  els.summaryDialog?.addEventListener('close', () => {
+    const active = document.activeElement;
+    const focusLost = !active
+      || active === document.body
+      || Boolean(els.summaryDialog.contains?.(active))
+      || (active === els.download && els.download.disabled);
+    if (!focusLost) return;
+    const target = firstFocusableControl([
+      els.download,
+      els.chooseFolder,
+      tileFocusTarget(state.entries.get(state.order[0])),
+      els.prefix,
+      els.numberingButton,
+      els.pagePicker?.hidden ? null : els.pagePickerToggle,
+      els.toggleAll,
+      els.helpButton,
+    ]);
+    target?.focus?.();
+  });
   els.vscoCollect.addEventListener('click', collectVsco);
   els.vscoCancel.addEventListener('click', () => {
     if (state.vsco) state.vsco.cancelled = true;
   });
-  els.vscoExit.addEventListener('click', () => {
+  els.vscoExit.addEventListener('click', async () => {
+    const hadFocus = Boolean(els.vscoExit && document.activeElement === els.vscoExit);
     exitVsco();
-    refresh();
+    await refresh();
+    if (hadFocus) {
+      const active = document.activeElement;
+      const focusLost = !active || active === document.body || active === els.vscoExit;
+      if (focusLost) {
+        firstFocusableControl([
+          els.vsco?.hidden ? null : els.vscoCollect,
+          nearbyStripFallback(),
+        ])?.focus?.();
+      }
+    }
+    announcer.announce('Back to tabs.', 'polite');
   });
   els.download.addEventListener('click', onDownload);
-  els.picksClear.addEventListener('click', () => {
+  els.picksClear.addEventListener('click', async () => {
+    const hadFocus = Boolean(
+      els.picksClear && (document.activeElement === els.picksClear || els.picks?.contains?.(document.activeElement)),
+    );
     exitPicks();
-    refresh();
+    await refresh();
+    if (hadFocus) {
+      const active = document.activeElement;
+      const focusLost = !active || active === document.body || active === els.picksClear || Boolean(els.picks?.contains?.(active));
+      if (focusLost) nearbyStripFallback()?.focus?.();
+    }
+    announcer.announce('Collection cleared. Back to tabs.', 'polite');
   });
   for (const el of document.querySelectorAll('.alt-click')) el.textContent = ALT_CLICK;
   if (IS_MAC) for (const el of document.querySelectorAll('.alt-key')) el.textContent = '⌥';
