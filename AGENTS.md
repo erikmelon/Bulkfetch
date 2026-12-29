@@ -43,7 +43,7 @@ Human and AI contributors follow the same rules. Below are the ones that do the 
 - Run unit tests and guardrails before committing:
   - `npm test` (`node --test tests/unit.test.mjs`)
   - `node tools/check-guardrails.mjs`
-- Add a regression test for every bug fix.
+- Add a regression test for every bug fix. Remove each part of the fix in turn and see the test fail.
 - When a test fails only on a slow machine, check what a person acting at that speed would see. If they would hit the same failure, fix the extension and keep the test.
 - When browser behavior changes, run `npm test` in `tests/e2e`, which runs every offline suite, and note the result. A suite you didn't edit can still rely on the old behavior.
 - If a pull request changes behavior a suite uses and that suite could not run, name it under **Tests run** in the pull request description and read its code for steps that rely on the old behavior.
