@@ -24,6 +24,9 @@ const fetchedBytes = {};
 const cutOff = {};
 const fetches = {};
 let flakyFetches = 0;
+let cutFetches = 0;
+/** When each whole file was last asked for, per path. */
+const fetchedAt = {};
 
 function serveMedia(req, res, file, { slow = false } = {}) {
   const { body, type } = file;
@@ -32,7 +35,10 @@ function serveMedia(req, res, file, { slow = false } = {}) {
   const key = new URL(req.url, 'http://x').pathname;
   const countIt = req.headers['sec-fetch-dest'] === 'empty';
   let at = 0;
-  if (countIt) fetches[key] = (fetches[key] || 0) + 1;
+  if (countIt) {
+    fetches[key] = (fetches[key] || 0) + 1;
+    fetchedAt[key] = Date.now();
+  }
   if (countIt) res.on('close', () => { if (at < body.length) cutOff[key] = (cutOff[key] || 0) + 1; });
   const step = slow ? 1024 * 1024 : body.length;
   // Waits for 'drain', so the count is what the client took, not what queued up in Node.
@@ -58,6 +64,13 @@ const server = http.createServer((req, res) => {
   if (u.pathname === '/v/private.mp4' && !/auth=1/.test(req.headers.cookie || '')) return send(403, 'text/plain', 'forbidden');
   if (u.pathname === '/v/flaky.mp4' && req.headers['sec-fetch-dest'] === 'empty' && ++flakyFetches > 1) {
     return send(200, 'text/html', '<!doctype html><title>Sign in</title>');
+  }
+  // Loads as a video, but the connection breaks half way when it is saved. (Players send a Range.)
+  if (u.pathname === '/v/cut.mp4' && req.headers['sec-fetch-dest'] === 'empty' && !req.headers.range && ++cutFetches > 1) {
+    const { body, type } = media['/v/cut.mp4'];
+    res.writeHead(200, { 'content-type': type, 'content-length': body.length });
+    res.write(body.subarray(0, body.length / 2));
+    return setTimeout(() => res.destroy(), 200);
   }
   if (u.pathname === '/v/proxy-redirect.mp4') {
     if (req.headers.accept === '*/*' && !req.headers.range) {
@@ -122,6 +135,7 @@ try {
     '/v/long.mp4': { type: 'video/mp4', body: long },
     '/v/private.mp4': { type: 'video/mp4', body: mp4 },
     '/v/flaky.mp4': { type: 'video/mp4', body: mp4 },
+    '/v/cut.mp4': { type: 'video/mp4', body: long },
   });
   console.log(`  recorded ${clips.mp4.mimeType} (${mp4.length} B) and ${clips.webm.mimeType} (${webm.length} B)`);
 
@@ -129,7 +143,7 @@ try {
   await login.goto(`${BASE}/login`);
   await login.close();
 
-  const urls = ['/img.jpg', '/v/clip.mp4?sig=1', '/v/clip.webm', '/v/long.mp4', '/v/private.mp4', '/page.html', '/v/flaky.mp4'].map((p) => BASE + p);
+  const urls = ['/img.jpg', '/v/clip.mp4?sig=1', '/v/clip.webm', '/v/long.mp4', '/v/private.mp4', '/page.html', '/v/flaky.mp4', '/v/cut.mp4'].map((p) => BASE + p);
   const windowId = await sw.evaluate(async (list) => {
     const w = await chrome.windows.create({ url: list[0], width: 1000, height: 800 });
     for (const u of list.slice(1)) await chrome.tabs.create({ windowId: w.id, url: u, active: false });
@@ -215,6 +229,8 @@ try {
   check('summary: 5 files saved', /Saved 5 files/.test(r.summary), r.summary.replace(/\n+/g, ' | '));
   check('image saved as before', files['House_01.jpg'] === sha(image));
   check('MP4 and WebM saved byte for byte', files['House_02.mp4'] === sha(mp4) && files['House_03.webm'] === sha(webm));
+  check('a short pause between files fetched while saving', fetchedAt['/v/clip.webm'] - fetchedAt['/v/clip.mp4'] >= 200,
+    `${fetchedAt['/v/clip.webm'] - fetchedAt['/v/clip.mp4']} ms`);
   check('long video saved byte for byte', files['House_04.mp4'] === sha(long));
   check('long video: progress in MB with the keep-open note',
     r.progress.some((x) => /House_04\.mp4 \(\d+\.\d of 20\.\d MB\)\. Keep this panel open/.test(x)), r.progress.filter((x) => /House_04/.test(x)).slice(0, 3).join(' | '));
@@ -234,6 +250,18 @@ try {
   files = await readFolder();
   check('a video link that no longer gives a video fails without a file',
     /Saved 0 · Failed 1/.test(r.summary) && /no longer gives a video/.test(r.summary) && !('House_01.mp4' in files), r.summary.replace(/\n+/g, ' | '));
+
+  await highlight([1, 7]);
+  await sleep(500);
+  t = await settled(2);
+  await panel.$eval('#prefix', (e) => { e.value = 'Cut'; e.dispatchEvent(new Event('input', { bubbles: true })); });
+  await nextFrame();
+  r = await download();
+  files = await readFolder();
+  check('a download that breaks off fails and leaves no file; the other one is saved',
+    t.every((x) => x.video && x.status === 'ready') && cutFetches === 2 && /Saved 1 · Failed 1/.test(r.summary) && /Cut_02\.mp4/.test(r.summary)
+      && files['Cut_01.mp4'] === sha(mp4) && !('Cut_02.mp4' in files), `${cutFetches} requests; ${r.summary.replace(/\n+/g, ' | ')}`);
+  check('a save with failures gets no success mark', !(await panel.$eval('#summary-title', (e) => e.classList.contains('saved-all'))));
   await panel.emulateMediaFeatures([{ name: 'prefers-color-scheme', value: 'dark' }]);
   await highlight([0, 1, 2, 3]);
   await sleep(500);

@@ -82,7 +82,7 @@ const SECRET_RULES = [
 ];
 
 // Disallowed specific site names in CHANGELOG.md (collect mode must be described generically).
-// VSCO is intentionally permitted because VSCO gallery mode is a dedicated named feature.
+// VSCO is permitted because the changelog names the former VSCO gallery mode.
 const DISALLOWED_CHANGELOG_SITE_PATTERNS = [
   'instagram',
   'tiktok',

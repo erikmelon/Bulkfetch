@@ -26,15 +26,6 @@ test('settings are clamped and prefixes sanitized', () => {
   assert.equal(sanitizePrefix('  ..My/Ho:use*?  '), 'MyHouse');
 });
 
-test('an image whose type may change conflicts with every image of that name', () => {
-  const settings = { prefix: 'House', separator: '_', start: 1, digits: 2 };
-  const items = [{ ext: 'jpg', extMayChange: true }, { ext: 'jpg', extMayChange: true }, { ext: 'jpg' }];
-  const names = planNames(items, settings);
-  const existing = ['house_01.webp', 'House_02.mp4', 'House_03.webp'];
-  assert.deepEqual(findConflicts(names, existing, items), ['house_01.webp']);
-  assert.deepEqual(resolvePlan(items, settings, existing, 'skip').map((p) => p.action), ['skip', 'write', 'write']);
-});
-
 test('existing numbers are found across extensions and case', () => {
   const names = ['House_01.jpg', 'house_14.WEBP', 'House_x.jpg', 'Other_99.jpg', 'House_007.png', '.DS_Store'];
   assert.equal(highestNumber(names, S), 14);
@@ -108,231 +99,6 @@ test('withTimeout passes results through and gives up on a promise that never se
   assert.equal(await withTimeout(Promise.resolve(7), 1000), 7);
   await assert.rejects(withTimeout(Promise.reject(new Error('boom')), 1000), /boom/);
   await assert.rejects(withTimeout(new Promise(() => {}), 20), (err) => err.name === 'TimeoutError');
-});
-
-// ------------------------------------------------------------ VSCO
-import {
-  isVscoUrl, isVscoImageUrl, parseGalleryUrl, originalUrl, thumbUrl, extFromUrl, mediaIdFromHref, parseStateText,
-  readGalleryState, readApiPage, itemsFromDomLinks, addNew,
-} from '../extension/lib/vsco.js';
-import * as vscoTab from '../extension/lib/vsco-tab.js';
-
-// The shape of a real gallery page (2026-12-04) with made-up names and ids, plus one video.
-const VSCO_STATE = 'window.__PRELOADED_STATE__ = {"companionApp":{"appName":""},"rudderStack":{"dataStorage":undefined,"note":"undefined in a string stays"},'
-  + '"entities":{"images":{'
-  + '"aaaaaaaaaaaaaaaaaaaaaa01":{"id":"aaaaaaaaaaaaaaaaaaaaaa01","isVideo":false,"width":1366,"height":2048,"responsiveUrl":"im.vsco.co/aws-us-west-2/100000/100000001/aaaaaaaaaaaaaaaaaaaaaa01/vsco_110625.jpg"},'
-  + '"aaaaaaaaaaaaaaaaaaaaaa02":{"id":"aaaaaaaaaaaaaaaaaaaaaa02","isVideo":false,"width":1366,"height":2048,"responsiveUrl":"im.vsco.co/aws-us-west-2/100000/100000001/aaaaaaaaaaaaaaaaaaaaaa02/vsco_110625.jpg"},'
-  + '"aaaaaaaaaaaaaaaaaaaaaa03":{"id":"aaaaaaaaaaaaaaaaaaaaaa03","isVideo":false,"width":4072,"height":6108,"responsiveUrl":"im.vsco.co/aws-us-west-2/100000/100000001/aaaaaaaaaaaaaaaaaaaaaa03/IMG_0001.jpg"}},'
-  + '"videos":{"aaaa":{"id":"aaaa","isVideo":true}}},'
-  + '"medias":{"byId":{},"bySiteId":{"100000001":{"medias":[{"type":"image","image":"aaaaaaaaaaaaaaaaaaaaaa01"},{"type":"video","video":"aaaa"},'
-  + '{"type":"image","image":"aaaaaaaaaaaaaaaaaaaaaa02"},{"type":"image","image":"aaaaaaaaaaaaaaaaaaaaaa03"}],"nextCursor":"","reqStatus":2,"errorMsg":""}}},'
-  + '"sites":{"siteByUsername":{"exampleuser":{"error":"","site":{"id":100000001,"name":"Test"}}}}};';
-
-test('VSCO gallery URLs are recognised, other pages are not', () => {
-  assert.equal(parseGalleryUrl('https://vsco.co/exampleuser/gallery'), 'exampleuser');
-  assert.equal(parseGalleryUrl('https://www.vsco.co/some.user_1/gallery/'), 'some.user_1');
-  assert.equal(parseGalleryUrl('https://vsco.co/exampleuser/media/aaaaaaaaaaaaaaaaaaaaaa01'), null);
-  assert.equal(parseGalleryUrl('https://vsco.co/exampleuser'), null);
-  assert.equal(parseGalleryUrl('https://vsco.co/feed/gallery'), null);
-  assert.equal(parseGalleryUrl('https://evil.example/vsco.co/x/gallery'), null);
-  assert.equal(parseGalleryUrl('chrome://newtab/'), null);
-});
-
-test('VSCO URLs: original without ?w=, thumbnail, extension, media id', () => {
-  const r = 'im.vsco.co/aws-us-west-2/100000/100000001/abc123/vsco_110625.jpg';
-  assert.equal(originalUrl(r), `https://${r}`);
-  assert.equal(originalUrl(`https://${r}?w=480`), `https://${r}`);
-  assert.equal(originalUrl(`//${r}?w=480&dpr=2`), `https://${r}`);
-  assert.equal(thumbUrl(r), `https://${r}?w=480`);
-  assert.equal(extFromUrl(`https://${r}`), 'jpg');
-  assert.equal(extFromUrl('https://im.vsco.co/a/b/IMG_1.PNG'), 'png');
-  assert.equal(extFromUrl('https://im.vsco.co/a/b/photo.jpeg'), 'jpg');
-  assert.equal(extFromUrl('https://im.vsco.co/a/b/noext'), 'jpg');
-  assert.equal(extFromUrl('https://im.vsco.co/a/b/file.html'), 'jpg');
-  assert.equal(extFromUrl('https://im.vsco.co/a/b/file.exe'), 'jpg');
-  assert.equal(extFromUrl('https://im.vsco.co/a/b/file.svg'), 'jpg');
-  assert.equal(mediaIdFromHref('/exampleuser/media/aaaaaaaaaaaaaaaaaaaaaa01'), 'aaaaaaaaaaaaaaaaaaaaaa01');
-});
-
-test('VSCO state script (not strict JSON) is parsed in gallery order, videos marked', () => {
-  const state = parseStateText(VSCO_STATE);
-  assert.ok(state);
-  assert.equal(state.rudderStack.dataStorage, null);
-  assert.equal(state.rudderStack.note, 'undefined in a string stays');
-  const g = readGalleryState(state, 'ExampleUser');
-  assert.equal(g.status, 'ok');
-  assert.equal(g.siteId, '100000001');
-  assert.equal(g.nextCursor, '');
-  assert.deepEqual(g.items.map((i) => [i.mediaId, i.kind]), [
-    ['aaaaaaaaaaaaaaaaaaaaaa01', 'image'], ['aaaa', 'video'],
-    ['aaaaaaaaaaaaaaaaaaaaaa02', 'image'], ['aaaaaaaaaaaaaaaaaaaaaa03', 'image']]);
-  const first = g.items[0];
-  assert.equal(first.originalUrl, 'https://im.vsco.co/aws-us-west-2/100000/100000001/aaaaaaaaaaaaaaaaaaaaaa01/vsco_110625.jpg');
-  assert.equal(first.fileName, 'vsco_110625.jpg');
-  assert.deepEqual([first.width, first.height, first.ext], [1366, 2048, 'jpg']);
-});
-
-test('VSCO: same file name, different media id, both kept; repeats dropped', () => {
-  const g = readGalleryState(parseStateText(VSCO_STATE), 'exampleuser');
-  const seen = new Map();
-  assert.equal(addNew(seen, g.items).length, 4);
-  assert.equal(addNew(seen, g.items).length, 0);
-  assert.equal([...seen.values()].filter((i) => i.fileName === 'vsco_110625.jpg').length, 2);
-});
-
-test('VSCO: missing state, unknown account and broken text are told apart', () => {
-  assert.equal(parseStateText('<html>no state</html>'), null);
-  assert.equal(parseStateText('window.__PRELOADED_STATE__ = {"a":'), null);
-  assert.equal(readGalleryState(null, 'x').status, 'missing');
-  assert.equal(readGalleryState({ companionApp: {} }, 'x').status, 'missing');
-  const gone = { medias: { bySiteId: {} }, entities: {}, sites: { siteByUsername: { nobody: { error: 'Not found', site: null } } } };
-  assert.equal(readGalleryState(gone, 'nobody').status, 'not-found');
-  const hidden = { medias: { bySiteId: {} }, entities: {}, sites: { siteByUsername: { hid: { error: '', site: { id: 5 } } } } };
-  assert.equal(readGalleryState(hidden, 'hid').status, 'unavailable');
-  const empty = { medias: { bySiteId: { 5: { medias: [], nextCursor: '' } } }, entities: { images: {} }, sites: { siteByUsername: { e: { error: '', site: { id: 5 } } } } };
-  const g = readGalleryState(empty, 'e');
-  assert.equal(g.status, 'ok');
-  assert.equal(g.items.length, 0);
-});
-
-test('VSCO API page and page-link fallback give the same item shape', () => {
-  const page = readApiPage({
-    media: [
-      { type: 'image', image: { _id: 'b1', responsive_url: 'im.vsco.co/x/1/b1/vsco_1.jpg', is_video: false, width: 2048, height: 2048 } },
-      { type: 'video', video: { _id: 'v1', is_video: true } },
-    ],
-    next_cursor: 'abc',
-  });
-  assert.equal(page.nextCursor, 'abc');
-  assert.deepEqual(page.items.map((i) => [i.mediaId, i.kind, i.width]), [['b1', 'image', 2048], ['v1', 'video', 0]]);
-  assert.equal(readApiPage({ media: [] }).nextCursor, '');
-  // Page links come column by column; the result is row by row.
-  const dom = itemsFromDomLinks([
-    { href: '/u/media/a', src: 'https://im.vsco.co/x/a/1.jpg?w=480', top: 475, left: 939 },
-    { href: '/u/media/e', src: 'https://im.vsco.co/x/e/5.jpg?w=480', top: 915, left: 939 },
-    { href: '/u/media/b', src: 'https://im.vsco.co/x/b/2.jpg?w=480', top: 478, left: 1241 },
-    { href: '/u/media/c', src: '', top: 475, left: 1542 },
-    { href: '/u/media/d', src: 'data:image/gif;base64,R0lGOD', top: 475, left: 1844 },
-  ]);
-  assert.deepEqual(dom.map((i) => i.mediaId), ['a', 'b', 'e']);
-  assert.equal(dom[0].originalUrl, 'https://im.vsco.co/x/a/1.jpg');
-});
-
-test('VSCO origin and image host checks reject non-VSCO hosts', () => {
-  assert.equal(isVscoUrl('https://vsco.co/exampleuser/gallery'), true);
-  assert.equal(isVscoUrl('https://www.vsco.co/exampleuser/media/123'), true);
-  assert.equal(isVscoUrl('http://VSCO.CO/feed'), true);
-  assert.equal(isVscoUrl('https://other.example/profile'), false);
-  assert.equal(isVscoUrl('https://vsco.co.evil.example/a/gallery'), false);
-  assert.equal(isVscoUrl('https://evil.vsco.co/a/gallery'), false);
-  assert.equal(isVscoUrl('https://im.vsco.co/a/b.jpg'), false);
-  assert.equal(isVscoUrl('chrome://extensions/'), false);
-  assert.equal(isVscoUrl('javascript:alert(1)'), false);
-  assert.equal(isVscoUrl(''), false);
-
-  assert.equal(isVscoImageUrl('https://im.vsco.co/a/b.jpg'), true);
-  assert.equal(isVscoImageUrl('https://img.vsco.co/a/b.jpg'), true);
-  assert.equal(isVscoImageUrl('http://i.vsco.co/a/b.jpg'), true);
-  assert.equal(isVscoImageUrl('https://127.0.0.1:8080/canary.jpg'), false);
-  assert.equal(isVscoImageUrl('https://im.vsco.co.evil.example/a/b.jpg'), false);
-  assert.equal(isVscoImageUrl('https://user:pass@im.vsco.co/a/b.jpg'), false);
-  assert.equal(isVscoImageUrl('data:image/png;base64,AAAA'), false);
-
-  assert.equal(originalUrl('127.0.0.1:8080/canary.jpg'), '');
-  assert.equal(originalUrl('https://other.example/photo.jpg?w=480'), '');
-  assert.equal(originalUrl('im.vsco.co@evil.example/photo.jpg'), '');
-  assert.equal(originalUrl('https://im.vsco.co.evil.example/photo.jpg'), '');
-  assert.equal(originalUrl('javascript:alert(1)'), '');
-  assert.equal(originalUrl('img.vsco.co/a/b.jpg?w=480'), 'https://img.vsco.co/a/b.jpg');
-  assert.equal(originalUrl('i.vsco.co/a/b.jpg?w=480'), 'https://i.vsco.co/a/b.jpg');
-
-  const parsedPage = readApiPage({
-    media: [
-      { type: 'image', image: { _id: 'canary1', responsive_url: '127.0.0.1:8080/canary.jpg', is_video: false } },
-      { type: 'image', image: { _id: 'evil2', responsive_url: 'https://evil.example/pic.jpg', is_video: false } },
-    ],
-  });
-  assert.deepEqual(parsedPage.items, []);
-
-  const stateWithCanary = {
-    entities: { images: { canary1: { id: 'canary1', isVideo: false, responsiveUrl: '127.0.0.1:8080/canary.jpg' } } },
-    medias: { bySiteId: { 1: { medias: [{ type: 'image', image: 'canary1' }], nextCursor: '' } } },
-    sites: { siteByUsername: { testuser: { error: '', site: { id: 1 } } } },
-  };
-  assert.deepEqual(readGalleryState(stateWithCanary, 'testuser').items, []);
-});
-
-test('vsco-tab refuses to inject or fetch when tab is not on VSCO (pre-check and TOCTOU)', async () => {
-  const prevChrome = globalThis.chrome;
-  try {
-    // 1. Pre-injection guard blocks non-VSCO tab.url and non-VSCO tab.pendingUrl.
-    let executeCalls = 0;
-    let fetchCalls = 0;
-    const mockTab = { id: 1, url: 'https://other.example/profile' };
-    globalThis.chrome = {
-      tabs: { get: async () => mockTab },
-      scripting: {
-        executeScript: async () => {
-          executeCalls++;
-          return [{ result: null }];
-        },
-      },
-    };
-    await assert.rejects(vscoTab.readStateScript(1, 'alice'), /VSCO/);
-    await assert.rejects(vscoTab.fetchApiPage(1, 'site123', 'cursor1'), /VSCO/);
-    await assert.rejects(vscoTab.scrollAndRead(1, 0), /VSCO/);
-    assert.equal(executeCalls, 0);
-
-    // In-flight navigation away from VSCO via pendingUrl is also rejected.
-    mockTab.url = 'https://vsco.co/alice/gallery';
-    mockTab.pendingUrl = 'https://other.example/profile';
-    await assert.rejects(vscoTab.fetchApiPage(1, 'site123', 'cursor1'), /VSCO/);
-    assert.equal(executeCalls, 0);
-    delete mockTab.pendingUrl;
-
-    // 2. TOCTOU guard inside each injected function blocks execution if location changed.
-    let scrolled = false;
-    let injectedLocation = new URL('https://other.example/profile');
-    globalThis.chrome = {
-      tabs: { get: async () => ({ id: 1, url: 'https://vsco.co/alice/gallery' }) },
-      scripting: {
-        executeScript: async ({ func, args }) => {
-          executeCalls++;
-          const sandbox = {
-            location: injectedLocation,
-            URLSearchParams,
-            setTimeout,
-            fetch: async () => {
-              fetchCalls++;
-              return { ok: true, status: 200, json: async () => ({ media: [], next_cursor: '' }), text: async () => '' };
-            },
-            window: { scrollTo: () => { scrolled = true; }, innerHeight: 800, scrollY: 0, scrollX: 0 },
-            document: { scripts: [], documentElement: { scrollHeight: 800 }, querySelectorAll: () => [] },
-          };
-          const fn = vm.runInNewContext(`(${func.toString()})`, sandbox);
-          try {
-            return [{ result: await fn(...args) }];
-          } catch (err) {
-            return [{ error: { message: err.message } }];
-          }
-        },
-      },
-    };
-    await assert.rejects(vscoTab.readStateScript(1, 'alice'), /VSCO/);
-    await assert.rejects(vscoTab.fetchApiPage(1, 'site123', 'cursor1'), /VSCO/);
-    await assert.rejects(vscoTab.scrollAndRead(1, 0), /VSCO/);
-    assert.equal(fetchCalls, 0);
-    assert.equal(scrolled, false);
-
-    // 3. Valid VSCO origin succeeds.
-    injectedLocation = new URL('https://vsco.co/alice/gallery');
-    const ok = await vscoTab.fetchApiPage(1, 'site123', 'cursor1');
-    assert.deepEqual(JSON.parse(JSON.stringify(ok)), { httpStatus: 200, json: { media: [], next_cursor: '' } });
-    assert.equal(fetchCalls, 1);
-  } finally {
-    if (prevChrome === undefined) delete globalThis.chrome;
-    else globalThis.chrome = prevChrome;
-  }
 });
 
 // Chrome and the Web Store refuse a manifest whose name or description is too long.
@@ -1601,8 +1367,7 @@ test('sidepanel: incremental appends skip unchanged tiles, coalesce derived stat
     'actions', 'download', 'progress', 'progress-fill', 'progress-text',
     'conflict-dialog', 'conflict-text', 'conflict-list', 'conflict-continue',
     'summary-dialog', 'summary-title', 'summary-text', 'summary-list',
-    'vsco', 'vsco-title', 'vsco-hint', 'vsco-collect', 'vsco-cancel', 'vsco-exit',
-    'vsco-status', 'vsco-note', 'picks', 'picks-clear',
+    'picks', 'picks-clear',
   ]) makeEl('div', id);
   const tileTemplate = makeEl('template', 'tile-template');
   tileTemplate.content = { firstElementChild: new MockEl('li') };
@@ -1626,8 +1391,6 @@ test('sidepanel: incremental appends skip unchanged tiles, coalesce derived stat
   let currentTabs = [];
   let onHighlighted = null;
   let onConnect = null;
-  let scriptingHandler = async () => [{ result: null }];
-  const origSetTimeout = globalThis.setTimeout;
   const origFetch = globalThis.fetch;
   const jpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0, 0x10, 0x4a, 0x46, 0x49, 0x46, 0, 1]);
 
@@ -1659,7 +1422,6 @@ test('sidepanel: incremental appends skip unchanged tiles, coalesce derived stat
     });
     setGlobal('requestAnimationFrame', (cb) => { const id = rafSeq++; rafQueue.set(id, cb); return id; });
     setGlobal('cancelAnimationFrame', (id) => { rafQueue.delete(id); });
-    setGlobal('setTimeout', (fn, ms, ...args) => origSetTimeout(fn, ms === 400 ? 0 : ms, ...args));
     setGlobal('Image', class {
       constructor() { this.naturalWidth = 800; this.naturalHeight = 600; }
       async decode() {}
@@ -1700,7 +1462,7 @@ test('sidepanel: incremental appends skip unchanged tiles, coalesce derived stat
         onUpdated: { addListener: () => {} },
       },
       scripting: {
-        executeScript: (opts) => scriptingHandler(opts),
+        executeScript: async () => [{ result: null }],
         unregisterContentScripts: async () => {},
         registerContentScripts: async () => {},
       },
@@ -1714,71 +1476,56 @@ test('sidepanel: incremental appends skip unchanged tiles, coalesce derived stat
     await sleepMs(30);
     flushRaf();
 
-    // 1. VSCO incremental appends do not re-update unchanged tiles or call querySelector after creation.
-    currentTabs = [{ id: 1, index: 0, highlighted: true, active: true, url: 'https://vsco.co/testuser/gallery', title: 'VSCO' }];
+    // 1. Collecting more items does not re-update unchanged tiles or call querySelector after creation.
+    currentTabs = [{ id: 1, index: 0, highlighted: true, active: true, url: 'https://site.test/1', title: 'Site' }];
     onHighlighted({ windowId: 1 });
     await sleepMs(150);
     flushRaf();
 
-    const makeBatch = (start, count) => Array.from({ length: count }, (_, i) => {
-      const n = start + i;
-      const id = `m${String(n).padStart(3, '0')}`;
-      return { id, responsiveUrl: `im.vsco.co/1/2/${id}/vsco_${n}.jpg`, isVideo: false, width: 1080, height: 1350 };
+    const posted = [];
+    let onPortMessage = null;
+    onConnect({
+      name: 'tid-collect',
+      sender: { tab: { id: 1, windowId: 1 } },
+      onDisconnect: { addListener: () => {} },
+      onMessage: { addListener: (fn) => { onPortMessage = fn; } },
+      postMessage: (msg) => posted.push(msg),
     });
-    const pages = [makeBatch(0, 14), makeBatch(14, 14), makeBatch(28, 14)];
-    let pageIdx = 0;
-    let firstBatchTiles = [];
-    let firstBatchUpdatesBeforePage2 = [];
-    scriptingHandler = async ({ args }) => {
-      if (args.length === 1) {
-        const first = pages[0];
-        const st = {
-          entities: { images: Object.fromEntries(first.map((x) => [x.id, x])), videos: {} },
-          medias: { byId: {}, bySiteId: { 123: { medias: first.map((x) => ({ type: 'image', image: x.id })), nextCursor: 'c1' } } },
-          sites: { siteByUsername: { testuser: { error: '', site: { id: 123, name: 'testuser' } } } },
-        };
-        pageIdx = 1;
-        return [{ result: { text: `window.__PRELOADED_STATE__ = ${JSON.stringify(st)};`, source: 'fetch', httpStatus: 200 } }];
+    const collect = async (start, count) => {
+      for (let n = start; n < start + count; n++) {
+        onPortMessage({ type: 'pick', url: `https://img.test/${n}.jpg`, pageUrl: 'https://site.test/1', pageTitle: 'Site' });
       }
-      if (pageIdx === 1) {
-        // Snapshot first-page tiles right before page 2 arrives.
-        firstBatchTiles = [...byId.get('grid').children];
-        for (const t of firstBatchTiles) t._created = true;
-        firstBatchUpdatesBeforePage2 = firstBatchTiles.map((t) => t._tileUpdates);
+      const loaded = () => byId.get('grid').children.filter((t) => t.classList.contains('ready')).length;
+      for (let i = 0; i < 100 && loaded() < start + count - 1; i++) {
+        await sleepMs(10);
+        flushRaf();
       }
-      const batch = pages[pageIdx++] || [];
-      const media = batch.map((x) => ({
-        type: 'image',
-        image: { _id: x.id, responsive_url: x.responsiveUrl, is_video: false, width: x.width, height: x.height },
-      }));
-      return [{ result: { httpStatus: 200, json: { media, next_cursor: pageIdx < pages.length ? `c${pageIdx}` : '' } } }];
-    };
-
-    byId.get('vsco-collect').click();
-    for (let i = 0; i < 60 && byId.get('grid').children.length < 42; i++) {
-      await sleepMs(10);
       flushRaf();
-    }
-    flushRaf();
+    };
+    await collect(1, 14);
+    const firstBatchTiles = [...byId.get('grid').children];
+    for (const t of firstBatchTiles) t._created = true;
+    const firstBatchUpdates = firstBatchTiles.map((t) => t._tileUpdates);
+    await collect(15, 28);
 
     const grid = byId.get('grid');
     assert.equal(grid.children.length, 42);
     assert.equal(firstBatchTiles.length, 14);
     assert.deepEqual(
       firstBatchTiles.map((t) => t._tileUpdates),
-      firstBatchUpdatesBeforePage2,
-      'appending pages 2 and 3 must not re-update unchanged tiles from page 1',
+      firstBatchUpdates,
+      'collecting more items must not re-update the unchanged tiles',
     );
     assert.equal(
       firstBatchTiles.reduce((sum, t) => sum + t._runtimeQs, 0),
       0,
       'updateTile and updateDerived must perform zero querySelector calls after tile creation',
     );
-    assert.equal(grid.children[0]._parts['.fname'].textContent, 'testuser_01.jpg');
-    assert.equal(grid.children[41]._parts['.fname'].textContent, 'testuser_42.jpg');
+    assert.equal(grid.children[0]._parts['.fname'].textContent, 'House_01.jpg');
+    assert.equal(grid.children[41]._parts['.fname'].textContent, 'House_42.jpg');
 
     // 2. Typing a 10-character prefix coalesces updateDerived to 1 rAF and debounces storage writes to 1 call.
-    byId.get('vsco-exit').click();
+    byId.get('picks-clear').click();
     await sleepMs(30);
     flushRaf();
     storageWrites.length = 0;
@@ -1804,15 +1551,6 @@ test('sidepanel: incremental appends skip unchanged tiles, coalesce derived stat
     assert.equal(storageWrites[0].settings.prefix, 'FlushMe');
 
     // 3. Collect mode sends accurate badge labels via sendLabels after addPick, checkbox toggle, and removePick.
-    const posted = [];
-    let onPortMessage = null;
-    onConnect({
-      name: 'tid-collect',
-      sender: { tab: { id: 1, windowId: 1 } },
-      onDisconnect: { addListener: () => {} },
-      onMessage: { addListener: (fn) => { onPortMessage = fn; } },
-      postMessage: (msg) => posted.push(msg),
-    });
     const urlA = 'https://img.test/a.jpg';
     const urlB = 'https://img.test/b.jpg';
     onPortMessage({ type: 'pick', url: urlA, pageUrl: 'https://site.test/1', pageTitle: 'A' });
@@ -5801,8 +5539,7 @@ async function withSidepanelPickerHarness(queryTag, fn) {
     'actions', 'download', 'progress', 'progress-bar', 'progress-fill', 'progress-text',
     'conflict-dialog', 'conflict-text', 'conflict-list', 'conflict-continue',
     'summary-dialog', 'summary-title', 'summary-text', 'summary-list',
-    'vsco', 'vsco-title', 'vsco-hint', 'vsco-collect', 'vsco-cancel', 'vsco-exit',
-    'vsco-status', 'vsco-note', 'picks', 'picks-clear',
+    'picks', 'picks-clear',
     'page-picker', 'page-picker-toggle', 'page-picker-refresh', 'page-picker-unavailable',
     'page-picker-status', 'page-picker-panel', 'page-picker-list',
   ]) makeEl('div', id);
@@ -6703,8 +6440,7 @@ test('sidepanel: shared reorder popover moves tiles, enforces boundaries, handle
     'actions', 'download', 'progress', 'progress-bar', 'progress-fill', 'progress-text',
     'conflict-dialog', 'conflict-text', 'conflict-list', 'conflict-continue',
     'summary-dialog', 'summary-title', 'summary-text', 'summary-list',
-    'vsco', 'vsco-title', 'vsco-hint', 'vsco-collect', 'vsco-cancel', 'vsco-exit',
-    'vsco-status', 'vsco-note', 'picks', 'picks-clear',
+    'picks', 'picks-clear',
     'page-picker', 'page-picker-toggle', 'page-picker-refresh', 'page-picker-unavailable',
     'page-picker-status', 'page-picker-panel', 'page-picker-list',
   ]) makeEl('div', id);
@@ -7285,8 +7021,7 @@ test('sidepanel: Collection auto-unticks written items, continues high-water num
     'actions', 'download', 'progress', 'progress-bar', 'progress-fill', 'progress-text',
     'conflict-dialog', 'conflict-text', 'conflict-list', 'conflict-continue',
     'summary-dialog', 'summary-title', 'summary-text', 'summary-list',
-    'vsco', 'vsco-title', 'vsco-hint', 'vsco-collect', 'vsco-cancel', 'vsco-exit',
-    'vsco-status', 'vsco-note', 'picks', 'picks-clear',
+    'picks', 'picks-clear',
     'page-picker', 'page-picker-toggle', 'page-picker-refresh', 'page-picker-unavailable',
     'page-picker-status', 'page-picker-panel', 'page-picker-list',
   ]) makeEl('div', id);
@@ -7625,13 +7360,12 @@ import {
   summarizeResults,
 } from './e2e/run.mjs';
 
-test('e2e runner: discovers e2e.mjs and all *-offline.mjs suites, excluding vsco-live.mjs and helpers', () => {
+test('e2e runner: discovers e2e.mjs and all *-offline.mjs suites, excluding live tests and helpers', () => {
   const realSuites = discoverSuites(E2E_DIR);
   assert.equal(realSuites[0], 'e2e.mjs');
   assert.ok(realSuites.includes('panel-offline.mjs'));
   assert.ok(realSuites.includes('collect-streamed-offline.mjs'));
   assert.ok(realSuites.includes('collect-tabfetch-offline.mjs'));
-  assert.ok(!realSuites.includes('vsco-live.mjs'));
   assert.ok(!realSuites.includes('run.mjs'));
   assert.ok(!realSuites.includes('harness.mjs'));
   assert.ok(!realSuites.includes('chrome.mjs'));
@@ -7641,7 +7375,7 @@ test('e2e runner: discovers e2e.mjs and all *-offline.mjs suites, excluding vsco
     writeFileSync(path.join(dir, 'z-offline.mjs'), '');
     writeFileSync(path.join(dir, 'a-offline.mjs'), '');
     writeFileSync(path.join(dir, 'e2e.mjs'), '');
-    writeFileSync(path.join(dir, 'vsco-live.mjs'), '');
+    writeFileSync(path.join(dir, 'site-live.mjs'), '');
     writeFileSync(path.join(dir, 'helper.mjs'), '');
     mkdirSync(path.join(dir, 'dir-offline.mjs'));
     assert.deepEqual(discoverSuites(dir), ['e2e.mjs', 'a-offline.mjs', 'z-offline.mjs']);
@@ -7651,9 +7385,9 @@ test('e2e runner: discovers e2e.mjs and all *-offline.mjs suites, excluding vsco
 });
 
 test('e2e runner: filters suites case-insensitively and returns empty array when nothing matches', () => {
-  const suites = ['e2e.mjs', 'collect-offline.mjs', 'panel-offline.mjs', 'vsco-offline.mjs'];
+  const suites = ['e2e.mjs', 'collect-offline.mjs', 'panel-offline.mjs', 'video-tabs-offline.mjs'];
   assert.deepEqual(filterSuites(suites, []), suites);
-  assert.deepEqual(filterSuites(suites, ['PANEL', 'vsco']), ['panel-offline.mjs', 'vsco-offline.mjs']);
+  assert.deepEqual(filterSuites(suites, ['PANEL', 'video']), ['panel-offline.mjs', 'video-tabs-offline.mjs']);
   assert.deepEqual(filterSuites(suites, ['collect']), ['collect-offline.mjs']);
   assert.deepEqual(filterSuites(suites, ['nonexistent']), []);
 });
@@ -7664,7 +7398,7 @@ test('e2e runner: detects fixture and AAC requirements accurately across all off
   const withAac = suites.filter((s) => needsAac(readFileSync(path.join(E2E_DIR, s), 'utf8')));
 
   assert.ok(withFixtures.includes('e2e.mjs'));
-  assert.ok(withFixtures.includes('vsco-offline.mjs'));
+  assert.ok(withFixtures.includes('video-tabs-offline.mjs'));
   assert.ok(!withFixtures.includes('collect-offline.mjs'), 'it mentions fixtures only in a comment');
   assert.equal(needsFixtures('// no fixtures are needed\nconst x = 1;'), false);
   assert.equal(needsFixtures('  // still a comment about fixtures\n'), false);
@@ -7734,7 +7468,7 @@ test('e2e runner: parses FAIL lines and includes exit code and error output when
   const summary = summarizeResults([
     { suite: 'e2e.mjs', status: 'passed' },
     {
-      suite: 'vsco-offline.mjs',
+      suite: 'video-tabs-offline.mjs',
       status: 'failed',
       exitCode: 1,
       failedChecks: ['saves full size  — expected 1080x1350, got 640x480'],
@@ -7753,7 +7487,7 @@ test('e2e runner: parses FAIL lines and includes exit code and error output when
   assert.equal(summary.notRun, 0);
   assert.equal(summary.exitCode, 1);
   assert.match(summary.text, /PASS\s+e2e\.mjs/);
-  assert.match(summary.text, /FAIL\s+vsco-offline\.mjs \(exit code 1\)/);
+  assert.match(summary.text, /FAIL\s+video-tabs-offline\.mjs \(exit code 1\)/);
   assert.match(summary.text, /saves full size/);
   assert.match(summary.text, /FAIL\s+panel-offline\.mjs \(exit code 2\)/);
   assert.match(summary.text, /No Chrome found/);
@@ -8039,8 +7773,7 @@ test('sidepanel: restores keyboard focus when controls hide or disable and guard
     'actions', 'download', 'progress', 'progress-bar', 'progress-fill', 'progress-text',
     'conflict-dialog', 'conflict-text', 'conflict-list', 'conflict-continue',
     'summary-dialog', 'summary-title', 'summary-text', 'summary-list',
-    'vsco', 'vsco-title', 'vsco-hint', 'vsco-collect', 'vsco-cancel', 'vsco-exit',
-    'vsco-status', 'vsco-note', 'picks', 'picks-clear',
+    'picks', 'picks-clear',
     'page-picker', 'page-picker-toggle', 'page-picker-refresh', 'page-picker-unavailable',
     'page-picker-status', 'page-picker-panel', 'page-picker-list',
   ]) makeEl('div', id);
@@ -8049,7 +7782,6 @@ test('sidepanel: restores keyboard focus when controls hide or disable and guard
   byId.get('source').append(byId.get('use-all'));
   byId.get('picks').append(byId.get('picks-clear'));
   byId.get('page-picker').append(byId.get('page-picker-toggle'), byId.get('page-picker-refresh'), byId.get('page-picker-panel'));
-  byId.get('vsco').append(byId.get('vsco-collect'), byId.get('vsco-cancel'), byId.get('vsco-exit'));
 
   const tileTemplate = makeEl('template', 'tile-template');
   tileTemplate.content = { firstElementChild: new MockEl('li') };
@@ -8071,7 +7803,6 @@ test('sidepanel: restores keyboard focus when controls hide or disable and guard
   const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13]);
   let onHighlighted = null;
   let onConnectListener = null;
-  let releaseVscoScript = null;
 
   try {
     setGlobal('indexedDB', mockIndexedDB);
@@ -8147,12 +7878,7 @@ test('sidepanel: restores keyboard focus when controls hide or disable and guard
         onUpdated: { addListener() {} },
       },
       scripting: {
-        executeScript: async (opts) => {
-          if (opts?.func) {
-            return await new Promise((resolve) => { releaseVscoScript = resolve; });
-          }
-          return [];
-        },
+        executeScript: async () => [],
         registerContentScripts: async () => {},
         unregisterContentScripts: async () => {},
       },
@@ -8283,73 +8009,8 @@ test('sidepanel: restores keyboard focus when controls hide or disable and guard
     assert.equal(byId.get('download').disabled, true);
     assert.equal(activeEl, byId.get('choose-folder'), 'cancelling #conflict-dialog with disabled #download falls back to #choose-folder');
 
-    // 3. renderVsco() transfers focus between #vsco-collect and #vsco-cancel, and does not steal background focus.
-    currentTabs = [
-      { id: 3, windowId: 1, index: 0, highlighted: true, active: true, status: 'complete', url: 'https://vsco.co/testartist/gallery', title: 'VSCO' },
-    ];
-    onHighlighted({ windowId: 1 });
-    await sleepMs(160);
-    assert.equal(byId.get('vsco').hidden, false);
-    assert.equal(byId.get('vsco-collect').hidden, false);
-    assert.equal(byId.get('vsco-collect').disabled, false);
-
-    // Start collecting while focused on #vsco-collect -> focus transfers to #vsco-cancel.
-    byId.get('vsco-collect').focus();
-    byId.get('vsco-collect').click();
-    await sleepMs(20);
-    assert.equal(byId.get('vsco-collect').hidden, true);
-    assert.equal(byId.get('vsco-cancel').hidden, false);
-    assert.equal(activeEl, byId.get('vsco-cancel'), 'starting VSCO collect moves focus to #vsco-cancel');
-
-    // Stop collecting while focused on #vsco-cancel -> focus returns to #vsco-collect.
-    byId.get('vsco-cancel').click();
-    releaseVscoScript([{ result: { text: '', source: 'document', httpStatus: 200 } }]);
-    releaseVscoScript = null;
-    await sleepMs(30);
-    assert.equal(byId.get('vsco-cancel').hidden, true);
-    assert.equal(byId.get('vsco-collect').hidden, false);
-    assert.equal(activeEl, byId.get('vsco-collect'), 'stopping VSCO collect moves focus back to #vsco-collect');
-
-    // Background completion does not steal focus when another control is focused.
-    byId.get('prefix').focus();
-    byId.get('vsco-collect').click();
-    await sleepMs(20);
-    assert.equal(activeEl, byId.get('prefix'), 'background collect start preserves focus on #prefix');
-    byId.get('vsco-cancel').click();
-    releaseVscoScript([{ result: { text: '', source: 'document', httpStatus: 200 } }]);
-    releaseVscoScript = null;
-    await sleepMs(30);
-    assert.equal(activeEl, byId.get('prefix'), 'background collect end preserves focus on #prefix');
-
-    // 4. #vsco-exit moves focus to #vsco-collect when #vsco stays visible, and falls back when #vsco hides.
-    assert.equal(byId.get('vsco-exit').hidden, false);
-    announcements.length = 0;
-    byId.get('vsco-exit').focus();
-    byId.get('vsco-exit').click();
-    await sleepMs(30);
-    assert.equal(byId.get('vsco-exit').hidden, true);
-    assert.equal(byId.get('vsco').hidden, false);
-    assert.equal(activeEl, byId.get('vsco-collect'), '#vsco-exit moves focus to #vsco-collect while #vsco stays visible');
-    assert.ok(announcements.includes('Back to tabs.'), 'announces Back to tabs');
-
-    // Re-enter VSCO, then replace tab with a non-VSCO page before clicking #vsco-exit so #vsco hides.
-    byId.get('vsco-collect').click();
-    await sleepMs(20);
-    byId.get('vsco-cancel').click();
-    releaseVscoScript([{ result: { text: '', source: 'document', httpStatus: 200 } }]);
-    releaseVscoScript = null;
-    await sleepMs(30);
-    currentTabs = [
-      { id: 3, windowId: 1, index: 0, highlighted: true, active: true, status: 'complete', url: 'https://gallery.example/other', title: 'Other' },
-    ];
-    byId.get('vsco-exit').focus();
-    byId.get('vsco-exit').click();
-    await sleepMs(30);
-    assert.equal(byId.get('vsco').hidden, true);
-    assert.equal(activeEl, byId.get('page-picker-toggle'), '#vsco-exit falls back to #page-picker-toggle when #vsco hides');
-
-    // 5. Held-Enter repeat guard prevents repeated Enter on all focus-handoff target buttons.
-    for (const id of ['toggle-all', 'help-button', 'page-picker-toggle', 'vsco-collect', 'vsco-cancel', 'vsco-exit', 'choose-folder', 'download']) {
+    // 3. Held-Enter repeat guard prevents repeated Enter on all focus-handoff target buttons.
+    for (const id of ['toggle-all', 'help-button', 'page-picker-toggle', 'choose-folder', 'download']) {
       let preventedRepeat = false;
       byId.get(id).dispatchEvent({ type: 'keydown', key: 'Enter', repeat: true, preventDefault() { preventedRepeat = true; } });
       assert.equal(preventedRepeat, true, `repeated Enter is prevented on #${id}`);
