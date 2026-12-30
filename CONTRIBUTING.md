@@ -61,7 +61,7 @@ node tools/check-guardrails.mjs
 
 Bulkfetch makes strict promises to users. Treat any change that breaks one as a defect:
 
-- No accounts, analytics, tracking, or servers of our own. Requests go only to the sites the user is saving from.
+- No accounts, analytics, tracking, or servers of our own. Requests go only to the sites the user is viewing, collecting from or saving from.
 - No remote code. All extension code and bundled libraries live in the repository.
 - Collect mode runs only while the side panel is open, reads page data only to locate the clicked video, keeps it in memory, and sends it nowhere.
 - A public web page must never be able to use the extension to reach the user's computer or private network.

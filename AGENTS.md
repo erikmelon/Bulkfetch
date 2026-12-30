@@ -5,6 +5,7 @@ Human and AI contributors follow the same rules. Below are the ones that do the 
 - Before you plan or write any change: [`CONTRIBUTING.md`](CONTRIBUTING.md), for what must never break, settled design choices, scope and releases.
 - When you change what the user sees or does: **For contributors** in [`ACCESSIBILITY.md`](ACCESSIBILITY.md).
 - When you write text that users read, including names only screen readers read: [`GLOSSARY.md`](GLOSSARY.md).
+- When you change what Bulkfetch requests, reads or stores, or when it does so: [`PRIVACY.md`](PRIVACY.md), and correct it in the same pull request.
 - When you touch fetching, redirects, previews or page access, or find a vulnerability: [`SECURITY.md`](SECURITY.md).
 
 ## Behavior to keep
