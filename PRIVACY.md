@@ -8,12 +8,12 @@ Bulkfetch runs entirely in your browser on your computer. It has no accounts, no
 
 Chrome shows permission warnings when you install Bulkfetch. Here is every permission declared in `extension/manifest.json` and why it is needed:
 
-- **Access to all websites (`<all_urls>`):** Bulkfetch saves images and videos from the sites you open in **Selected tabs**, Alt+click on a page, or pick from the **Pick from page** list for your **Collection**. Because those items can be on any website, Chrome requires access to all URLs so the extension can fetch files and previews, check selected tabs, read sizes offered by the page, collect items in the active tab, and register the streamed video script on pages that load while the side panel is open.
+- **Access to all websites (`<all_urls>`):** Bulkfetch saves images and videos from the sites you open in **Selected tabs**, Alt+click on a page, or pick from the **Pick from page** list for your **Collection**. Because those items can be on any website, Chrome requires access to all URLs so the extension can fetch files and previews, check selected tabs, read sizes offered by the page, collect items in the tabs you view in the panel's window, and register the streamed video script on pages that load while the side panel is open.
 - **Tabs (`tabs`):** Bulkfetch reads the selected tabs in the panel's window (or all tabs in that window when you choose to use all tabs) and listens for tab selection, navigation, and tab-order changes so the grid stays up to date. It also connects to an open tab when fetching or downloading an item through its page.
 - **Side panel (`sidePanel`):** Clicking the toolbar icon opens Bulkfetch in Chrome's side panel rather than a popup, because a popup closes as soon as the folder picker opens.
 - **Scripting (`scripting`):** Bulkfetch injects scripts into tabs for three purposes:
-  - In the active tab while the side panel is open, to handle Alt+clicks, list images and videos when you open **Pick from page**, and draw numbered badges on the page.
-  - On every page that loads in any window while the side panel is open, by registering `extension/content/videodata.js` for `<all_urls>` so it can read streamed video qualities from the page's own data (it stops reading after 30 seconds in any tab where no collector is active).
+  - In each tab you view in the panel's window while the side panel is open, to handle Alt+clicks, list images and videos when you open **Pick from page**, and draw numbered badges on the page.
+  - On every page that loads in any window while the side panel is open, by registering `extension/content/videodata.js` for `<all_urls>` so it can read streamed video qualities from the page's own data (it stops reading after 30 seconds in tabs you haven't viewed in the panel's window).
   - When a direct fetch does not return an image or video (or fails), to check a selected tab's content type or fetch an item from inside its tab so the page's cookies and Chrome's cache apply, or to download a video file through an open tab of its site.
 - **Storage (`storage`):** Bulkfetch saves your naming and proxy fallback settings locally in `chrome.storage.local` so you do not have to re-enter them each time you open the panel, and stores short-lived preview tokens in `chrome.storage.session` while the side panel is open so video and **Pick from page** previews can be served without following redirects.
 
@@ -30,15 +30,16 @@ Bulkfetch stores only the small amount of local state needed for its features, a
 
 While the side panel is open, Bulkfetch uses two scripts to collect items:
 
-- `extension/content/collect.js` runs in the active tab to handle Alt+clicks, draw each collected item's badge on the page, and — when you open **Pick from page** — read the page's visible images and videos to list them in the side panel and highlight the focused item on the page.
-- `extension/content/videodata.js` is registered dynamically for `<all_urls>` with `persistAcrossSessions: false` when the side panel opens and unregistered when it closes, so it is added to every page that loads, in any window, while the panel is open (and is also injected into the active tab alongside `collect.js`). It reads streamed video qualities from the page's own data so Alt+clicking a streamed video can save its largest picture and sound files.
+- `extension/content/collect.js` runs in the active tab, and in each tab you switch to in the panel's window, to handle Alt+clicks, draw each collected item's badge on the page, and — when you open **Pick from page** — read the page's visible images and videos to list them in the side panel and highlight the focused item on the page.
+- `extension/content/videodata.js` is registered dynamically for `<all_urls>` with `persistAcrossSessions: false` when the side panel opens and unregistered when it closes, so it is added to every page that loads, in any window, while the panel is open (and is also added alongside `collect.js`). It reads streamed video qualities from the page's own data so Alt+clicking a streamed video can save its largest picture and sound files.
 
 How `extension/content/videodata.js` behaves:
 
 - It reads only data the page itself already reads (inline scripts, XHR responses, and `fetch` responses the page reads as text or JSON) and leaves the page's downloads and responses untouched.
 - It skips inline scripts, XHR responses, and `fetch` text responses larger than 16 MB (this 16 MB limit does not apply to `fetch` responses the page reads as JSON).
 - Video data is kept only in memory and is never sent to external servers.
-- In any tab where no collector is active (such as a background tab, a tab in another window, or after the side panel closes), it stops reading after 30 seconds.
+- In a tab you haven't viewed in the panel's window while the side panel is open, it stops reading after 30 seconds. In a tab you have viewed there, both scripts stay until you close the side panel or leave the page, even when you switch to another tab.
+- When the side panel closes, it stops reading within 30 seconds.
 
 ## Network traffic
 
