@@ -8,17 +8,12 @@ import { pickerPreviewUrl, revokePreview } from '../lib/preview.js';
 import { joinTracks } from '../lib/mux.js';
 import { extensionFor, resolveType } from '../lib/imagetype.js';
 import * as folder from '../lib/folder.js';
-import * as vsco from '../lib/vsco.js';
-import * as vscoTab from '../lib/vsco-tab.js';
 import { peekBytes, idleAbort, bodySize, sizeProgress } from '../lib/stream.js';
 import { createAnnouncer } from '../lib/announce.js';
 
 const MAX_PARALLEL_LOADS = 4;
-// VSCO mode: pauses so the site isn't hammered, and limits for the page-scroll fallback.
-const VSCO_PAGE_DELAY_MS = 400;
-const VSCO_DOWNLOAD_DELAY_MS = 250;
-const VSCO_DOM_QUIET_ROUNDS = 3;
-const VSCO_DOM_MAX_ROUNDS = 400;
+// A short pause between files fetched while saving, so the site isn't hammered.
+const DOWNLOAD_DELAY_MS = 250;
 // A file fetched at save time fails if no bytes arrive for this long.
 const STALL_TIMEOUT_MS = 60_000;
 // From this size the progress line says to keep the panel open.
@@ -77,14 +72,6 @@ const els = {
   summaryText: $('summary-text'),
   summaryList: $('summary-list'),
   tileTemplate: $('tile-template'),
-  vsco: $('vsco'),
-  vscoTitle: $('vsco-title'),
-  vscoHint: $('vsco-hint'),
-  vscoCollect: $('vsco-collect'),
-  vscoCancel: $('vsco-cancel'),
-  vscoExit: $('vsco-exit'),
-  vscoStatus: $('vsco-status'),
-  vscoNote: $('vsco-note'),
   picks: $('picks'),
   picksClear: $('picks-clear'),
   pagePicker: $('page-picker'),
@@ -100,12 +87,11 @@ const els = {
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const announcer = createAnnouncer({ className: 'visually-hidden' });
 let lastNameWarning = '';
-let lastVscoNote = '';
 
 /**
  * @typedef {object} Entry
- * @property {string} [previewUrl] thumbnail shown when there is no blob yet (VSCO)
- * @property {string} [remoteUrl] file fetched only when saving (VSCO originals, videos)
+ * @property {string} [previewUrl] still shown when there is no blob (collected videos)
+ * @property {string} [remoteUrl] file fetched only when saving (videos)
  * @property {string} [playUrl] what the tile plays, when not remoteUrl itself (collected videos, see lib/preview.js)
  * @property {string} [audioUrl] a streamed video's separate audio file, joined with remoteUrl when saving
  * @property {import('../lib/loader.js').Fetch} [fetchAudio] how to fetch audioUrl
@@ -146,14 +132,14 @@ const state = {
   settings: { ...DEFAULT_SETTINGS },
   allowLocalProxyFallback: false,
   useAll: false,
-  /** @type {Map<string, Entry>} cache of every tab seen (and VSCO photos), so re-selecting does not refetch */
+  /** @type {Map<string, Entry>} cache of every tab seen (and collected items), so re-selecting does not refetch */
   entries: new Map(),
   /** @type {string[]} entry keys in grid (= save) order */
   order: [],
-  /** Natural order: tab-strip order, or gallery order in VSCO mode. "Reset order" returns to it. */
+  /** Natural order: tab-strip order, or the order items were collected in. "Reset order" returns to it. */
   tabStripOrder: [],
   /**
-   * 'tabs': one image per selected tab. 'vsco': every photo of one VSCO gallery.
+   * 'tabs': one image per selected tab.
    * 'picks': images Alt+clicked on pages (collect mode).
    */
   mode: 'tabs',
@@ -161,12 +147,6 @@ const state = {
   picks: [],
   /** @type {{folder: FileSystemDirectoryHandle|null, prefix: string, start: number, highWater: number}|null} */
   picksNumbering: null,
-  /** @type {{tabId: number, username: string}|null} the single selected tab, when it is a VSCO gallery */
-  vscoOffer: null,
-  /** VSCO mode state, null in tabs mode. */
-  vsco: null,
-  /** The user's own prefix while VSCO mode suggests <username>. */
-  savedPrefix: null,
   customOrder: false,
   /** @type {FileSystemDirectoryHandle|null} */
   folder: null,
@@ -331,15 +311,6 @@ async function refresh() {
   const prevActiveTabId = state.activeTab?.id ?? null;
   state.activeTab = activeTab ? { id: activeTab.id, url: activeTab.pendingUrl || activeTab.url || '' } : null;
 
-  const offerTab = single ? (highlighted[0] || tabs.find((t) => t.active)) : null;
-  const offerUrl = offerTab ? (offerTab.pendingUrl || offerTab.url || '') : '';
-  const username = offerUrl ? vsco.parseGalleryUrl(offerUrl) : null;
-  state.vscoOffer = username ? { tabId: offerTab.id, username } : null;
-  // VSCO mode lasts while its tab is the only selected tab, even if that tab
-  // moves to another page of the site (e.g. opens a photo), but not to
-  // another account's gallery.
-  if (state.mode === 'vsco' && !isSameGallery(state.vsco, single ? offerTab : null, username)) exitVsco();
-  renderVsco();
   renderPicks();
   renderPagePicker();
   if (state.pagePicker.open && prevActiveTabId !== state.activeTab?.id) {
@@ -385,13 +356,6 @@ async function refresh() {
 }
 
 const tabKey = (tabId) => `tab:${tabId}`;
-
-function isSameGallery(v, tab, username) {
-  if (!tab || tab.id !== v.tabId) return false;
-  if (tab.pendingUrl && !vsco.isVscoUrl(tab.pendingUrl)) return false;
-  if (username) return username.toLowerCase() === v.username.toLowerCase();
-  return vsco.isVscoUrl(tab.pendingUrl || tab.url || '');
-}
 
 /** Sets the natural order; a custom order keeps its arrangement and gets new keys at the end. */
 function setNaturalOrder(keys) {
@@ -551,7 +515,7 @@ function firstFocusableControl(candidates) {
 
 function nearbyStripFallback() {
   return firstFocusableControl([
-    els.pagePicker?.hidden ? null : els.pagePickerToggle,
+    els.pagePickerToggle,
     els.source?.hidden ? null : els.useAll,
     els.toggleAll,
     els.helpButton,
@@ -572,7 +536,7 @@ function restoreDownloadFocus(dialog = null) {
     tileFocusTarget(state.entries.get(state.order[0])),
     els.prefix,
     els.numberingButton,
-    els.pagePicker?.hidden ? null : els.pagePickerToggle,
+    els.pagePickerToggle,
     els.toggleAll,
     els.helpButton,
   ]);
@@ -779,11 +743,7 @@ function updateDerived() {
   // Top bar: the counts line names the source, the icon follows it
   if (document.body.dataset.source !== state.mode) document.body.dataset.source = state.mode;
   const parts = [];
-  if (state.mode === 'vsco') {
-    parts.push(`VSCO @${state.vsco.username}`);
-    if (orderLen) parts.push(`${orderLen} photo${orderLen === 1 ? '' : 's'}`);
-    if (state.vsco.videos) parts.push(`${state.vsco.videos} video${state.vsco.videos === 1 ? '' : 's'} skipped`);
-  } else if (state.mode === 'picks') {
+  if (state.mode === 'picks') {
     parts.push(`${orderLen} collected`);
   } else if (orderLen) {
     parts.push(`${orderLen} tab${orderLen === 1 ? '' : 's'}`);
@@ -840,7 +800,7 @@ function updateDerived() {
 
   // Download button
   const total = items.length + pendingIncluded;
-  const downloadDisabled = state.busy || total === 0 || !!state.vsco?.collecting;
+  const downloadDisabled = state.busy || total === 0;
   if (els.download.disabled !== downloadDisabled) els.download.disabled = downloadDisabled;
   const noun = itemNoun(items);
   const downloadText = total ? `Download ${total} ${noun}${total === 1 ? '' : 's'}` : 'Download';
@@ -1204,18 +1164,12 @@ const SETTINGS_SAVE_DEBOUNCE_MS = 250;
 let settingsSaveTimer = 0;
 let settingsSavePending = false;
 
-function settingsToStore() {
-  // In VSCO mode the prefix is a per-gallery suggestion; the user's own prefix stays saved.
-  return state.mode === 'vsco' && state.savedPrefix !== null
-    ? { ...state.settings, prefix: state.savedPrefix } : state.settings;
-}
-
 async function writeSettingsNow() {
   clearTimeout(settingsSaveTimer);
   settingsSaveTimer = 0;
   settingsSavePending = false;
   try {
-    await chrome.storage.local.set({ settings: settingsToStore() });
+    await chrome.storage.local.set({ settings: state.settings });
   } catch (err) {
     console.warn('Could not save settings', err);
   }
@@ -1313,7 +1267,6 @@ function setBusy(busy) {
   }
   if (busy && els.numbering.matches(':popover-open')) els.numbering.hidePopover();
   if (busy) closeReorderMenu({ restoreFocus: false });
-  renderVsco();
   renderPicks();
   renderPagePicker();
   for (const id of state.order) updateTile(state.entries.get(id));
@@ -1360,30 +1313,29 @@ function askConflict(conflicts, highest, folderName, firstNumber = state.setting
 }
 
 /**
- * Starts downloading a file that is fetched only when saving (VSCO originals,
- * videos) and checks from its first bytes that it is still the expected kind.
+ * Starts downloading a video, which is fetched only when saving, and checks
+ * from its first bytes that it is still a video.
  * Nothing is held in memory beyond that: the caller streams the body into the
  * folder. Throws with a readable message.
- * @param {{ kind: 'image'|'video', fetchFile?: import('../lib/loader.js').Fetch, signal: AbortSignal }} options
- *   fetchFile: how loading it worked (videos)
- * @returns {Promise<{ stream: ReadableStream<Uint8Array>, total: number }>}
+ * @param {{ fetchFile?: import('../lib/loader.js').Fetch, signal: AbortSignal }} options
+ *   fetchFile: how loading it worked
+ * @returns {Promise<{ stream: ReadableStream<Uint8Array>, total: number, ext: string }>}
  */
-async function openRemote(url, { kind, fetchFile, signal }) {
-  const what = kind === 'video' ? 'the video' : 'the original';
+async function openRemote(url, { fetchFile, signal }) {
   let res;
   try {
     res = await (fetchFile ? fetchFile(url, { signal }) : fetch(url, { credentials: 'omit', signal }));
   } catch (err) {
-    throw new Error(err?.name === 'TimeoutError' ? `Downloading ${what} timed out` : `Could not download ${what} (${err?.message || err})`);
+    throw new Error(err?.name === 'TimeoutError' ? 'Downloading the video timed out' : `Could not download the video (${err?.message || err})`);
   }
-  if (!res.ok) throw new Error(`Could not download ${what} (HTTP ${res.status})`);
-  if (!res.body) throw new Error(`The file for ${what} is empty`);
+  if (!res.ok) throw new Error(`Could not download the video (HTTP ${res.status})`);
+  if (!res.body) throw new Error('The file for the video is empty');
   const { head, stream } = await peekBytes(res.body, 1024);
   const recheck = resolveType(head, res.headers.get('content-type'));
-  const ext = recheck.sniffed && recheck.kind === kind ? extensionFor(recheck.mime) : null;
+  const ext = recheck.sniffed && recheck.kind === 'video' ? extensionFor(recheck.mime) : null;
   if (!ext) {
     stream.cancel().catch(() => {});
-    throw new Error(kind === 'video' ? 'The link no longer gives a video' : 'The original file is not an image');
+    throw new Error('The link no longer gives a video');
   }
   return { stream, total: bodySize(res), ext };
 }
@@ -1404,7 +1356,7 @@ function tabLabel(entry) {
   return t.length > 90 ? `${t.slice(0, 87)}…` : t;
 }
 
-function showSummary({ saved, attempted, failures, skippedExisting, notImages, videos = 0, unticked = 0, noun = 'image', folderName, cancelledMessage }) {
+function showSummary({ saved, attempted, failures, skippedExisting, notImages, unticked = 0, noun = 'image', folderName, cancelledMessage }) {
   if (cancelledMessage) {
     els.summaryTitle.textContent = 'Nothing saved';
     els.summaryText.textContent = cancelledMessage;
@@ -1422,7 +1374,6 @@ function showSummary({ saved, attempted, failures, skippedExisting, notImages, v
       const noun = state.mode === 'picks' ? 'file' : 'tab';
       lines.push(`${notImages} ${noun}${notImages === 1 ? ' was' : 's were'} not an image and ${notImages === 1 ? 'was' : 'were'} skipped.`);
     }
-    if (videos) lines.push(`${videos} video${videos === 1 ? ' was' : 's were'} skipped (videos are not supported yet).`);
     els.summaryText.textContent = lines.join(' ');
   }
   els.summaryList.replaceChildren(...failures.map((f) => {
@@ -1480,15 +1431,12 @@ async function onDownload() {
         blob: e.blob, remoteUrl: e.remoteUrl, kind: e.kind === 'video' ? 'video' : 'image', fetchFile: e.fetchFile,
         audioUrl: e.audioUrl, fetchAudio: e.fetchAudio, size: e.size,
         ext: e.ext, title: e.title, url: e.url,
-        // Its extension is only a guess from the link until the file is downloaded.
-        extMayChange: !e.blob && e.kind !== 'video',
       }));
     const failures = shown
       .filter(({ entry: e }) => e.included && e.status === 'error')
       .map(({ entry: e }) => ({ label: tabLabel(e), reason: e.reason || 'Could not load the image' }));
     const notImages = shown.filter(({ entry: e }) => e.status === 'not-image').length;
-    const videos = state.mode === 'vsco' ? state.vsco.videos : 0;
-    const summaryBase = { saved: 0, attempted: items.length + failures.length, failures, skippedExisting: 0, notImages, videos, unticked: 0, noun: itemNoun(items), folderName: dir.name };
+    const summaryBase = { saved: 0, attempted: items.length + failures.length, failures, skippedExisting: 0, notImages, unticked: 0, noun: itemNoun(items), folderName: dir.name };
 
     if (!items.length) {
       showSummary({ ...summaryBase, cancelledMessage: failures.length ? 'None of the selected images could be loaded.' : 'No images are ticked.' });
@@ -1507,7 +1455,7 @@ async function onDownload() {
 
     const firstNumber = picksFirstNumber();
     const names = planNames(items, state.settings, firstNumber);
-    const conflicts = findConflicts(names, existing, items);
+    const conflicts = findConflicts(names, existing);
     let choice = 'overwrite';
     let highest;
     if (conflicts.length) {
@@ -1531,14 +1479,13 @@ async function onDownload() {
       const label = `Saving ${i + 1} of ${plan.length} — ${name}`;
       showProgress(i, plan.length, label);
       let idle = null;
-      let saveName = name;
       try {
         let data = item.blob;
         let total = 0;
         if (!data) {
           // Fetched only now, one at a time with a short pause, and streamed
           // into the file so a large one never sits in memory whole.
-          if (fetched++) await sleep(VSCO_DOWNLOAD_DELAY_MS);
+          if (fetched++) await sleep(DOWNLOAD_DELAY_MS);
           idle = idleAbort(STALL_TIMEOUT_MS);
           if (item.audioUrl) {
             // A streamed video: its video and audio files, joined into one MP4 as they download.
@@ -1548,23 +1495,20 @@ async function onDownload() {
             });
             total = item.size || 0;
           } else {
-            const remote = await openRemote(item.remoteUrl, { kind: item.kind, fetchFile: item.fetchFile, signal: idle.signal });
+            const remote = await openRemote(item.remoteUrl, { fetchFile: item.fetchFile, signal: idle.signal });
             data = remote.stream;
             total = remote.total;
             if (remote.ext !== item.ext) {
-              // Only names that may change were checked against the folder's files under any extension.
-              if (!item.extMayChange) {
-                data.cancel().catch(() => {});
-                throw new Error('The link now gives another type of file');
-              }
-              saveName = name.replace(/\.[^.]+$/, `.${remote.ext}`);
+              // The name was checked against the folder's files with the first extension.
+              data.cancel().catch(() => {});
+              throw new Error('The link now gives another type of file');
             }
           }
         }
         let painted = 0;
         // If this panel closes before the file is written, the next one removes the empty file Chrome leaves.
-        await folder.noteUnfinished(dir, saveName);
-        await folder.writeFile(dir, saveName, data, {
+        await folder.noteUnfinished(dir, name);
+        await folder.writeFile(dir, name, data, {
           total,
           onProgress: (written, size) => {
             idle?.touch();
@@ -1587,8 +1531,8 @@ async function onDownload() {
           }
         }
       } catch (err) {
-        console.error('Write failed', saveName, err);
-        failures.push({ label: `${saveName} (${tabLabel(item)})`, reason: describeWriteError(err) });
+        console.error('Write failed', name, err);
+        failures.push({ label: `${name} (${tabLabel(item)})`, reason: describeWriteError(err) });
       } finally {
         idle?.done();
       }
@@ -1620,238 +1564,6 @@ async function onDownload() {
       scheduleRefresh();
     }
   }
-}
-
-// ---------------------------------------------------------------- VSCO gallery mode
-//
-// When the single selected tab is vsco.co/<user>/gallery, the panel offers to
-// collect the whole gallery. The photos become ordinary grid entries (keyed
-// 'vsco:<mediaId>'), so ticking, reordering, naming, the folder and the
-// existing-file prompt work as for tabs. Tiles show VSCO's 480 px thumbnails;
-// the originals are fetched one by one only when saving.
-
-function setPrefixField(prefix) {
-  els.prefix.value = prefix;
-  state.settings = { ...state.settings, prefix: sanitizePrefix(prefix) };
-}
-
-function newVscoState(offer) {
-  return {
-    tabId: offer.tabId,
-    username: offer.username,
-    /** @type {Map<string, import('../lib/vsco.js').VscoItem>} every item seen, by media id */
-    seen: new Map(),
-    keys: [],
-    videos: 0,
-    collecting: false,
-    cancelled: false,
-    done: false,
-    note: '',
-    error: '',
-    fallback: false,
-  };
-}
-
-function clearVscoEntries(v) {
-  for (const key of v.keys) forgetEntry(key);
-  v.keys = [];
-  v.seen.clear();
-  v.videos = 0;
-}
-
-function enterVsco(offer) {
-  flushSettingsSave();
-  state.mode = 'vsco';
-  state.vsco = newVscoState(offer);
-  state.customOrder = false;
-  state.savedPrefix = state.settings.prefix;
-  setPrefixField(offer.username);
-  els.source.hidden = true;
-  setNaturalOrder([]);
-  renderGrid();
-}
-
-function exitVsco() {
-  const v = state.vsco;
-  if (!v) return;
-  flushSettingsSave();
-  v.cancelled = true;
-  clearVscoEntries(v);
-  state.vsco = null;
-  state.mode = 'tabs';
-  state.customOrder = false;
-  state.order = [];
-  if (state.savedPrefix !== null) setPrefixField(state.savedPrefix);
-  state.savedPrefix = null;
-  renderVsco();
-}
-
-function addVscoItems(v, items) {
-  const fresh = vsco.addNew(v.seen, items);
-  for (const item of fresh) {
-    if (item.kind !== 'image') {
-      // Videos are counted for now; supporting them means creating entries here too.
-      v.videos++;
-      continue;
-    }
-    const entry = createEntry(item.key);
-    Object.assign(entry, {
-      url: item.originalUrl,
-      title: `@${v.username} · ${item.fileName}`,
-      status: 'ready',
-      ext: item.ext,
-      width: item.width,
-      height: item.height,
-      previewUrl: item.thumbUrl,
-      remoteUrl: item.originalUrl,
-    });
-    updateTile(entry);
-    state.entries.set(item.key, entry);
-    v.keys.push(item.key);
-  }
-  if (fresh.length) {
-    setNaturalOrder([...v.keys]);
-    renderGrid({ deferDerived: true });
-  }
-  renderVsco();
-  return fresh.length;
-}
-
-function renderVsco() {
-  const offer = state.vscoOffer;
-  const v = state.vsco;
-  const active = document.activeElement;
-  const collectHadFocus = Boolean(els.vscoCollect && active === els.vscoCollect);
-  const cancelHadFocus = Boolean(els.vscoCancel && active === els.vscoCancel);
-  els.vsco.hidden = state.mode === 'picks' || (!offer && !v);
-  if (els.vsco.hidden) {
-    lastVscoNote = '';
-    if (collectHadFocus || cancelHadFocus) nearbyStripFallback()?.focus?.();
-    return;
-  }
-  const user = v?.username || offer.username;
-  els.vscoTitle.textContent = `VSCO gallery · @${user}`;
-  els.vscoHint.hidden = !!v;
-  els.vscoCollect.hidden = !!v?.collecting;
-  els.vscoCollect.textContent = v?.done || v?.error ? 'Collect again' : `Collect all photos from @${user}`;
-  els.vscoCollect.disabled = state.busy || !offer;
-  els.vscoCancel.hidden = !v?.collecting;
-  els.vscoExit.hidden = !v || v.collecting || state.busy;
-
-  if (collectHadFocus && (els.vscoCollect.hidden || els.vscoCollect.disabled)) {
-    firstFocusableControl([els.vscoCancel, els.vscoExit, nearbyStripFallback()])?.focus?.();
-  } else if (cancelHadFocus && (els.vscoCancel.hidden || els.vscoCancel.disabled)) {
-    firstFocusableControl([els.vscoCollect, els.vscoExit, nearbyStripFallback()])?.focus?.();
-  }
-
-  let status = '';
-  if (v?.error) status = v.error;
-  else if (v?.collecting) status = `Collected ${v.keys.length} / ?${v.fallback ? ' (scrolling the page…)' : ''}`;
-  else if (v?.done) {
-    status = v.keys.length
-      ? `Collected ${v.keys.length} photo${v.keys.length === 1 ? '' : 's'}${v.cancelled ? ' (stopped early)' : ''}.`
-      : (v.cancelled ? 'Stopped before any photos were found.'
-        : v.note ? 'No photos were found on the page.' : `@${v.username} has no photos in this gallery.`);
-  }
-  if (v && !v.error && v.videos) status += ` ${v.videos} video${v.videos === 1 ? '' : 's'} skipped.`;
-  els.vscoStatus.textContent = status;
-  els.vscoStatus.hidden = !status;
-  els.vscoStatus.classList.toggle('error', !!v?.error);
-  const noteText = v?.note || '';
-  els.vscoNote.textContent = noteText;
-  els.vscoNote.hidden = !noteText;
-  if (noteText !== lastVscoNote) {
-    lastVscoNote = noteText;
-    if (noteText) announcer.announce(noteText, 'polite');
-  }
-}
-
-async function collectVsco() {
-  const offer = state.vscoOffer;
-  if (!offer || state.busy || state.vsco?.collecting) return;
-  if (state.mode !== 'vsco' || !isSameGallery(state.vsco, { id: offer.tabId }, offer.username)) {
-    if (state.mode === 'vsco') exitVsco();
-    enterVsco(offer);
-  } else {
-    // Collect again: start from an empty list (the order is rebuilt as well).
-    clearVscoEntries(state.vsco);
-    Object.assign(state.vsco, newVscoState(offer));
-    state.customOrder = false;
-    setNaturalOrder([]);
-    renderGrid();
-  }
-  const v = state.vsco;
-  const stale = () => state.vsco !== v;
-  v.collecting = true;
-  renderVsco();
-  updateDerived();
-  try {
-    const script = await vscoTab.readStateScript(v.tabId, v.username);
-    if (stale()) return;
-    const g = vsco.readGalleryState(vsco.parseStateText(script?.text), v.username);
-    if (g.status === 'missing' && script?.httpStatus >= 400 && script.source !== 'document') {
-      // No usable page at all (blocked, rate-limited, or VSCO is down); scrolling would find nothing either.
-      v.error = script.httpStatus === 404
-        ? `The account @${v.username} was not found.`
-        : `VSCO refused the request (HTTP ${script.httpStatus}). Reload the VSCO tab, check that the gallery shows, and try again.`;
-      return;
-    }
-    if (g.status === 'not-found' || g.status === 'unavailable') {
-      v.error = g.reason;
-      return;
-    }
-    let useDom = false;
-    let cursor = '';
-    if (g.status === 'missing') {
-      useDom = true;
-      v.note = 'VSCO’s page structure has changed, so the photos are read from the page itself instead. The VSCO tab scrolls by itself while this runs.';
-    } else {
-      addVscoItems(v, g.items);
-      cursor = g.nextCursor;
-    }
-    while (!useDom && cursor && !v.cancelled) {
-      await sleep(VSCO_PAGE_DELAY_MS);
-      if (stale() || v.cancelled) break;
-      const page = await vscoTab.fetchApiPage(v.tabId, g.siteId, cursor);
-      if (stale()) return;
-      if (!page?.json) {
-        const why = page?.httpStatus ? `HTTP ${page.httpStatus}` : (page?.error || 'no answer');
-        useDom = true;
-        v.note = `VSCO stopped sending the photo list (${why}), so the rest is read from the page itself. The VSCO tab scrolls by itself while this runs.`;
-        break;
-      }
-      const p = vsco.readApiPage(page.json);
-      const added = addVscoItems(v, p.items);
-      if (!added || p.nextCursor === cursor) break; // guard against a cursor that never ends
-      cursor = p.nextCursor;
-    }
-    if (useDom && !v.cancelled && !stale()) await collectFromPage(v, stale);
-  } catch (err) {
-    console.error(err);
-    if (!stale()) v.error = `Could not read the gallery: ${err?.message || err}. Reload the VSCO tab and try again.`;
-  } finally {
-    if (!stale()) {
-      v.collecting = false;
-      v.done = true;
-      renderVsco();
-      updateDerived();
-    }
-  }
-}
-
-/** Fallback: scroll the VSCO tab until no new photo links appear, reading them as it goes. */
-async function collectFromPage(v, stale) {
-  v.fallback = true;
-  renderVsco();
-  let quiet = 0;
-  for (let round = 0; round < VSCO_DOM_MAX_ROUNDS && quiet < VSCO_DOM_QUIET_ROUNDS && !v.cancelled; round++) {
-    const res = await vscoTab.scrollAndRead(v.tabId);
-    if (stale()) return;
-    const items = vsco.itemsFromDomLinks(res?.links || []);
-    const added = addVscoItems(v, items);
-    quiet = added ? 0 : quiet + 1;
-  }
-  v.fallback = false;
 }
 
 // ---------------------------------------------------------------- start
@@ -1997,7 +1709,6 @@ function onCollectMessage(port, msg) {
       if (msg.itemId) announcePickerStatus(text, { error: true });
     };
     if (state.busy) return refuse(BUSY_NOTE);
-    if (state.mode === 'vsco') return refuse('Leave the VSCO gallery in the panel first (Back to tabs).');
     const pageUrl = port.sender?.tab?.url || msg.pageUrl;
     if (!isAllowedCollectUrl(msg.url, pageUrl)) {
       return refuse('This address cannot be collected from this page.');
@@ -2085,7 +1796,6 @@ function addPick(msg, tabId) {
   setNaturalOrder([...state.picks]);
   renderPicks();
   els.source.hidden = true;
-  renderVsco();
   renderGrid({ deferDerived: true });
   startLoad(entry, entry.load);
 }
@@ -2178,17 +1888,6 @@ function resetPagePickerItems() {
 
 function renderPagePicker() {
   if (!els.pagePicker) return;
-  const hideForVsco = state.mode === 'vsco';
-  els.pagePicker.hidden = hideForVsco;
-  if (hideForVsco) {
-    if (state.pagePicker.open) {
-      state.pagePicker.open = false;
-      clearPendingPickerRescan();
-      clearPageHighlight();
-      resetPagePickerItems();
-    }
-    return;
-  }
   const url = state.activeTab?.url || '';
   const scriptable = isScriptablePageUrl(url);
   if (!scriptable && state.pagePicker.open) {
@@ -2568,30 +2267,10 @@ async function init() {
   new ResizeObserver(updateLayoutMetrics).observe(els.actions);
   addEventListener('resize', updateLayoutMetrics);
   updateLayoutMetrics();
-  for (const el of [els.helpButton, els.pagePickerToggle, els.vscoCollect, els.vscoCancel, els.vscoExit, els.chooseFolder, els.download]) {
+  for (const el of [els.helpButton, els.pagePickerToggle, els.chooseFolder, els.download]) {
     ignoreRepeatEnter(el);
   }
   els.summaryDialog?.addEventListener('close', () => restoreDownloadFocus(els.summaryDialog));
-  els.vscoCollect.addEventListener('click', collectVsco);
-  els.vscoCancel.addEventListener('click', () => {
-    if (state.vsco) state.vsco.cancelled = true;
-  });
-  els.vscoExit.addEventListener('click', async () => {
-    const hadFocus = Boolean(els.vscoExit && document.activeElement === els.vscoExit);
-    exitVsco();
-    await refresh();
-    if (hadFocus) {
-      const active = document.activeElement;
-      const focusLost = !active || active === document.body || active === els.vscoExit;
-      if (focusLost) {
-        firstFocusableControl([
-          els.vsco?.hidden ? null : els.vscoCollect,
-          nearbyStripFallback(),
-        ])?.focus?.();
-      }
-    }
-    announcer.announce('Back to tabs.', 'polite');
-  });
   els.download.addEventListener('click', onDownload);
   els.picksClear.addEventListener('click', async () => {
     const hadFocus = Boolean(

@@ -85,7 +85,7 @@ Follow **For contributors** in [`ACCESSIBILITY.md`](ACCESSIBILITY.md) when you c
 Use the terms defined in [`GLOSSARY.md`](GLOSSARY.md) for user-facing text and documentation:
 
 - **Item** (not entry, media, or asset)
-- **Source** (not mode in user-facing text): **Selected tabs**, **Collection**, or **VSCO gallery**
+- **Source** (not mode in user-facing text): **Selected tabs** or **Collection**
 - **Ticked** (not selected or included)
 - **Save order** and **Badge**
 

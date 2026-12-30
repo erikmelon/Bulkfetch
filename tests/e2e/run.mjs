@@ -21,7 +21,7 @@ export const EXPECTED_FIXTURES = [
   'private.png',
 ];
 
-/** Discover e2e.mjs and every *-offline.mjs suite in `dir`, excluding vsco-live.mjs and helpers. */
+/** Discover e2e.mjs and every *-offline.mjs suite in `dir`, excluding live tests and helpers. */
 export function discoverSuites(dir = E2E_DIR) {
   const entries = fs.readdirSync(dir, { withFileTypes: true });
   const files = entries
