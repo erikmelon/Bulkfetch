@@ -1,1 +1,3 @@
+# LF on every computer, so scripted edits and searches match what is in Git.
+* text=auto eol=lf
 extension/vendor/** -text
