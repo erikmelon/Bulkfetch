@@ -8244,9 +8244,44 @@ test('sidepanel: restores keyboard focus when controls hide or disable and guard
     byId.get('download').click();
     await sleepMs(50);
     assert.equal(byId.get('summary-dialog').open, true);
+    assert.equal(activeEl, byId.get('summary-dialog'), 'onDownload finally does not steal focus from open #summary-dialog');
     assert.equal(byId.get('download').disabled, false);
     byId.get('summary-dialog').close('close');
     assert.equal(activeEl, byId.get('download'), 'closing #summary-dialog with enabled #download restores focus to #download');
+
+    // 2b. Cancelling #conflict-dialog (Escape/empty or explicit cancel) restores focus to #download after setBusy(false).
+    byId.get('download').click();
+    await sleepMs(30);
+    assert.equal(byId.get('conflict-dialog').open, true);
+    assert.equal(byId.get('download').disabled, true, '#download is disabled while #conflict-dialog is open');
+    byId.get('conflict-dialog').close('');
+    await sleepMs(30);
+    assert.equal(byId.get('conflict-dialog').open, false);
+    assert.equal(byId.get('summary-dialog').open, false);
+    assert.equal(byId.get('download').disabled, false);
+    assert.equal(activeEl, byId.get('download'), 'cancelling #conflict-dialog with default returnValue restores focus to #download');
+
+    byId.get('download').click();
+    await sleepMs(30);
+    assert.equal(byId.get('conflict-dialog').open, true);
+    byId.get('conflict-dialog').close('cancel');
+    await sleepMs(30);
+    assert.equal(byId.get('conflict-dialog').open, false);
+    assert.equal(byId.get('download').disabled, false);
+    assert.equal(activeEl, byId.get('download'), 'cancelling #conflict-dialog with cancel returnValue restores focus to #download');
+
+    // When all items are unticked while #conflict-dialog is open so #download stays disabled, focus falls back to #choose-folder.
+    byId.get('download').click();
+    await sleepMs(30);
+    assert.equal(byId.get('conflict-dialog').open, true);
+    const tileCheckbox = byId.get('grid').children.find((c) => c.dataset.key === 'tab:2').querySelector('input[type=checkbox]');
+    tileCheckbox.checked = false;
+    tileCheckbox.dispatchEvent({ type: 'change', target: tileCheckbox });
+    byId.get('conflict-dialog').close('cancel');
+    await sleepMs(30);
+    assert.equal(byId.get('conflict-dialog').open, false);
+    assert.equal(byId.get('download').disabled, true);
+    assert.equal(activeEl, byId.get('choose-folder'), 'cancelling #conflict-dialog with disabled #download falls back to #choose-folder');
 
     // 3. renderVsco() transfers focus between #vsco-collect and #vsco-cancel, and does not steal background focus.
     currentTabs = [

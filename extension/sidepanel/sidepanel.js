@@ -558,6 +558,27 @@ function nearbyStripFallback() {
   ]);
 }
 
+function restoreDownloadFocus(dialog = null) {
+  if (els.summaryDialog?.open || els.conflictDialog?.open) return;
+  const active = document.activeElement;
+  const focusLost = !active
+    || active === document.body
+    || Boolean(dialog?.contains?.(active))
+    || (active === els.download && els.download.disabled);
+  if (!focusLost) return;
+  const target = firstFocusableControl([
+    els.download,
+    els.chooseFolder,
+    tileFocusTarget(state.entries.get(state.order[0])),
+    els.prefix,
+    els.numberingButton,
+    els.pagePicker?.hidden ? null : els.pagePickerToggle,
+    els.toggleAll,
+    els.helpButton,
+  ]);
+  target?.focus?.();
+}
+
 function ignoreRepeatEnter(el) {
   el?.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && e.repeat) e.preventDefault();
@@ -1593,6 +1614,7 @@ async function onDownload() {
   } finally {
     els.progress.hidden = true;
     setBusy(false);
+    restoreDownloadFocus(els.conflictDialog);
     if (state.refreshPending) {
       state.refreshPending = false;
       scheduleRefresh();
@@ -2549,25 +2571,7 @@ async function init() {
   for (const el of [els.helpButton, els.pagePickerToggle, els.vscoCollect, els.vscoCancel, els.vscoExit, els.chooseFolder, els.download]) {
     ignoreRepeatEnter(el);
   }
-  els.summaryDialog?.addEventListener('close', () => {
-    const active = document.activeElement;
-    const focusLost = !active
-      || active === document.body
-      || Boolean(els.summaryDialog.contains?.(active))
-      || (active === els.download && els.download.disabled);
-    if (!focusLost) return;
-    const target = firstFocusableControl([
-      els.download,
-      els.chooseFolder,
-      tileFocusTarget(state.entries.get(state.order[0])),
-      els.prefix,
-      els.numberingButton,
-      els.pagePicker?.hidden ? null : els.pagePickerToggle,
-      els.toggleAll,
-      els.helpButton,
-    ]);
-    target?.focus?.();
-  });
+  els.summaryDialog?.addEventListener('close', () => restoreDownloadFocus(els.summaryDialog));
   els.vscoCollect.addEventListener('click', collectVsco);
   els.vscoCancel.addEventListener('click', () => {
     if (state.vsco) state.vsco.cancelled = true;
