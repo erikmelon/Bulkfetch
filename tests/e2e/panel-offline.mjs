@@ -692,6 +692,40 @@ try {
   });
 
   // ---------------------------------------------------------------- existing files
+  await checkSteps('[new] cancelling #conflict-dialog with Escape or Cancel restores keyboard focus to #download', async () => {
+    const beforeFiles = Object.keys(await folderFiles('Picked')).sort().join(',');
+    await panel.focus('#download');
+    await panel.keyboard.press('Enter');
+    await panel.waitForSelector('#conflict-dialog[open]', { timeout: 10000 });
+    await panel.keyboard.press('Escape');
+    await panel.waitForFunction(() => !document.querySelector('#conflict-dialog').open, { timeout: 5000 });
+    await nextFrame();
+    const afterEscape = await panel.evaluate(() => ({
+      downloadDisabled: document.querySelector('#download').disabled,
+      activeTag: document.activeElement?.tagName,
+      activeId: document.activeElement?.id || null,
+    }));
+
+    await panel.keyboard.press('Enter');
+    await panel.waitForSelector('#conflict-dialog[open]', { timeout: 10000 });
+    await panel.focus('#conflict-dialog button[value=cancel]');
+    await panel.keyboard.press('Enter');
+    await panel.waitForFunction(() => !document.querySelector('#conflict-dialog').open, { timeout: 5000 });
+    await nextFrame();
+    const afterCancel = await panel.evaluate(() => ({
+      downloadDisabled: document.querySelector('#download').disabled,
+      activeTag: document.activeElement?.tagName,
+      activeId: document.activeElement?.id || null,
+    }));
+    const afterFiles = Object.keys(await folderFiles('Picked')).sort().join(',');
+    return {
+      ok: !afterEscape.downloadDisabled && afterEscape.activeTag !== 'BODY' && afterEscape.activeId === 'download'
+        && !afterCancel.downloadDisabled && afterCancel.activeTag !== 'BODY' && afterCancel.activeId === 'download'
+        && beforeFiles === afterFiles,
+      detail: JSON.stringify({ afterEscape, afterCancel, sameFiles: beforeFiles === afterFiles }),
+    };
+  });
+
   await panel.click('#download');
   await panel.waitForSelector('#conflict-dialog[open]', { timeout: 10000 });
   await panel.keyboard.press('Enter');
