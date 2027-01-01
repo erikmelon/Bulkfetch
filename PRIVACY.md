@@ -1,6 +1,6 @@
 # Bulkfetch Privacy Policy
 
-Last updated: 2026-12-30
+Last updated: 2027-01-01
 
 Bulkfetch runs entirely in your browser on your computer. It has no accounts, no analytics, no tracking, no remote code, and no developer-owned servers. Everything you save goes straight to the folder you choose.
 
@@ -45,8 +45,11 @@ How `extension/content/videodata.js` behaves:
 
 When no side panel is open in any window, the background service worker (`extension/background.js`) unregisters `extension/content/videodata.js` and removes any preview tokens that are left.
 
-- **Chrome 142 and later:** this happens as soon as the last panel closes.
-- **Chrome 116 to 141:** Chrome doesn't tell extensions when the panel closes, so it happens when a page next starts loading. That page may still get the script, which then stops reading after 30 seconds. To notice this, the service worker checks each time a page starts loading whether anything is left to remove. It doesn't read or store the page's address.
+- **Chrome 142 and later:** this normally happens as soon as the last panel closes.
+- **Chrome 116 to 141:** Chrome doesn't tell extensions when the panel closes, so it happens when a page next starts loading.
+- **When another side panel takes the place of Bulkfetch's:** Chrome can keep Bulkfetch's panel open but hidden until the other one closes, without telling Bulkfetch when that is. Then it also happens when a page next starts loading.
+
+A page that starts loading before the script is removed may still get it, and the script then stops reading after 30 seconds. In every Chrome version, the service worker checks each time a page starts loading whether anything is left to remove. It doesn't read or store the page's address.
 
 ## Network traffic
 
@@ -63,7 +66,7 @@ Bulkfetch does not contact any developer-owned servers, analytics services, or t
 
 All data Bulkfetch stores lives locally in Chrome on your computer:
 
-- **In-memory and session data (`chrome.storage.session`):** Cleared automatically when you remove items, clear the **Collection**, close the side panel, or close Chrome.
+- **In-memory and session data (`chrome.storage.session`):** Cleared automatically when you remove items, clear the **Collection**, close the last open side panel (see [After the side panel closes](#after-the-side-panel-closes)), or close Chrome.
 - **Persistent settings and folder handle (`chrome.storage.local` and `IndexedDB`):** To remove everything stored by Bulkfetch — including saved settings, the saved folder handle, and the `unfinishedWrite` record in `tab-image-downloader` — uninstall Bulkfetch from `chrome://extensions`, which deletes all extension storage in Chrome.
 
 ## Chrome Web Store User Data Policy

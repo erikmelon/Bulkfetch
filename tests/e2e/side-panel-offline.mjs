@@ -4,8 +4,11 @@
 // suites open the panel page in a normal window, where Chrome lets the page
 // finish more work as it closes than in the side panel.
 // Setup: npm install   Run: node side-panel-offline.mjs
+import fs from 'node:fs/promises';
 import http from 'node:http';
-import { createRunner, launchExtension, openSidePanel, requireChrome, sleep, targetGone } from './harness.mjs';
+import os from 'node:os';
+import path from 'node:path';
+import { createRunner, launchExtension, openSidePanel, removeProfile, requireChrome, sleep, targetGone } from './harness.mjs';
 
 const CHROME = await requireChrome();
 const runner = createRunner();
@@ -22,23 +25,33 @@ const server = http.createServer((req, res) => {
 await new Promise((r) => server.listen(0, '127.0.0.1', r));
 const BASE = `http://127.0.0.1:${server.address().port}`;
 
-const { browser, extId, close } = await launchExtension({ chrome: CHROME });
+// Another extension with a side panel of its own, which takes the place of ours.
+const OTHER = await fs.mkdtemp(path.join(os.tmpdir(), 'bulkfetch-e2e-other-'));
+await fs.writeFile(path.join(OTHER, 'manifest.json'), JSON.stringify({
+  manifest_version: 3, name: 'Other panel', version: '1', permissions: ['sidePanel'], action: {},
+  background: { service_worker: 'worker.js' }, side_panel: { default_path: 'other.html' },
+}));
+await fs.writeFile(path.join(OTHER, 'worker.js'), 'chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true });');
+await fs.writeFile(path.join(OTHER, 'other.html'), '<!doctype html><title>Other</title>Other panel');
+
+const { browser, extId, close } = await launchExtension({ chrome: CHROME, otherExtensions: [OTHER] });
 try {
   // An extension page without scripts of its own, to read Chrome's state without waking the service worker.
   const observer = await browser.newPage();
   await observer.goto(`chrome-extension://${extId}/manifest.json`);
   const probe = await browser.newPage();
+  const tellsClosed = await observer.evaluate(() => Boolean(chrome.sidePanel.onClosed));
 
   /** Whether a page loaded now has the hook, and what the extension has registered and stored. */
   async function readState() {
     await probe.goto(`${BASE}/new-page`);
     const hook = await probe.evaluate(() => Boolean(window[Symbol.for('tid-video-data')]));
-    const stored = await observer.evaluate(async () => ({
-      scripts: (await chrome.scripting.getRegisteredContentScripts()).map((s) => s.id),
-      tokens: Object.keys(await chrome.storage.session.get(null)).filter((k) => k.startsWith('preview-token:')),
-    }));
-    return { hook, ...stored };
+    return { hook, ...await readStored() };
   }
+  const readStored = () => observer.evaluate(async () => ({
+    scripts: (await chrome.scripting.getRegisteredContentScripts()).map((s) => s.id),
+    tokens: Object.keys(await chrome.storage.session.get(null)).filter((k) => k.startsWith('preview-token:')),
+  }));
   /** The first state that is `ok`, or the last one read when the time is up. */
   async function waitState(ok, timeout = 5000) {
     const end = Date.now() + timeout;
@@ -57,8 +70,21 @@ try {
     const lost = await waitState((s) => !s.hook, 1500);
     check(name, lost.hook, describe(lost));
   }
-  /** Checks that nothing is left, then clears what is, so that each closing is judged on its own. */
-  async function checkHookGone(name) {
+  /**
+   * Checks that nothing is left, then clears what is, so that each closing is judged on its own.
+   * atOnce: Chrome tells about this closing (142+), so it must not take a page load to clean up.
+   */
+  async function checkHookGone(name, { atOnce = true } = {}) {
+    if (atOnce && tellsClosed) {
+      const end = Date.now() + 5000;
+      let stored = await readStored();
+      while ((stored.scripts.length || stored.tokens.length) && Date.now() < end) {
+        await sleep(50);
+        stored = await readStored();
+      }
+      check(`${name}, before any page loads`, !stored.scripts.length && !stored.tokens.length,
+        `scripts: ${stored.scripts.length}, tokens: ${stored.tokens.length}`);
+    }
     const state = await waitState((s) => noHook(s) && !s.tokens.length);
     check(name, noHook(state), describe(state));
     await observer.evaluate(async (tokens) => {
@@ -132,6 +158,18 @@ try {
   await side.close();
   await checkHookGone('after closing the reopened panel, the hook is gone');
 
+  // --- Another extension's panel takes the place of ours. Chrome says that ours closed, but keeps
+  // its page until the other panel closes, and doesn't tell about that.
+  side = await open(first);
+  tokens = await pickFromPage(side);
+  const other = [...(await browser.extensions()).values()].find((e) => e.name === 'Other panel');
+  await first.triggerExtensionAction(other);
+  const otherPanel = await browser.waitForTarget((t) => t.url().endsWith('/other.html'), { timeout: 10000 });
+  await first.triggerExtensionAction(other);
+  check('another extension\'s panel takes the place of ours and closes', tokens.length === 2 && await targetGone(browser, otherPanel) && await targetGone(browser, side.target));
+  state = await checkHookGone('after another panel took the place of ours and closed, the hook is gone', { atOnce: false });
+  check('after another panel took the place of ours and closed, the preview tokens are gone', !state.tokens.length, describe(state));
+
   // --- Chrome stops an idle service worker, so it may not be running when the panel closes
   side = await open(first);
   await waitState((s) => s.hook);
@@ -143,6 +181,7 @@ try {
   await checkHookGone('after closing with the service worker stopped, the hook is gone');
 } finally {
   await close();
+  await removeProfile(OTHER);
   server.close();
 }
 runner.finish();

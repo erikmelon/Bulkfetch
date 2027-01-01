@@ -8088,6 +8088,13 @@ test('panel cleanup: removes the video hook and preview tokens once no panel is 
     await cleanUpAfterPanels();
     assert.equal(fake.contextChecks, 0, 'nothing left: stops before looking for panels');
 
+    fake = setUp({ ids: ['tid-video-data-1'] });
+    await cleanUpAfterPanels();
+    assert.equal(fake.ids.size, 0, 'a hook goes without any tokens');
+    fake = setUp({ session: { 'preview-token:aa': {} } });
+    await cleanUpAfterPanels();
+    assert.deepEqual(fake.session, {}, 'tokens go without any hook');
+
     // What a panel that opens during the cleanup adds is left alone.
     fake = setUp(left());
     globalThis.chrome.runtime.getContexts = async () => {
@@ -8101,15 +8108,20 @@ test('panel cleanup: removes the video hook and preview tokens once no panel is 
 
     fake = setUp(left());
     watchForClosedPanels();
-    assert.equal(fake.updated.listeners.length, 0, 'with onClosed, page loads do not wake the service worker');
     await fake.closed.listeners[0]({ windowId: 1 });
-    assert.deepEqual([...fake.ids], ['other']);
+    assert.deepEqual([...fake.ids], ['other'], 'cleans up when Chrome says the panel closed');
+
+    // Chrome doesn't tell when a panel that another one replaced goes away, so page loads count here too.
+    fake = setUp(left());
+    watchForClosedPanels();
+    await fake.updated.listeners[0](1, { status: 'loading' });
+    assert.deepEqual([...fake.ids], ['other'], 'cleans up on a page load also where onClosed exists');
 
     fake = setUp({ ...left(), onClosed: false });
     watchForClosedPanels();
     await fake.updated.listeners[0](1, { status: 'complete' });
     await fake.updated.listeners[0](1, { title: 'Page' });
-    assert.equal(fake.ids.size, 3, 'without onClosed, only a page that starts loading counts');
+    assert.equal(fake.ids.size, 3, 'only a page that starts loading counts');
     await fake.updated.listeners[0](1, { status: 'loading' });
     assert.deepEqual([...fake.ids], ['other']);
   } finally {

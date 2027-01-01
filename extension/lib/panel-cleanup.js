@@ -42,10 +42,8 @@ export async function cleanUpAfterPanels() {
 /** Call while the service worker starts, so that Chrome wakes it for these events. */
 export function watchForClosedPanels() {
   const cleanUp = () => cleanUpAfterPanels().catch((err) => console.warn('Could not clean up after the side panel', err));
-  if (chrome.sidePanel.onClosed) {
-    chrome.sidePanel.onClosed.addListener(cleanUp);
-    return;
-  }
-  // Chrome 116–141 doesn't tell when the panel closes, so look when a page starts loading.
+  chrome.sidePanel.onClosed?.addListener(cleanUp); // Chrome 142+
+  // Also look when a page starts loading. Older versions don't tell when the panel closes. When another
+  // side panel takes its place, Chrome says so at once but keeps our page until that one closes, in silence.
   chrome.tabs.onUpdated.addListener((_tabId, change) => (change.status === 'loading' ? cleanUp() : undefined));
 }
