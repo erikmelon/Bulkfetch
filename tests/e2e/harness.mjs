@@ -6,7 +6,8 @@ import path from 'node:path';
 import { findChrome } from './chrome.mjs';
 
 export const E2E_DIR = import.meta.dirname;
-export const DEFAULT_EXTENSION_DIR = path.resolve(E2E_DIR, '../../extension');
+/** Set EXTENSION_DIR to test another copy, such as one with part of a fix removed. */
+export const DEFAULT_EXTENSION_DIR = path.resolve(process.env.EXTENSION_DIR || path.join(E2E_DIR, '../../extension'));
 
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -137,7 +138,10 @@ export async function launchExtension({
     if (isTemp) await removeProfile(userDataDir);
   };
   try {
-    if (logVersion) console.log(`Testing ${await browser.version()} (${executablePath})`);
+    if (logVersion) {
+      console.log(`Testing ${await browser.version()} (${executablePath})`);
+      if (process.env.EXTENSION_DIR) console.log(`Extension from ${extensionDir}`);
+    }
     const swTarget = await browser.waitForTarget(
       (t) => t.type() === 'service_worker' && t.url().endsWith('/background.js'),
       { timeout: 60000 },
@@ -155,6 +159,10 @@ export async function launchExtension({
   }
 }
 
+/**
+ * Opens the panel page in a normal window. Closing that differs from closing the real
+ * side panel: use openSidePanel() to test what happens when the panel closes.
+ */
 export async function openPanel(browser, sw, extId, windowId, {
   width = 420,
   height = 1000,

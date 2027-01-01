@@ -629,7 +629,8 @@ try {
   });
   await sleep(2000);
   check('… and a page that wrapped fetch itself downloads no more than it reads', streams.wrapped?.closed && streams.wrapped.sent < 10 * 1024 ** 2, mb('wrapped'));
-  check('closing the panel unregisters the hook for new pages',
+  // side-panel-offline.mjs checks the same for the real side panel, which closes differently.
+  check('closing the panel in a normal window unregisters the hook for new pages',
     (await sw.evaluate(async () => (await chrome.scripting.getRegisteredContentScripts()).length)) === 0);
   // A background tab loaded while the panel was open (and that wraps fetch itself) never got a stop:
   // its hook still answers, but data that arrives 30 s on is no longer kept.
