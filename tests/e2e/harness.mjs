@@ -111,6 +111,7 @@ export const removeProfile = (dir) => fs.rm(dir, { recursive: true, force: true,
 export async function launchExtension({
   chrome,
   extensionDir = DEFAULT_EXTENSION_DIR,
+  otherExtensions = [],
   profileDir,
   tempPrefix = 'bulkfetch-e2e-',
   headless = true,
@@ -126,7 +127,7 @@ export async function launchExtension({
     executablePath,
     headless,
     pipe: true,
-    enableExtensions: [extensionDir],
+    enableExtensions: [extensionDir, ...otherExtensions],
     userDataDir,
     args: ['--no-first-run', '--no-default-browser-check', ...extraArgs],
     defaultViewport: null,
@@ -176,6 +177,33 @@ export async function openPanel(browser, sw, extId, windowId, {
   // Chrome reports the new window's address before the panel has replaced the blank page.
   await page.waitForFunction((u) => location.href === u && document.readyState === 'complete', { polling: 50 }, url);
   return page;
+}
+
+/** Waits for a target to go away, and tells whether it did. */
+export async function targetGone(browser, target, timeout = 10000) {
+  const end = Date.now() + timeout;
+  while (browser.targets().includes(target) && Date.now() < end) await sleep(50);
+  return !browser.targets().includes(target);
+}
+
+/**
+ * Clicks the toolbar icon on `page`, which opens the real side panel in its window.
+ * close() clicks it again and tells whether the panel went away.
+ */
+export async function openSidePanel(browser, extId, page) {
+  const ext = (await browser.extensions()).get(extId);
+  const url = `chrome-extension://${extId}/sidepanel/sidepanel.html`;
+  // Panels in other windows have the same address.
+  const before = new Set(browser.targets());
+  await page.triggerExtensionAction(ext);
+  const target = await browser.waitForTarget((t) => t.url() === url && !before.has(t), { timeout: 10000 });
+  // asPage(): Puppeteer may classify the side panel target as non-page, so page() can be null.
+  const panel = await target.asPage();
+  const close = async () => {
+    await page.triggerExtensionAction(ext);
+    return targetGone(browser, target);
+  };
+  return { target, panel, close };
 }
 
 export async function seedOpfsFolder(panel, folderName, settings, { clear = false, reload = true } = {}) {

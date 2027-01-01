@@ -7,7 +7,7 @@ import fs from 'node:fs/promises';
 import crypto from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
-import { DEFAULT_EXTENSION_DIR, E2E_DIR, createRunner, launchExtension, nextFrame, openPanel, readOpfsHashes, removeProfile, requireChrome, seedOpfsFolder, sleep } from './harness.mjs';
+import { DEFAULT_EXTENSION_DIR, E2E_DIR, createRunner, launchExtension, nextFrame, openPanel, openSidePanel, readOpfsHashes, removeProfile, requireChrome, seedOpfsFolder, sleep } from './harness.mjs';
 
 const EXT = process.argv[2] || DEFAULT_EXTENSION_DIR;
 // Used by both launches, so it isn't one launchExtension() makes and removes itself.
@@ -146,31 +146,16 @@ try {
 
   // --- The real side panel, opened by clicking the toolbar icon (the checks
   // above and below use the ?windowId= test page in a normal window instead).
-  const ext = (await browser.extensions()).get(extId);
   const firstTab = (await browser.pages()).find((p) => p.url() === ig(1));
-  const realPanelUrl = `chrome-extension://${extId}/sidepanel/sidepanel.html`;
-  await firstTab.triggerExtensionAction(ext);
-  const realTarget = await browser.waitForTarget((tg) => tg.url() === realPanelUrl, { timeout: 10000 }).catch(() => null);
-  // asPage(): Puppeteer may classify the side panel target as non-page, so page() can be null.
-  const real = realTarget && await realTarget.asPage();
-  check('toolbar icon opens the real side panel', !!real, realTarget ? realTarget.type() : 'no target');
+  const side = await openSidePanel(browser, extId, firstTab).catch((err) => ({ error: err.message }));
+  const real = side.panel;
+  check('toolbar icon opens the real side panel', !!real, real ? side.target.type() : side.error);
   if (real) {
     await real.waitForSelector('#grid .tile', { timeout: 10000 }).catch(() => {});
     const rt = await waitSettled(real, 12);
     check('real side panel shows the selected tabs of its window', rt.length === 12 && rt[0].url === ig(1) && rt[11].status === 'error', `${rt.length} tiles`);
     check('real side panel finds the remembered folder', (await real.$eval('#folder-name', (e) => e.textContent)) === 'Houses');
-    const closed = new Promise((resolve) => {
-      const timer = setTimeout(() => { browser.off('targetdestroyed', onGone); resolve(false); }, 10000);
-      function onGone(tg) {
-        if (tg !== realTarget) return;
-        clearTimeout(timer);
-        browser.off('targetdestroyed', onGone);
-        resolve(true);
-      }
-      browser.on('targetdestroyed', onGone);
-    });
-    await firstTab.triggerExtensionAction(ext);
-    check('clicking the icon again closes the side panel', await closed);
+    check('clicking the icon again closes the side panel', await side.close());
   }
   await panel.screenshot({ path: path.join(SHOTS, '1-grid.png'), fullPage: true });
   await panel.setViewport({ width: 380, height: 760 });

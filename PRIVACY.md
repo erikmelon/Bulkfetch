@@ -1,6 +1,6 @@
 # Bulkfetch Privacy Policy
 
-Last updated: 2026-12-30
+Last updated: 2027-01-01
 
 Bulkfetch runs entirely in your browser on your computer. It has no accounts, no analytics, no tracking, no remote code, and no developer-owned servers. Everything you save goes straight to the folder you choose.
 
@@ -22,7 +22,7 @@ Chrome shows permission warnings when you install Bulkfetch. Here is every permi
 Bulkfetch stores only the small amount of local state needed for its features, and never sends it anywhere:
 
 - **Panel settings (`chrome.storage.local`):** Your prefix (for example `House`), separator, start number, digit count, and the optional **Local proxy fallback** setting are stored locally in `chrome.storage.local`.
-- **Preview tokens (`chrome.storage.session`):** While the side panel is open, Bulkfetch writes opaque session tokens (`preview-token:<hex>`) in `chrome.storage.session` (via `extension/lib/preview.js`), each mapping to a preview URL and its fetch/locality flags (whether cookies, private-network hosts, or local proxy fallback are allowed). The background service worker (`extension/background.js`) reads these tokens to serve video and **Pick from page** previews without following redirects. Chrome keeps `chrome.storage.session` in memory only (not written to disk), and Bulkfetch revokes tokens when an item is removed, the list or **Collection** is cleared, or the side panel closes.
+- **Preview tokens (`chrome.storage.session`):** While the side panel is open, Bulkfetch writes opaque session tokens (`preview-token:<hex>`) in `chrome.storage.session` (via `extension/lib/preview.js`), each mapping to a preview URL and its fetch/locality flags (whether cookies, private-network hosts, or local proxy fallback are allowed). The background service worker (`extension/background.js`) reads these tokens to serve video and **Pick from page** previews without following redirects. Chrome keeps `chrome.storage.session` in memory only (not written to disk), and Bulkfetch revokes tokens when an item is removed, the list or **Collection** is cleared, or the last open side panel closes (see [After the side panel closes](#after-the-side-panel-closes)).
 - **Chosen folder (`IndexedDB`):** Your chosen destination folder handle is saved locally in IndexedDB (in the `tab-image-downloader` database, kept under the extension's original name so upgrades do not forget your folder). Before each save, Bulkfetch also writes an `unfinishedWrite` record to that database containing the destination folder handle and filename so an empty unfinished file can be cleaned up if the panel closes mid-save; that `unfinishedWrite` record stays in IndexedDB with the folder handle and last saved filename until the next save replaces it.
 - **In memory only:** Loaded images, previews, collected items, and streamed video data are kept only in memory while the side panel is open and are cleared when it closes.
 
@@ -31,7 +31,7 @@ Bulkfetch stores only the small amount of local state needed for its features, a
 While the side panel is open, Bulkfetch uses two scripts to collect items:
 
 - `extension/content/collect.js` runs in the active tab, and in each tab you switch to in the panel's window, to handle Alt+clicks, draw each collected item's badge on the page, and — when you open **Pick from page** — read the page's visible images and videos to list them in the side panel and highlight the focused item on the page.
-- `extension/content/videodata.js` is registered dynamically for `<all_urls>` with `persistAcrossSessions: false` when the side panel opens and unregistered when it closes, so it is added to every page that loads, in any window, while the panel is open (and is also added alongside `collect.js`). It reads streamed video qualities from the page's own data so Alt+clicking a streamed video can save its largest picture and sound files.
+- `extension/content/videodata.js` is registered dynamically for `<all_urls>` with `persistAcrossSessions: false` when the side panel opens and unregistered when the last open panel closes, so it is added to every page that loads, in any window, while a panel is open (and is also added alongside `collect.js`). It reads streamed video qualities from the page's own data so Alt+clicking a streamed video can save its largest picture and sound files.
 
 How `extension/content/videodata.js` behaves:
 
@@ -40,6 +40,16 @@ How `extension/content/videodata.js` behaves:
 - Video data is kept only in memory and is never sent to external servers.
 - In a tab you haven't viewed in the panel's window while the side panel is open, it stops reading after 30 seconds. In a tab you have viewed there, both scripts stay until you close the side panel or leave the page, even when you switch to another tab.
 - When the side panel closes, it stops reading within 30 seconds.
+
+### After the side panel closes
+
+When no side panel is open in any window, the background service worker (`extension/background.js`) unregisters `extension/content/videodata.js` and removes any preview tokens that are left.
+
+- **Chrome 142 and later:** this normally happens as soon as the last panel closes.
+- **Chrome 116 to 141:** Chrome doesn't tell extensions when the panel closes, so it happens when a page next starts loading.
+- **When another side panel takes the place of Bulkfetch's:** Chrome can keep Bulkfetch's panel open but hidden until the other one closes, without telling Bulkfetch when that is. Then it also happens when a page next starts loading.
+
+A page that starts loading before the script is removed may still get it, and the script then stops reading after 30 seconds. In every Chrome version, the service worker checks each time a page starts loading whether anything is left to remove. It doesn't read or store the page's address.
 
 ## Network traffic
 
@@ -56,7 +66,7 @@ Bulkfetch does not contact any developer-owned servers, analytics services, or t
 
 All data Bulkfetch stores lives locally in Chrome on your computer:
 
-- **In-memory and session data (`chrome.storage.session`):** Cleared automatically when you remove items, clear the **Collection**, close the side panel, or close Chrome.
+- **In-memory and session data (`chrome.storage.session`):** Cleared automatically when you remove items, clear the **Collection**, close the last open side panel (see [After the side panel closes](#after-the-side-panel-closes)), or close Chrome.
 - **Persistent settings and folder handle (`chrome.storage.local` and `IndexedDB`):** To remove everything stored by Bulkfetch — including saved settings, the saved folder handle, and the `unfinishedWrite` record in `tab-image-downloader` — uninstall Bulkfetch from `chrome://extensions`, which deletes all extension storage in Chrome.
 
 ## Chrome Web Store User Data Policy

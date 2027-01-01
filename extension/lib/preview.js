@@ -10,7 +10,7 @@
 import { isAllowedCollectUrl, isLocalPage, isPrivateOrLocalHost } from './collect-url.js';
 
 const PREVIEW_PATH = '/video-preview';
-const TOKEN_KEY_PREFIX = 'preview-token:';
+export const TOKEN_KEY_PREFIX = 'preview-token:';
 
 const memoryTokens = new Map();
 
@@ -91,7 +91,8 @@ function previewTokenFromAddress(address) {
 
 /**
  * Registers an opaque preview token and returns the extension preview address.
- * Tokens remain valid until removed via `revokePreview` (when their tile or list item goes away).
+ * Tokens remain valid until removed via `revokePreview` (when their tile or list item goes away),
+ * or by `panel-cleanup.js` once no panel is open.
  * @param {string} url where the media bytes come from
  * @param {boolean} [cookies=false] whether the link requires the browser's cookies
  * @param {{allowPrivate?: boolean, allowLocalProxyFallback?: boolean, store?: {get: Function, set: Function, delete?: Function, deleteMany?: Function}}} [options]

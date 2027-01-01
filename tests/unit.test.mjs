@@ -8026,6 +8026,106 @@ test('sidepanel: restores keyboard focus when controls hide or disable and guard
   }
 });
 
+test('panel cleanup: removes the video hook and preview tokens once no panel is open', async () => {
+  const { cleanUpAfterPanels, watchForClosedPanels } = await import('../extension/lib/panel-cleanup.js');
+  const savedChrome = Object.getOwnPropertyDescriptor(globalThis, 'chrome');
+  const PANEL = 'chrome-extension://abc/sidepanel/sidepanel.html';
+  const makeEvent = () => {
+    const listeners = [];
+    return { listeners, addListener: (fn) => listeners.push(fn) };
+  };
+  const setUp = ({ ids = [], session = {}, contexts = [], missing = [], onClosed = true } = {}) => {
+    const fake = { ids: new Set(ids), session: { ...session }, contextChecks: 0, closed: makeEvent(), updated: makeEvent() };
+    globalThis.chrome = {
+      runtime: {
+        getURL: (p) => `chrome-extension://abc/${p}`,
+        getContexts: async () => { fake.contextChecks += 1; return contexts; },
+      },
+      scripting: {
+        getRegisteredContentScripts: async () => [...fake.ids].map((id) => ({ id })),
+        // Like Chrome: removes nothing when one of the IDs is unknown.
+        unregisterContentScripts: async ({ ids: gone }) => {
+          if (gone.some((id) => missing.includes(id) || !fake.ids.has(id))) throw new Error('Nonexistent script ID');
+          for (const id of gone) fake.ids.delete(id);
+        },
+      },
+      storage: {
+        session: {
+          get: async () => ({ ...fake.session }),
+          remove: async (keys) => { for (const key of keys) delete fake.session[key]; },
+        },
+      },
+      sidePanel: onClosed ? { onClosed: fake.closed } : {},
+      tabs: { onUpdated: fake.updated },
+    };
+    return fake;
+  };
+  const left = () => ({ ids: ['tid-video-data-1', 'tid-video-data-2', 'other'], session: { 'preview-token:aa': {}, other: 1 } });
 
+  try {
+    const background = { contextType: 'BACKGROUND', windowId: -1 };
+    let fake = setUp({ ...left(), contexts: [background] });
+    await cleanUpAfterPanels();
+    assert.deepEqual([...fake.ids], ['other'], 'every hook goes, other scripts stay');
+    assert.deepEqual(fake.session, { other: 1 }, 'preview tokens go, other session data stays');
 
+    // Chrome gives a real side panel no window ID; a panel in a normal window is a tab with ?windowId=.
+    for (const open of [
+      { contextType: 'SIDE_PANEL', windowId: -1, documentUrl: PANEL },
+      { contextType: 'TAB', windowId: 7, documentUrl: `${PANEL}?windowId=1` },
+    ]) {
+      fake = setUp({ ...left(), contexts: [background, open] });
+      await cleanUpAfterPanels();
+      assert.equal(fake.ids.size, 3, `hooks stay while a ${open.contextType} panel is open`);
+      assert.ok('preview-token:aa' in fake.session, `tokens stay while a ${open.contextType} panel is open`);
+    }
 
+    fake = setUp({ ...left(), missing: ['tid-video-data-1'] });
+    await cleanUpAfterPanels();
+    assert.ok(!fake.ids.has('tid-video-data-2'), 'a hook that is already gone does not keep the others');
+
+    fake = setUp({ ids: ['other'], session: { other: 1 } });
+    await cleanUpAfterPanels();
+    assert.equal(fake.contextChecks, 0, 'nothing left: stops before looking for panels');
+
+    fake = setUp({ ids: ['tid-video-data-1'] });
+    await cleanUpAfterPanels();
+    assert.equal(fake.ids.size, 0, 'a hook goes without any tokens');
+    fake = setUp({ session: { 'preview-token:aa': {} } });
+    await cleanUpAfterPanels();
+    assert.deepEqual(fake.session, {}, 'tokens go without any hook');
+
+    // What a panel that opens during the cleanup adds is left alone.
+    fake = setUp(left());
+    globalThis.chrome.runtime.getContexts = async () => {
+      fake.ids.add('tid-video-data-9');
+      fake.session['preview-token:new'] = {};
+      return [];
+    };
+    await cleanUpAfterPanels();
+    assert.deepEqual([...fake.ids], ['other', 'tid-video-data-9']);
+    assert.deepEqual(Object.keys(fake.session), ['other', 'preview-token:new']);
+
+    fake = setUp(left());
+    watchForClosedPanels();
+    await fake.closed.listeners[0]({ windowId: 1 });
+    assert.deepEqual([...fake.ids], ['other'], 'cleans up when Chrome says the panel closed');
+
+    // Chrome doesn't tell when a panel that another one replaced goes away, so page loads count here too.
+    fake = setUp(left());
+    watchForClosedPanels();
+    await fake.updated.listeners[0](1, { status: 'loading' });
+    assert.deepEqual([...fake.ids], ['other'], 'cleans up on a page load also where onClosed exists');
+
+    fake = setUp({ ...left(), onClosed: false });
+    watchForClosedPanels();
+    await fake.updated.listeners[0](1, { status: 'complete' });
+    await fake.updated.listeners[0](1, { title: 'Page' });
+    assert.equal(fake.ids.size, 3, 'only a page that starts loading counts');
+    await fake.updated.listeners[0](1, { status: 'loading' });
+    assert.deepEqual([...fake.ids], ['other']);
+  } finally {
+    if (savedChrome) Object.defineProperty(globalThis, 'chrome', savedChrome);
+    else delete globalThis.chrome;
+  }
+});
