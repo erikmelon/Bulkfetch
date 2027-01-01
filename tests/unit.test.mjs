@@ -4367,15 +4367,18 @@ test('tabFetch guards: originOf and isUsableTab enforce opaque origin, pendingUr
 });
 
 // ------------------------------------------------------------ repository guardrails (tools/check-guardrails.mjs)
+import { execFileSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import {
   checkChangelogSites,
   checkPersonalPaths,
+  checkPrivacyDate,
   checkSecrets,
   formatViolation,
   isExcludedPath,
+  lastChanged,
   runGuardrails,
 } from '../tools/check-guardrails.mjs';
 
@@ -4442,6 +4445,73 @@ test('guardrails: runGuardrails scans synthetic directory, skips vendor/binaries
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('guardrails: PRIVACY.md must be dated no earlier than its latest change', () => {
+  const text = (date) => `# Privacy\n\nLast updated: ${date}\n`;
+  assert.deepEqual(checkPrivacyDate('PRIVACY.md', text('2026-05-02'), '2026-05-02'), []);
+  assert.deepEqual(checkPrivacyDate('PRIVACY.md', text('2026-05-03'), '2026-05-02'), []);
+  assert.deepEqual(checkPrivacyDate('PRIVACY.md', text('2026-05-01'), null), []);
+  const [old] = checkPrivacyDate('PRIVACY.md', text('2026-05-01'), '2026-05-02');
+  assert.equal(old.line, 3);
+  assert.match(old.message, /2026-05-01.*2026-05-02/);
+  for (const missing of ['# Privacy\n', text('soon')]) {
+    assert.match(checkPrivacyDate('PRIVACY.md', missing, null)[0].message, /missing/);
+  }
+});
+
+test('guardrails: the PRIVACY.md date is compared with Git, also before committing and after a later merge', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'bulkfetch-privacy-'));
+  const git = (date, ...args) => execFileSync('git', [
+    '-c', 'user.name=Test', '-c', 'user.email=test@example.com', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', ...args,
+  ], { cwd: dir, stdio: 'ignore', env: { ...process.env, GIT_AUTHOR_DATE: `${date}T12:00:00Z`, GIT_COMMITTER_DATE: `${date}T12:00:00Z` } });
+  const write = (date, body) => writeFileSync(path.join(dir, 'PRIVACY.md'), `Last updated: ${date}\n${body}\n`);
+  const problems = (root = dir) => runGuardrails(root).violations.map((v) => v.rule);
+  try {
+    git('2026-05-01', 'init', '-b', 'main');
+    write('2026-05-01', 'one\n\n\n\ntwo');
+    git('2026-05-01', 'add', '.');
+    git('2026-05-01', 'commit', '-m', 'first');
+    assert.deepEqual(problems(), []);
+
+    write('2026-05-01', 'ONE\n\n\n\ntwo');
+    assert.deepEqual(problems(), ['privacy-date'], 'an uncommitted change counts as made today');
+    git('2026-05-02', 'commit', '-am', 'text only');
+    assert.equal(lastChanged(dir, 'PRIVACY.md'), '2026-05-02');
+    assert.deepEqual(problems(), ['privacy-date']);
+    write('2026-05-02', 'ONE\n\n\n\ntwo');
+    git('2026-05-02', 'commit', '-am', 'date');
+    assert.deepEqual(problems(), []);
+
+    // Both sides changed the file, so the merge commit changed it too, days later.
+    git('2026-05-02', 'checkout', '-b', 'side');
+    write('2026-05-02', 'ONE\n\n\n\nTWO');
+    git('2026-05-02', 'commit', '-am', 'side');
+    git('2026-05-02', 'checkout', 'main');
+    write('2026-05-02', 'One\n\n\n\ntwo');
+    git('2026-05-02', 'commit', '-am', 'main');
+    git('2026-05-09', 'merge', '--no-ff', '-m', 'merge', 'side');
+    assert.equal(lastChanged(dir, 'PRIVACY.md'), '2026-05-02');
+    assert.deepEqual(problems(), []);
+
+    writeFileSync(path.join(dir, 'other.txt'), 'later\n');
+    git('2026-05-10', 'add', '.');
+    git('2026-05-10', 'commit', '-m', 'another file');
+    assert.equal(lastChanged(dir, 'PRIVACY.md'), '2026-05-02', 'a later change to another file does not count');
+    const shallow = path.join(dir, 'shallow');
+    git('2026-05-10', 'clone', '--depth', '1', `file://${dir.replaceAll('\\', '/')}`, shallow);
+    assert.equal(lastChanged(shallow, 'PRIVACY.md'), null);
+    assert.equal(runGuardrails(shallow).notes.length, 1, 'says that the date was not compared');
+    assert.deepEqual(problems(shallow), []);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('guardrails: the workflow fetches the history that the PRIVACY.md date check needs', () => {
+  const workflow = readFileSync(new URL('../.github/workflows/test.yml', import.meta.url), 'utf8');
+  const job = workflow.slice(0, workflow.indexOf('check-guardrails.mjs'));
+  assert.match(job, /fetch-depth: 0/);
 });
 
 // ------------------------------------------------------------ sidepanel media picker helpers & collect.js protocol

@@ -6,6 +6,7 @@
  *  1. Tracked non-vendor text files contain no personal OS paths.
  *  2. Tracked non-vendor text files contain no common secret/token patterns.
  *  3. CHANGELOG.md contains no disallowed collect-mode site names.
+ *  4. "Last updated" in PRIVACY.md is no older than the latest change to that file.
  */
 
 import { execFileSync } from 'node:child_process';
@@ -194,6 +195,43 @@ export function checkChangelogSites(filePath, content) {
   return violations;
 }
 
+/** `changed` is the day the file last changed (YYYY-MM-DD), or null when that isn't known. */
+export function checkPrivacyDate(filePath, content, changed) {
+  const lines = content.split(/\r?\n/);
+  const index = lines.findIndex((line) => line.startsWith('Last updated:'));
+  const date = /^Last updated: (\d{4}-\d{2}-\d{2})$/.exec(lines[index]?.trimEnd() ?? '')?.[1];
+  if (date && (!changed || date >= changed)) return [];
+  return [{
+    file: filePath,
+    line: Math.max(index, 0) + 1,
+    rule: 'privacy-date',
+    message: date
+      ? `"Last updated" says ${date}, but the file changed on ${changed}`
+      : 'missing a "Last updated: YYYY-MM-DD" line',
+  }];
+}
+
+/** The day `relPath` last changed: today if it has uncommitted changes, null without Git or the full history. */
+export function lastChanged(rootDir, relPath) {
+  const git = (...args) => execFileSync('git', args, {
+    cwd: rootDir,
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'ignore'],
+  }).trim();
+  try {
+    if (git('status', '--porcelain', '--', relPath)) {
+      const now = new Date();
+      return [now.getFullYear(), now.getMonth() + 1, now.getDate()].map((n) => String(n).padStart(2, '0')).join('-');
+    }
+    // In a shallow clone, the oldest commit seems to have changed every file.
+    if (git('rev-parse', '--is-shallow-repository') === 'true') return null;
+    // A merge commit has the date of the merge, not of the change.
+    return git('log', '-1', '--no-merges', '--format=%as', '--', relPath) || null;
+  } catch {
+    return null;
+  }
+}
+
 function walkDirectory(rootDir, currentDir = rootDir, acc = []) {
   for (const entry of readdirSync(currentDir, { withFileTypes: true })) {
     if (entry.name === '.git' || entry.name === 'node_modules') continue;
@@ -226,6 +264,7 @@ export function getTrackedFiles(rootDir) {
 export function runGuardrails(rootDir) {
   const files = getTrackedFiles(rootDir);
   const violations = [];
+  const notes = [];
   let scannedCount = 0;
 
   for (const relPath of files) {
@@ -251,9 +290,14 @@ export function runGuardrails(rootDir) {
     if (relPath === 'CHANGELOG.md') {
       violations.push(...checkChangelogSites(relPath, text));
     }
+    if (relPath === 'PRIVACY.md') {
+      const changed = lastChanged(rootDir, relPath);
+      if (!changed) notes.push('The date in PRIVACY.md was not compared: that needs the full Git history.');
+      violations.push(...checkPrivacyDate(relPath, text, changed));
+    }
   }
 
-  return { scannedCount, violations };
+  return { scannedCount, violations, notes };
 }
 
 export function formatViolation(v) {
@@ -268,7 +312,8 @@ function main() {
     rootDir = path.resolve(args[rootFlagIdx + 1]);
   }
 
-  const { scannedCount, violations } = runGuardrails(rootDir);
+  const { scannedCount, violations, notes } = runGuardrails(rootDir);
+  for (const note of notes) console.log(note);
   if (violations.length > 0) {
     for (const v of violations) {
       console.error(formatViolation(v));

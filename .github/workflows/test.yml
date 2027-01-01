@@ -22,6 +22,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+          fetch-depth: 0 # The guardrails compare the date in PRIVACY.md with its history.
       - uses: actions/setup-node@v7
         with:
           node-version: 22
