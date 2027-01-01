@@ -1,4 +1,4 @@
-// End-to-end offline test of what closing the real side panel leaves behind.
+// End-to-end offline test of what closing the real side panel leaves behind, and what it keeps.
 // While a panel is open, new pages get the video data hook; once the last one
 // is closed they must not, and its preview tokens must be gone. The other
 // suites open the panel page in a normal window, where Chrome lets the page
@@ -148,6 +148,18 @@ try {
   check('the panel in the second window gives new pages the hook', state.hook, describe(state));
   await second.close();
   await checkHookGone('after closing the panel\'s window, the hook is gone');
+
+  // --- A prefix typed just before the panel's window closes. Chrome drops what the panel saves as it closes.
+  second = await newWindow();
+  side = await open(second);
+  await side.panel.$eval('#prefix', (input) => input.select());
+  await side.panel.type('#prefix', 'Garden');
+  await second.close();
+  await targetGone(browser, side.target);
+  side = await open(first);
+  const prefix = await side.panel.$eval('#prefix', (input) => input.value);
+  check('a prefix typed right before the window closes is kept', prefix === 'Garden', prefix);
+  await side.close();
 
   // --- Closed and opened again at once, so cleaning up after one panel meets the start of the next
   side = await open(first);

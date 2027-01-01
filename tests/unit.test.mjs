@@ -1234,7 +1234,7 @@ test('a tab showing a video becomes a video item without downloading the whole f
 });
 
 // ------------------------------------------------------------ sidepanel incremental DOM updates
-test('sidepanel: incremental appends skip unchanged tiles, coalesce derived state, debounce prefix storage, and keep collect labels accurate', async () => {
+test('sidepanel: incremental appends skip unchanged tiles, coalesce derived state, save each prefix change at once, and keep collect labels accurate', async () => {
   const savedGlobals = new Map();
   const setGlobal = (key, value) => {
     if (!savedGlobals.has(key)) savedGlobals.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
@@ -1386,7 +1386,6 @@ test('sidepanel: incremental appends skip unchanged tiles, coalesce derived stat
     return runs;
   };
 
-  const windowListeners = new Map();
   const storageWrites = [];
   let currentTabs = [];
   let onHighlighted = null;
@@ -1416,10 +1415,7 @@ test('sidepanel: incremental appends skip unchanged tiles, coalesce derived stat
     setGlobal('ResizeObserver', class { observe() {} });
     setGlobal('location', { search: '?windowId=1' });
     setGlobal('window', globalThis);
-    setGlobal('addEventListener', (type, fn) => {
-      if (!windowListeners.has(type)) windowListeners.set(type, []);
-      windowListeners.get(type).push(fn);
-    });
+    setGlobal('addEventListener', () => {});
     setGlobal('requestAnimationFrame', (cb) => { const id = rafSeq++; rafQueue.set(id, cb); return id; });
     setGlobal('cancelAnimationFrame', (id) => { rafQueue.delete(id); });
     setGlobal('Image', class {
@@ -1524,7 +1520,8 @@ test('sidepanel: incremental appends skip unchanged tiles, coalesce derived stat
     assert.equal(grid.children[0]._parts['.fname'].textContent, 'House_01.jpg');
     assert.equal(grid.children[41]._parts['.fname'].textContent, 'House_42.jpg');
 
-    // 2. Typing a 10-character prefix coalesces updateDerived to 1 rAF and debounces storage writes to 1 call.
+    // 2. Typing a 10-character prefix coalesces updateDerived to 1 rAF, but saves each character at once:
+    // Chrome drops whatever the panel still has to save when its window closes.
     byId.get('picks-clear').click();
     await sleepMs(30);
     flushRaf();
@@ -1534,21 +1531,16 @@ test('sidepanel: incremental appends skip unchanged tiles, coalesce derived stat
     for (let i = 1; i <= 10; i++) {
       prefixEl.value = 'MyVacation'.slice(0, i);
       prefixEl.dispatchEvent({ type: 'input', target: prefixEl });
+      assert.equal(storageWrites.at(-1)?.settings.prefix, 'MyVacation'.slice(0, i), 'a typed character is saved without waiting');
     }
     assert.equal(flushRaf(), 1, '10 rapid prefix keystrokes should coalesce into one rAF updateDerived pass');
-    assert.equal(storageWrites.length, 0, 'storage write should be debounced during rapid typing');
-    await sleepMs(300);
-    assert.equal(storageWrites.length, 1, 'typing 10 characters should trigger one debounced storage write');
-    assert.equal(storageWrites[0].settings.prefix, 'MyVacation');
-
-    // Immediate flush on pagehide when a debounced write is pending.
-    storageWrites.length = 0;
-    prefixEl.value = 'FlushMe';
-    prefixEl.dispatchEvent({ type: 'input', target: prefixEl });
-    assert.equal(storageWrites.length, 0);
-    for (const fn of windowListeners.get('pagehide') || []) fn();
-    assert.equal(storageWrites.length, 1, 'pagehide must flush pending debounced settings write');
-    assert.equal(storageWrites[0].settings.prefix, 'FlushMe');
+    assert.equal(storageWrites.length, 10, 'each change is saved once');
+    const separatorEl = byId.get('separator');
+    for (const separator of ['-', '_']) {
+      separatorEl.value = separator;
+      separatorEl.dispatchEvent({ type: 'input', target: separatorEl });
+      assert.equal(storageWrites.at(-1).settings.separator, separator, 'the other settings are saved at once too');
+    }
 
     // 3. Collect mode sends accurate badge labels via sendLabels after addPick, checkbox toggle, and removePick.
     const urlA = 'https://img.test/a.jpg';
