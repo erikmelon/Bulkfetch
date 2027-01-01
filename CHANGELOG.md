@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.14.0 — 2027-01-01
+
+- **Removed: VSCO gallery mode.** Bulkfetch no longer collects a whole VSCO gallery at once. You can still collect single photos there with Alt+click or **Pick from page**.
+- **Fixed: the video script stayed on after the side panel closed.** Pages you opened afterwards still got the script that reads streamed videos' qualities, for up to 30 seconds each. The data never left the page. The script is now removed when the last side panel closes, or in Chrome 141 and earlier when the next page starts loading. Leftover preview data is removed at the same time.
+- **Fixed: a prefix typed just before closing the browser window is no longer lost.** It is now saved as you type.
+- **Keyboard:** when you cancel the question about existing files, the focus returns to **Download**, or to a control nearby, instead of being lost.
+- **Privacy policy:** it now explains more exactly what Bulkfetch stores, when it contacts websites, how its scripts run and how to delete everything it has saved.
+- No new permissions.
+- **Tests:** a new offline suite, `side-panel-offline.mjs` (25 checks), tests the real side panel. The gallery's own tests are gone with it, and there are 170 unit tests.
+
 ## 1.13.0 — 2026-12-29
 
 - **New: saved items are unticked for you.** After you save a collection, the saved items are unticked and labeled **Saved**, so you can keep collecting and save only what's new. Items that failed or were skipped stay ticked. New items continue the numbering from the last saved one, and Bulkfetch still asks before it replaces a file.
