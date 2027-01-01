@@ -10,7 +10,7 @@
 import { isAllowedCollectUrl, isLocalPage, isPrivateOrLocalHost } from './collect-url.js';
 
 const PREVIEW_PATH = '/video-preview';
-const TOKEN_KEY_PREFIX = 'preview-token:';
+export const TOKEN_KEY_PREFIX = 'preview-token:';
 
 const memoryTokens = new Map();
 
