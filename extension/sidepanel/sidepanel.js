@@ -1160,14 +1160,8 @@ function fillNamingForm() {
   if (els.allowLocalProxyFallback) els.allowLocalProxyFallback.checked = state.allowLocalProxyFallback;
 }
 
-const SETTINGS_SAVE_DEBOUNCE_MS = 250;
-let settingsSaveTimer = 0;
-let settingsSavePending = false;
-
-async function writeSettingsNow() {
-  clearTimeout(settingsSaveTimer);
-  settingsSaveTimer = 0;
-  settingsSavePending = false;
+// Called for each change, also while typing: Chrome drops what the panel still has to save when its window closes.
+async function writeSettings() {
   try {
     await chrome.storage.local.set({ settings: state.settings });
   } catch (err) {
@@ -1175,19 +1169,7 @@ async function writeSettingsNow() {
   }
 }
 
-function scheduleSettingsSave() {
-  settingsSavePending = true;
-  clearTimeout(settingsSaveTimer);
-  settingsSaveTimer = setTimeout(() => {
-    void writeSettingsNow();
-  }, SETTINGS_SAVE_DEBOUNCE_MS);
-}
-
-function flushSettingsSave() {
-  if (!settingsSavePending) return;
-  void writeSettingsNow();
-}
-
+/** `defer`: updates the file names at the next frame, for changes that come quickly. */
 function saveSettings({ defer = false } = {}) {
   const prev = state.settings;
   state.settings = normalizeSettings({
@@ -1199,13 +1181,9 @@ function saveSettings({ defer = false } = {}) {
   if (state.settings.prefix !== prev.prefix || state.settings.start !== prev.start) {
     state.picksNumbering = null;
   }
-  if (defer) {
-    scheduleDerived();
-    scheduleSettingsSave();
-  } else {
-    updateDerived();
-    void writeSettingsNow();
-  }
+  void writeSettings();
+  if (defer) scheduleDerived();
+  else updateDerived();
 }
 
 function setupNaming() {
@@ -1216,7 +1194,6 @@ function setupNaming() {
   els.prefix.addEventListener('change', () => {
     els.prefix.value = state.settings.prefix;
     updateDerived();
-    flushSettingsSave();
   });
   els.allowLocalProxyFallback?.addEventListener('change', () => {
     state.allowLocalProxyFallback = Boolean(els.allowLocalProxyFallback.checked);
@@ -1394,7 +1371,6 @@ function showSummary({ saved, attempted, failures, skippedExisting, notImages, u
 async function onDownload() {
   if (state.busy) return;
   flushDerived();
-  flushSettingsSave();
 
   // Folder and permission first, while the click still counts as a user gesture.
   let dir = state.folder;
@@ -2297,7 +2273,6 @@ async function init() {
   chrome.runtime.onConnect.addListener(onCollectConnect);
   await startVideoData();
   addEventListener('pagehide', () => {
-    flushSettingsSave();
     stopVideoData();
     const previewUrls = [
       ...[...state.entries.values()].map((e) => e.playUrl),
